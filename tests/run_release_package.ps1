@@ -12,11 +12,11 @@ if (!$PackageName) {
 $base=Join-Path $artifactRoot $PackageName
 function Check([bool]$ok,[string]$message){if(!$ok){throw $message}}
 $dependency = [regex]::Match([IO.File]::ReadAllText("$repo/lip.toml"), '(?m)^"github\.com/LiteLDev/LeviLamina"\s*=\s*"([^"]+)"')
-Check ($dependency.Success -and $dependency.Groups[1].Value -ceq '>=26.60.7 <26.60.13') 'Catalog loader range differs from the supported installer range'
+Check ($dependency.Success -and $dependency.Groups[1].Value -ceq '>=26.60.10') 'Unexpected LeviMC catalog minimum; expected 26.60.10 without an upper cap'
 $buildPin = [regex]::Match([IO.File]::ReadAllText("$repo/xmake.lua"), 'add_requires\("levilamina (\d+\.\d+\.\d+)",')
 Check ($buildPin.Success) 'Missing build-time LeviLamina version'
 $loaderVersion = $buildPin.Groups[1].Value
-Check ([version]$loaderVersion -ge [version]'26.60.7' -and [version]$loaderVersion -lt [version]'26.60.13') 'Build loader is outside catalog range'
+Check ([version]$loaderVersion -ge [version]'26.60.10') 'Build loader is outside catalog range'
 function Entries([string]$path){
     $archive=[IO.Compression.ZipFile]::OpenRead($path)
     try {foreach($entry in $archive.Entries){$entry.FullName}} finally {$archive.Dispose()}
@@ -91,7 +91,7 @@ try {
     $rejected = $false
     try { & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip" }
     catch { $rejected = $_.Exception.Message -like 'Requires Minecraft*' }
-    Check ($rejected -and !(Test-Path -LiteralPath $modDir)) 'Unsupported loader was accepted or changed the instance'
+    Check ($rejected -and !(Test-Path -LiteralPath $modDir)) 'Manual installer accepted an unverified loader or changed the instance'
     [IO.File]::WriteAllText($loaderManifest,(@{version=$loaderVersion} | ConvertTo-Json -Compress))
     & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip"
     Check (Test-Path -LiteralPath "$modDir/target-render-probe.enable" -PathType Leaf) 'Fresh install lost render flag'

@@ -1,6 +1,6 @@
 format = 4
 id = "github.com/XiaViolet/YsmBedrock"
-version = "0.29.47"
+version = "0.29.48"
 
 [info]
 name = "YsmBedrock"
@@ -13,7 +13,7 @@ platform = "win-x64"
 
 [variants."".deps]
 # Windows client runtime.
-"github.com/LiteLDev/LeviLamina" = ">=26.60.7 <26.60.13"
+"github.com/LiteLDev/LeviLamina" = ">=26.60.10"
 
 [[variants."".assets]]
 type = "mcmod"

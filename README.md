@@ -15,7 +15,7 @@ YsmBedrock is an unofficial Windows client port of [Yes Steve Model](https://git
 ### Requirements
 
 - Windows x64 and Minecraft Bedrock Edition **1.26.60.05**.
-- Version **0.29.47** is built with LeviLamina Client **26.60.12**. [Get LeviLamina Client](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.12) · [Client compatibility notes (Chinese)](docs/LeviLamina-26.60.12.md)
+- Version **0.29.48** is built with LeviLamina Client **26.60.12**. [Get LeviLamina Client](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.12) · [Client compatibility notes (Chinese)](docs/LeviLamina-26.60.12.md)
 
 ### Features
 
@@ -34,8 +34,8 @@ Version **0.29.47** improves performance with complex models and maps YSM arms t
 
    | Launcher | Package |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.47.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.47-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.48.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.48-BedrockBoot.zip` |
 
 3. Enter a world, press `Alt+Y` to open the model library, and select **Equip Model** after choosing a model.
 4. Press `Z` to open the emote wheel.
@@ -72,7 +72,7 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 ### 环境要求
 
 - Windows x64 和 Minecraft 基岩版 **1.26.60.05**。
-- **0.29.47** 使用 LeviLamina 客户端 **26.60.12** 构建。[获取 LeviLamina 客户端](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.12) · [客户端接口适配记录](docs/LeviLamina-26.60.12.md)
+- **0.29.48** 使用 LeviLamina 客户端 **26.60.12** 构建。[获取 LeviLamina 客户端](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.12) · [客户端接口适配记录](docs/LeviLamina-26.60.12.md)
 
 ### 主要功能
 
@@ -91,8 +91,8 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 
    | 启动器 | 安装包 |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.47.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.47-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.48.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.48-BedrockBoot.zip` |
 
 3. 进入世界后按 `Alt+Y` 打开模型库，选中模型后点「穿戴此模型」。
 4. 按 `Z` 打开动作转盘。
@@ -119,3 +119,7 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 - [历史版本](https://github.com/XiaViolet/YsmBedrock/releases) · [提交问题](https://github.com/XiaViolet/YsmBedrock/issues)
 
 反馈问题时，请附上 Minecraft、LeviLamina 和 YsmBedrock 的版本，以及复现步骤。
+
+### 0.29.48
+LeviMC auto-install requires LeviLamina Client 26.60.10 or newer. This is an installation rule, not a guarantee for untested game or loader versions. Game binaries are unchanged from 0.29.47; runtime testing was on Minecraft 1.26.60.05 with LeviLamina Client 26.60.12.
+LeviMC 官网自动安装要求 LeviLamina Client 26.60.10 或更高。此规则不代表未来版本均已实测。游戏二进制与 0.29.47 相同；实机测试基线是基岩版 1.26.60.05、LeviLamina Client 26.60.12。
