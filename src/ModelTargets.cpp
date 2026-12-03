@@ -41,7 +41,7 @@ Json ModelPack::targetAnimations(ReplacedModelTarget const& target) const {
     auto result = target.animations;
     result["ysm_merge_multiline_expr"] = descriptor.at("properties").value("merge_multiline_expr", false);
     result["ysm_legacy_molang"] = true;
-    result["ysm_origin_version"] = descriptor.value("properties", Json::object()).value("originVer", "");
+    result["ysm_origin_version"] = descriptor.at("properties").value("originVer", "");
     result["ysm_functions"] = functions;
     result["animation_controllers"] = target.controllers.at("animation_controllers");
     return withDefaultTargetAnimations(std::move(result), target.kind, target.matches);

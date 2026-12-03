@@ -4,17 +4,23 @@
 #include <stdexcept>
 
 namespace ysm {
-void MolangRoamingState::validateLayout(std::set<std::string> const& fields, RoamingLimit limit) {
+namespace {
+void validateFieldCount(std::size_t count, RoamingLimit limit) {
     // The YSM wire stays at 64 fields. Local-only legacy source packages may
     // retain larger layouts without truncating their author settings.
     auto maximum = limit == RoamingLimit::LocalOnly ? 1024u : 64u;
-    if (fields.size() > maximum) throw std::runtime_error("Roaming layout exceeds " + std::to_string(maximum) + " fields");
-    for (auto const& name : fields) {
-        auto first = [](char c) { return (c >= 'a' && c <= 'z') || c == '_'; };
-        if (name.empty() || name.size() > 32 || !first(name.front())
-            || !std::all_of(name.begin(), name.end(), [&](char c) { return first(c) || (c >= '0' && c <= '9'); }))
-            throw std::runtime_error("Invalid Roaming field name: " + name);
-    }
+    if (count > maximum) throw std::runtime_error("Roaming layout exceeds " + std::to_string(maximum) + " fields");
+}
+void validateFieldName(std::string const& name) {
+    auto first = [](char c) { return (c >= 'a' && c <= 'z') || c == '_'; };
+    if (name.empty() || name.size() > 32 || !first(name.front())
+        || !std::all_of(name.begin(), name.end(), [&](char c) { return first(c) || (c >= '0' && c <= '9'); }))
+        throw std::runtime_error("Invalid Roaming field name: " + name);
+}
+}
+void MolangRoamingState::validateLayout(std::set<std::string> const& fields, RoamingLimit limit) {
+    validateFieldCount(fields.size(), limit);
+    for (auto const& name : fields) validateFieldName(name);
 }
 MolangRoamingState::MolangRoamingState(std::set<std::string> fields, RoamingRole role, RoamingLimit limit)
     : layout(std::move(fields)), ownerRole(role), ownerLimit(limit) { validateLayout(layout, limit); }
@@ -46,12 +52,11 @@ void MolangRoamingState::initializeProducer(RoamingPayload const& payload) {
     dirty.clear();
 }
 void MolangRoamingState::validateNamedPayload(RoamingPayload const& payload, RoamingLimit limit) {
-    std::set<std::string> fields;
+    validateFieldCount(payload.size(), limit);
     for (auto const& [name, value] : payload) {
-        fields.insert(name);
+        validateFieldName(name);
         if (!std::isfinite(value)) throw std::runtime_error("Non-finite Roaming payload");
     }
-    validateLayout(fields, limit);
 }
 RoamingPayload MolangRoamingState::full() {
     auto result = snapshot();
@@ -73,10 +78,15 @@ void MolangRoamingState::applyFull(RoamingPayload const& payload) {
 }
 void MolangRoamingState::applyPatch(RoamingPayload const& payload) {
     requireRole(RoamingRole::Consumer);
+    if (payload.empty()) return;
     validate(payload);
-    auto next = values;
-    for (auto const& [name, value] : payload) next[name] = value;
-    values.swap(next);
+    // Prepare new nodes before changing any value so a rejected patch leaves
+    // the previous snapshot intact. Most animation patches touch existing keys.
+    RoamingPayload additions;
+    for (auto const& field : payload)
+        if (!values.contains(field.first)) additions.insert(field);
+    values.merge(additions);
+    for (auto const& [name, value] : payload) values.find(name)->second = value;
 }
 static RoamingPayload intersection(RoamingPayload const& payload, MolangRoamingState const& arm) {
     RoamingPayload result;

@@ -64,13 +64,13 @@ void ReplacedModelAssignments::loadedSource(std::string const& source, std::shar
 }
 void ReplacedModelAssignments::updateOwner(std::int64_t owner, std::shared_ptr<ModelPack const> pack,
     RoamingPayload const& roaming) {
-    MolangRoamingState::validateNamedPayload(roaming, RoamingLimit::LocalOnly);
     if (auto old = owners.find(owner); old != owners.end()) {
         auto const& previous = *old->second;
         bool samePack = (!pack && !previous.pack) || (pack && previous.pack
             && pack->localContentKey == previous.pack->localContentKey);
         if (samePack && (!pack || previous.savedSource == pack->librarySource) && previous.roaming == roaming) return;
     }
+    MolangRoamingState::validateNamedPayload(roaming, RoamingLimit::LocalOnly);
     auto source = pack ? pack->librarySource : std::string{};
     if (!source.empty()) {
         // In 2.6.5 the live server capability shares the owner's table while

@@ -13,7 +13,14 @@ public:
     ~NativeTextureUpload();
     static std::shared_ptr<NativeTextureUpload> create(std::shared_ptr<mce::TextureGroup> const& group,
         ModelTexture const& texture, PbrEncoding encoding, std::string const& identity);
+    static std::shared_ptr<NativeTextureUpload> createSkin(std::shared_ptr<mce::TextureGroup> const& group,
+        ModelTexture const& texture, PbrEncoding encoding);
+    bool residentIn(std::shared_ptr<mce::TextureGroup> const& group) const;
+    std::shared_ptr<BedrockTextureData> colorHandle() const;
     NativeTextureSet textures() const;
     bool updateColor(TextureImage const& image);
+private:
+    static std::shared_ptr<NativeTextureUpload> uploadAt(std::shared_ptr<mce::TextureGroup> const& group,
+        ModelTexture const& texture, PbrEncoding encoding, std::string const& path);
 };
 }

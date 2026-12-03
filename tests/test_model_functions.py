@@ -9,6 +9,19 @@ from test_import import EXE, SAMPLE
 
 
 class ModelFunctionTests(unittest.TestCase):
+    def test_nested_math_helper_keeps_its_records_and_temporaries_private(self):
+        source = 't.n=80;return fn.calc(7,q.vec)+t.n+q.vec.x;'
+        helper = ('t.n=args[0];t.n+=(t.n=9);t.vec=args[1];'
+                  't.vec.x+=(t.vec.x=5);return math.abs(-t.n)+t.vec.x+(args[3]??2);')
+        result = self.expression(source, {'calc': helper},
+                                 frames=[{'queries': {'q.vec': {'x': 2, 'y': 3, 'z': 4}}}])
+        self.assertEqual(result['value'], 107)
+
+    def test_fixed_argument_slots_match_dynamic_indexing_and_preserve_missing(self):
+        functions = {'read': 't.i=1.75; t.last=254; return args[1.75] + args[t.i]'
+                     '+ (args[254] ?? 40) + (args[t.last] ?? 40) + (args[-1] ?? 3);'}
+        self.assertEqual(self.expression('return fn.read(1,7);', functions)['value'], 97)
+
     def test_literal_callable_preserves_nested_caller_temporary_and_arguments(self):
         report = self.expression('t.local=9;return fn.outer(5)+t.local;', {
             'outer': 't.local=args[0];v.literal=fn.literal();return t.local+args[0]+v.literal;',

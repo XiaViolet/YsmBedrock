@@ -191,9 +191,11 @@ public:
     ~MolangActionScope() { context.allowActions = previous; }
 };
 class MolangProgram {
+    friend class MolangFunctionLibrary;
     struct Impl;
     std::shared_ptr<Impl const> impl;
     double literalValue = 0;
+    MolangProgram(std::string const& source, bool compileFunctionFrame);
 public:
     explicit MolangProgram(double value = 0);
     explicit MolangProgram(std::string const& source);

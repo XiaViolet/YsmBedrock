@@ -38,6 +38,8 @@
 #include "AnimationRuntime.h"
 #include "NativeRenderBindings.h"
 #include "HandSlotBinding.h"
+#include "NativeAddonHands.h"
+#include "mc/client/renderer/actor/ActorResourceDefinition.h"
 #include "mc/world/actor/animation/BoneOrientation.h"
 #include "NativeReplacedResources.h"
 #include "ll/api/event/world/ServerLevelTickEvent.h"
@@ -112,6 +114,7 @@ struct ActorDrawScope {
     static inline thread_local ActorDrawScope* frame = nullptr;
     ActorDrawScope* parent;
     ActorRenderData& data;
+    std::vector<AddonGunGrip> addonGrips;
     std::array<std::optional<HeldItemBoneScope>, 2> ordinaryGrips;
     struct ItemPose { Item const* item; OrdinaryHandModel kind; glm::mat4 world; };
     std::array<std::optional<ItemPose>, 2> itemPoses;
@@ -130,13 +133,11 @@ struct ActorDrawScope {
         retained.reset();
         auto& pose = frame->itemPoses[left];
         pose.reset();
-        if (!std::has_single_bit(mask)) return;
+        if (!mask) return;
         auto const* hand = left ? "leftitem" : "rightitem";
-        if (mask > 1) {
-            auto copy = 1u + static_cast<unsigned>(std::countr_zero(mask));
-            retained.emplace(params, hand, copy, false);
-            if (!retained->bound()) return;
-        }
+        auto copy = (mask & 1u) ? 0u : 1u + static_cast<unsigned>(std::countr_zero(mask));
+        retained.emplace(params, hand, copy, false, item);
+        if (!retained->bound()) return;
         if (!item.mItem || !params.mBaseActorRenderContext || frame->data.mIsInUI) return;
         auto kind = ordinaryHandModel(item.mItem->mFullName->getString(), item.mBlock != nullptr);
         if (kind == OrdinaryHandModel::None) return;
@@ -170,7 +171,9 @@ struct ArrowLaunchScope {
     ~ArrowLaunchScope() { current = previous; }
 };
 class Mod {
-    std::optional<ModelPack> pack;
+    // Local skin selection is owned by the game thread. Vehicle and projectile
+    // assignments share the model data and use their own target textures.
+    std::shared_ptr<ModelPack> pack;
     std::optional<ModelLibrary> library;
     AnimationRuntime::Prepared startupAnimation;
     SkinRuntime runtime;
@@ -244,6 +247,7 @@ class Mod {
         bool wear = false;
         ModelChoice choice;
         AnimationRuntime::Prepared animations;
+        SkinRuntime::Prepared skin;
         std::shared_ptr<ModelPreview const> preview;
         std::optional<ModelLibrary> library;
     };
@@ -333,7 +337,7 @@ public:
             }
             for (auto const& message : AnimationRuntime::preparedDiagnostics(startupAnimation)) choice.diagnostics.push_back(message);
             library->accept(choice);
-            pack = std::move(choice.pack);
+            pack = std::make_shared<ModelPack>(std::move(*choice.pack));
             uiPreview = std::make_shared<ModelPreview>(*pack, AnimationRuntime::preparedBodySampler(startupAnimation));
             std::ofstream(self->getModDir() / "model-library.json") << library->report().dump(2);
             std::ofstream(self->getModDir() / "inspection.json") << pack->summary().dump(2);
@@ -610,9 +614,17 @@ public:
         }
     }
     void renderFirstPerson(BaseActorRenderContext& context, std::function<void()> const& draw) {
+        auto* owner = context.mClientInstance.getLocalPlayer();
         if (FirstPersonRenderScope::depth() == 1)
-            if (auto* owner = context.mClientInstance.getLocalPlayer()) animation.capturePreHandAngles(*owner, context.mFrameAlpha);
-        if (lastPlayer && uiSettings.value("disable_self_hands", false)) runtime.vanillaHands(*lastPlayer, draw); else draw();
+            if (owner) animation.capturePreHandAngles(*owner, context.mFrameAlpha);
+        if (lastPlayer && uiSettings.value("disable_self_hands", false)) {
+            runtime.vanillaHands(*lastPlayer, draw);
+            return;
+        }
+        std::optional<AddonFirstPersonHands> addonHands;
+        if (owner && animation.rendersPlayer(*owner))
+            if (auto* component = owner->getAnimationComponent().tryGetClient()) addonHands.emplace(*component);
+        draw();
     }
     bool ownsMenuPointer(IClientInstance const& client) const { return ui.ownsMenuPointer(client); }
     bool suppressMenuMouseCapture(IClientInstance const& client) { return ui.suppressMouseCapture(client); }
@@ -649,6 +661,21 @@ public:
         } catch (std::exception const& error) { self->getLogger().warn("Using fallback skin texture: {}", error.what()); }
     }
     void prepareGeometry(RenderController& controller, std::shared_ptr<DataDrivenGeometry> const& geometry, RenderParams& params) {
+        auto* frame = ActorDrawScope::frame;
+        if (frame && params.mActor && params.mActor == frame->data.mActor && !frame->data.mIsInUI
+            && !firstPersonEquipmentPass(params, FirstPersonRenderScope::isActive()) && params.mActor->isPlayer()
+            && (animation.rendersPlayer(*params.mActor) || relay.rendersPlayer(*params.mActor))) {
+            auto const& item = params.mActor->getCarriedItem();
+            if (item.mItem && !item.mItem->mFullName->getString().starts_with("minecraft:")) {
+                auto mask = handDrawMask(*params.mActor, AttachableSlotIndex::CarriedItem, false);
+                if (mask) if (auto grip = addonGunGrip(geometry, controller, params, defaultAttachableGrip(
+                    *params.mActor, AttachableSlotIndex::CarriedItem, mask))) {
+                    auto old = std::ranges::find_if(frame->addonGrips, [&](auto const& g) { return g.controller == &controller; });
+                    if (old == frame->addonGrips.end()) frame->addonGrips.push_back(*grip);
+                    else *old = *grip;
+                }
+            }
+        }
         animation.prepareGeometry(controller, geometry, params);
         relay.prepareGeometry(controller, geometry, params);
         if (targetRenderingEnabled) targetResources.prepareGeometry(controller, geometry, params);
@@ -667,9 +694,14 @@ public:
         auto visuals = animation.boneVisuals(mesh, controller, local, overflow);
         return visuals.empty() ? relay.visuals(mesh, controller, local, overflow) : visuals;
     }
-    bool needsIndividualSurfaces(Actor const& actor) const {
+    bool needsIndividualSurfaces(Actor& actor) const {
         if (auto* owner = shoulderParrotOwner(actor);
             owner && (animation.rendersPlayer(*owner) || relay.rendersPlayer(*owner))) return true;
+        if (actor.isPlayer() && (animation.rendersPlayer(actor) || relay.rendersPlayer(actor))) {
+            auto const& item = actor.getCarriedItem();
+            // Instancing skips the per-player mesh palette used to seat add-on guns.
+            if (item.mItem && !item.mItem->mFullName->getString().starts_with("minecraft:") && hasActiveAddonGun(actor)) return true;
+        }
         return animation.needsIndividualSurfaces(actor) || relay.needsSurfaces(actor) || (targetRenderingEnabled
             && (targetResources.hasActiveTarget(actor) || (actor.isPlayer() && actor.getVehicle()
                 && targetResources.hasActiveTarget(*actor.getVehicle()))));
@@ -1125,7 +1157,7 @@ public:
             targetResources.collectRetired();
         }
         if (targetRenderingEnabled && runtime.isActive() && pack) {
-            targetResources.updateOwner(player->getOrCreateUniqueID().rawID, *pack, animation.roamingSnapshot());
+            targetResources.updateOwner(player->getOrCreateUniqueID().rawID, pack, animation.roamingSnapshot());
             animation.trackSeats(targetStorage);
             targetResources.observeMount(*player);
         }
@@ -1193,7 +1225,7 @@ public:
         try {
             auto next = startupAnimation ? std::exchange(startupAnimation, {})
                 : AnimationRuntime::prepare(*pack, animationDiagnostics());
-            publishModel(client, player, *pack, std::move(next));
+            publishModel(client, player, pack, std::move(next));
             self->getLogger().info("Applied YSM geometry and texture to local player");
             status("skin_submitted");
         } catch (std::exception const& error) {
@@ -1231,6 +1263,8 @@ public:
                 result.choice = !target.empty() ? snapshot.select(target, validate, token)
                     : snapshot.source().empty() ? snapshot.initial(validate, token) : snapshot.next(validate, token);
                 if (result.choice.pack) {
+                    if (token.stop_requested()) { result.choice.cancelled = true; return result; }
+                    result.skin = SkinRuntime::prepare(*result.choice.pack, {}, AnimationRuntime::preparedSkinGeometry(result.animations));
                     for (auto const& message : AnimationRuntime::preparedDiagnostics(result.animations)) result.choice.diagnostics.push_back(message);
                     snapshot.accept(result.choice);
                     result.library = std::move(snapshot);
@@ -1271,15 +1305,17 @@ public:
         auto candidate = std::move(*pendingModel);
         pendingModel.reset();
         if (!relay.canSelect(candidate.choice.source)) { uiMessage = gameText("服务器模型已离线", "Server model is offline"); return; }
+        std::shared_ptr<ModelPack> nextPack;
         try {
-            publishModel(client, *player, *candidate.choice.pack, std::move(candidate.animations), candidate.wear);
+            nextPack = std::make_shared<ModelPack>(std::move(*candidate.choice.pack));
+            publishModel(client, *player, nextPack, std::move(candidate.animations), candidate.wear, std::move(candidate.skin));
         } catch (std::exception const& error) {
             self->getLogger().error("Cannot publish prepared model: {}", error.what());
             client.getGuiData()->setActionBarMessage(gameText("模型启用失败，保留原选择", "Could not enable model. Previous selection retained."), std::nullopt);
             return;
         }
         library = std::move(candidate.library);
-        pack = std::move(candidate.choice.pack);
+        pack = std::move(nextPack);
         uiPreview = std::move(candidate.preview); resetBrowse(); uiMessage.clear();
         if (candidate.wear && uiSettings.value("disable_self_model", false)) {
             uiSettings["disable_self_model"] = false;
@@ -1302,7 +1338,8 @@ public:
             client.getGuiData()->setActionBarMessage(gameText("模型已切换，但选择保存失败", "Model changed, but the selection could not be saved"), std::nullopt);
         }
     }
-    void publishModel(IClientInstance& client, Player& player, ModelPack const& incoming, AnimationRuntime::Prepared prepared, bool wear = false) {
+    void publishModel(IClientInstance& client, Player& player, std::shared_ptr<ModelPack> const& source, AnimationRuntime::Prepared prepared, bool wear = false, SkinRuntime::Prepared skin = {}) {
+        auto const& incoming = *source;
         AnimationRuntime previous;
         bool wasActive = runtime.isActive(), publishedSkin = false, swapped = false;
         animation.suspend(player);
@@ -1320,7 +1357,7 @@ public:
              
              
             animation.attach(player);
-            runtime.apply(client, player, incoming, {}, animation.skinGeometry());
+            runtime.apply(client, player, incoming, {}, animation.skinGeometry(), {}, std::move(skin));
             publishedSkin = true;
              
              
@@ -1329,7 +1366,7 @@ public:
             roaming.activate(std::move(restore));
             if (targetRenderingEnabled) {
                 targetResources.observeMount(player);
-                targetResources.updateOwner(player.getOrCreateUniqueID().rawID, incoming, animation.roamingSnapshot());
+                targetResources.updateOwner(player.getOrCreateUniqueID().rawID, source, animation.roamingSnapshot());
                 targetResources.observeMount(player);
             }
             stopModelAudio(client);
@@ -1446,6 +1483,12 @@ LL_TYPE_INSTANCE_HOOK(PrepareGeometryHook, ll::memory::HookPriority::Normal, Ren
     auto geometry = origin(params);
     if (geometry) Mod::getInstance().prepareGeometry(*this, geometry, params);
     return geometry;
+}
+LL_TYPE_INSTANCE_HOOK(PlayerGeometryAliasHook, ll::memory::HookPriority::Normal, ActorResourceDefinition,
+    &ActorResourceDefinition::getGeometry, GeometryPtr const, std::string_view name, bool fallback) {
+    try { NativeAddonHands::resolve(*this, name); }
+    catch (std::exception const& e) { ll::mod::NativeMod::current()->getLogger().debug("Add-on arm mapping: {}", e.what()); }
+    return origin(name, fallback);
 }
 // The engine chooses the ordinary item layer independently of attachables.
 LL_TYPE_INSTANCE_HOOK(OrdinaryItemHook, ll::memory::HookPriority::Normal, ItemInHandRenderer,
@@ -1672,9 +1715,9 @@ static void prepareEquipmentGrip(ItemStack const& item, AttachableSlotIndex slot
     firstPerson = firstPersonEquipmentPass(params, firstPerson);
     auto mask = equipmentMask(actor, slot, params, firstPerson);
     auto copy = defaultAttachableGrip(actor, slot, mask);
-    auto hand = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem";
+    auto hand = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : slot == AttachableSlotIndex::CarriedItem ? "rightitem" : "";
     {
-        HeldItemBoneScope items(params, hand, copy, firstPerson);
+        HeldItemBoneScope items(params, hand, copy, firstPerson, item);
         nativeSetup();
         bindAttachableParent(params, slot, item, actor, copy, firstPerson);
     }
@@ -1698,16 +1741,18 @@ LL_TYPE_INSTANCE_HOOK(RenderAttachableNoChecksHook, ll::memory::HookPriority::No
     bool firstPerson = firstPersonEquipmentPass(params, FirstPersonRenderScope::isActive());
     auto mask = equipmentMask(actor, slot, params, firstPerson);
     if (!mask) return;
-    HeldItemBoneScope items(params, {}, 0, firstPerson);
     bool ysmCharge = slot == AttachableSlotIndex::CarriedItem && !firstPerson
         && !(params.mActorRenderData && params.mActorRenderData->mIsInUI) && Mod::getInstance().drivesLanceCharge(actor);
     auto draw = [&] { origin(item, slot, params, actor); };
     auto drawGrip = [&](unsigned copy) { drawAtAttachableGrip(params, slot, item, actor, copy, firstPerson, ysmCharge, draw); };
-    if (mask & 1u) drawGrip(0);
-    auto hand = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem";
+    auto hand = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : slot == AttachableSlotIndex::CarriedItem ? "rightitem" : "";
+    if (mask & 1u) {
+        HeldItemBoneScope primaryPose(params, hand, 0, firstPerson, item);
+        drawGrip(0);
+    }
     for (unsigned copy = 2; mask > 1 && copy <= 8; ++copy) {
         if ((mask & (1u << (copy - 1))) == 0) continue;
-        HeldItemBoneScope copyPose(params, hand, copy, firstPerson);
+        HeldItemBoneScope copyPose(params, hand, copy, firstPerson, item);
         if (copyPose.bound()) drawGrip(copy);
     }
     if (mask > 1 || ysmCharge) bindAttachableParent(params, slot, item, actor, defaultAttachableGrip(actor, slot, mask), firstPerson);
@@ -1719,6 +1764,21 @@ LL_TYPE_INSTANCE_HOOK(BoneVisualMeshHook, ll::memory::HookPriority::Normal, Skin
     std::optional<glm::mat4> const& previous, std::optional<MERSUniformData> const& mers,
     ShadowContext shadow, bool dithering) {
     if (skipCollapsedYsmMesh(*this)) return;
+    std::optional<HiddenAddonArms> duplicateArms;
+    if (FirstPersonRenderScope::isActive() && !screen.isDrawingUI && shadow != ShadowContext::ShadowOnly
+        && shadow != ShadowContext::PlayerShadowMapOnly) {
+        auto parts = AddonFirstPersonHands::duplicates(controller);
+        if (parts[0] || parts[1])
+            duplicateArms.emplace(*mSkinnedParts, *mBoneMatrices, *mPreviousBoneMatrices, parts);
+    }
+    std::optional<AddonGunPaletteScope> addonPalette;
+    if (auto* frame = ActorDrawScope::frame; frame && controller)
+        for (auto const& grip : frame->addonGrips) if (grip.controller == controller) {
+            if (!duplicateArms && (grip.placeholders[0] || grip.placeholders[1]))
+                duplicateArms.emplace(*mSkinnedParts, *mBoneMatrices, *mPreviousBoneMatrices, grip.placeholders);
+            addonPalette.emplace(*this, grip);
+            break;
+        }
      
     thread_local std::uint32_t drawCount = 0;
     bool measure = (++drawCount & 63) == 0;
@@ -1782,7 +1842,7 @@ LL_TYPE_INSTANCE_HOOK(ArrowDamageHook, ll::memory::HookPriority::Normal, Mob,
     origin(source, damage, settings);
 }
 using ArrowDamageHooks = ll::memory::HookRegistrar<ArrowDamageHook>;
-using Hooks = ll::memory::HookRegistrar<ClientSkinTickHook, ClientSkinFrameHook, SkinGeometryHook, SkinTextureHook, EarlyResourceTextureHook, PrepareGeometryHook, OrdinaryItemHook, OrdinaryTransformHook, FirstPersonHook, PrepareAnimationHook, BoneVisualMeshHook,
+using Hooks = ll::memory::HookRegistrar<ClientSkinTickHook, ClientSkinFrameHook, SkinGeometryHook, SkinTextureHook, EarlyResourceTextureHook, PrepareGeometryHook, PlayerGeometryAliasHook, OrdinaryItemHook, OrdinaryTransformHook, FirstPersonHook, PrepareAnimationHook, BoneVisualMeshHook,
     RenderAttachableNoChecksHook, NativeGlideRotationHook, TargetRendererRouteHook, PassengerSeatHook,
     InitialWeatherHook, WeatherEventHook, UiContextCreateHook, UiContextDestroyHook, MenuMouseCaptureHook>;
 static std::unique_ptr<Hooks> hooks;

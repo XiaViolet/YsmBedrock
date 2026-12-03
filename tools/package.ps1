@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param([string]$OutputDirectory, [string]$ReleaseDirectory, [string]$BundledModel, [switch]$MouseDiagnostics, [switch]$Release)
 
 $ErrorActionPreference = 'Stop'
@@ -123,7 +123,7 @@ YsmBedrock $label (manifest $version)
 LeviLauncher: Import $name.mcmod into the appropriate instance.
 BedrockBoot: Close the game, select LeviLamina under mod management, then import $bedrockBootArchive.
 Engineering bundle: Extract it, close the game, and run .\install.ps1 -Instance 'game instance directory'.
-Requires Minecraft 1.26.60.05 and LeviLamina 26.60.7, 26.60.8, 26.60.9 or 26.60.10 on Windows.
+Requires Minecraft 1.26.60.05 on Windows. Tested with LeviLamina Client 26.60.12; the installer accepts 26.60.7 through 26.60.12.
 Alt+Y opens the model library and Z opens the emote wheel. See README.md for room sharing and verification.
 Includes the official Wine Fox and Magical Wine Fox models. See mods/YsmBedrock/licenses for attribution, sources and licenses.
 "@ | Set-Content -LiteralPath "$bundle/安装说明.txt" -Encoding utf8

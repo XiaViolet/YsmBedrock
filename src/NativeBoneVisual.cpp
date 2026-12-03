@@ -184,7 +184,7 @@ void drawBoneVisuals(SkinnedMesh& mesh, ScreenContext& screen, SortedMeshDrawLis
         if (target > base) frameSubmitRva = target - base;
     }
     if (!visuals.empty()) ++eligibleDraws;
-    auto plan = planBoneDraws(visuals);
+    BoneDrawPlan plan{uniformBoneVisual(visuals), {}};
     if (visuals.empty() || (plan.uniform && *plan.uniform == BoneVisual{})) {
         if (!visuals.empty()) ++nativeSurfaceDraws;
         draw(material);
@@ -196,11 +196,14 @@ void drawBoneVisuals(SkinnedMesh& mesh, ScreenContext& screen, SortedMeshDrawLis
         return;
     }
     if (!plan.uniform && mesh.mUseBones && visuals.size() == mesh.mPreviousBoneMatrices->size()) {
-        auto omitted = omitCollapsedMaterialPasses(plan, visuals, [&](std::size_t i) {
+        std::size_t omitted = 0;
+        plan = planMixedRigidDraws(visuals, [&](std::size_t i) {
             return collapsed((*mesh.mBoneMatrices)[i]) && collapsed((*mesh.mPreviousBoneMatrices)[i]);
-        });
+        }, omitted);
         if (omitted) collapsedMaterialPasses.fetch_add(omitted, std::memory_order_relaxed);
         if (plan.uniform) unmaskedMixedMeshes.fetch_add(1, std::memory_order_relaxed);
+    } else if (!plan.uniform) {
+        plan.groups = planBoneVisualPasses(visuals);
     }
     bool maskPalette = !plan.uniform;
     auto passCount = plan.passCount();

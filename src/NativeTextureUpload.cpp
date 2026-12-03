@@ -5,7 +5,10 @@
 #include "mc/deps/core_graphics/ImageBuffer.h"
 #include "mc/deps/minecraft_renderer/renderer/BedrockTextureData.h"
 #include "mc/deps/minecraft_renderer/renderer/BedrockTexture.h"
+#include "mc/deps/minecraft_renderer/renderer/TexturePtr.h"
 #include <cstring>
+#include <atomic>
+#include <algorithm>
 #include <stdexcept>
 
 namespace ysm {
@@ -44,7 +47,9 @@ void bindPbrLayers(BedrockTexture& destination, NativeTextureSet const& source) 
 struct NativeTextureUpload::Impl {
     std::weak_ptr<mce::TextureGroup> group;
     std::vector<std::unique_ptr<ResourceLocation>> locations;
+    std::vector<std::pair<unsigned, unsigned>> sizes;
     NativeTextureSet textures;
+    std::shared_ptr<BedrockTextureData> color;
     ~Impl() {
         if (auto owner = group.lock())
             for (auto const& location : locations) owner->unloadTexture(*location, false);
@@ -62,6 +67,7 @@ struct NativeTextureUpload::Impl {
             if (*layer == PbrLayer::Material) textures.hasSubsurfaceChannel = usedSubsurface;
         } else std::memcpy(image.mImageBytes.data(), source.rgba.data(), source.rgba.size());
         auto& location = locations.emplace_back(std::make_unique<ResourceLocation>(Core::PathView(path)));
+        sizes.emplace_back(source.width, source.height);
         auto& uploaded = owner.uploadTexture(*location, cg::ImageBuffer(std::move(image)));
         auto const& data = uploaded.mBedrockTextureData;
         if (!data || data->mIsMissingTexture != IsMissingTexture::No
@@ -75,10 +81,21 @@ NativeTextureUpload::NativeTextureUpload() : impl(std::make_unique<Impl>()) {}
 NativeTextureUpload::~NativeTextureUpload() = default;
 std::shared_ptr<NativeTextureUpload> NativeTextureUpload::create(std::shared_ptr<mce::TextureGroup> const& group,
     ModelTexture const& texture, PbrEncoding encoding, std::string const& identity) {
-    if (!group || !texture.uv || identity.empty()) throw std::runtime_error("Incomplete native texture upload");
+    if (identity.empty()) throw std::runtime_error("Missing target texture identity");
+    return uploadAt(group, texture, encoding, "textures/ysm_bedrock/targets/" + identity);
+}
+std::shared_ptr<NativeTextureUpload> NativeTextureUpload::createSkin(std::shared_ptr<mce::TextureGroup> const& group,
+    ModelTexture const& texture, PbrEncoding encoding) {
+    // Separate generations can overlap during a reload or a failed apply.
+    // Their destructors must never unload one another's locations.
+    static std::atomic_uint64_t serial{};
+    return uploadAt(group, texture, encoding, "textures/ysm_bedrock/ysm.client.shared_" + std::to_string(++serial));
+}
+std::shared_ptr<NativeTextureUpload> NativeTextureUpload::uploadAt(std::shared_ptr<mce::TextureGroup> const& group,
+    ModelTexture const& texture, PbrEncoding encoding, std::string const& path) {
+    if (!group || !texture.uv) throw std::runtime_error("Incomplete native texture upload");
     auto result = std::shared_ptr<NativeTextureUpload>(new NativeTextureUpload);
     result->impl->group = group;
-    auto path = "textures/ysm_bedrock/targets/" + identity;
     auto& layers = result->impl->textures;
     if (texture.normal) layers.normal = result->impl->upload(*group, *texture.normal, path + "_n", encoding, PbrLayer::Normal).mBedrockTextureData;
     if (texture.specular) layers.material = result->impl->upload(*group, *texture.specular, path + "_mers", encoding, PbrLayer::Material).mBedrockTextureData;
@@ -86,7 +103,29 @@ std::shared_ptr<NativeTextureUpload> NativeTextureUpload::create(std::shared_ptr
     describePbrLayers(base, layers);
     bindPbrLayers(base, layers);
     layers.color = base.mBedrockTextureData;
+    result->impl->color = base.mBedrockTextureData;
     return result;
+}
+std::shared_ptr<BedrockTextureData> NativeTextureUpload::colorHandle() const { return impl->color; }
+bool NativeTextureUpload::residentIn(std::shared_ptr<mce::TextureGroup> const& group) const {
+    if (!group || group != impl->group.lock()) return false;
+    using Layer = cg::TextureSetLayerType;
+    size_t index = 0;
+    auto live = [&](auto const& handle) {
+        auto [width, height] = impl->sizes.at(index);
+        auto const& location = *impl->locations.at(index++);
+        return handle->mIsMissingTexture == IsMissingTexture::No
+            && handle->mTextureDescription->mWidth == width && handle->mTextureDescription->mHeight == height
+            && (static_cast<unsigned char>(handle->mTextureLoadState) & static_cast<unsigned char>(TextureLoadState::LoadedBit))
+            && group->isLoaded(location, false, Layer::Color)
+            && group->getTexture(location, false, std::nullopt, Layer::Color).mClientTexture == handle;
+    };
+    auto const& set = impl->textures;
+    // Normal and MER are uploaded at separate resource locations as data images.
+    if ((set.normal && !live(set.normal)) || (set.material && !live(set.material)) || !live(set.color)) return false;
+    auto const& info = *set.color->mTextureSetDescription->mLayerInfo;
+    auto has = [&](Layer layer) { return std::ranges::any_of(info, [&](auto const& i){ return i.mLayerType == layer; }); };
+    return has(Layer::Color) && (!set.normal || has(Layer::Normal)) && (!set.material || has(set.hasSubsurfaceChannel ? Layer::Mers : Layer::Mer));
 }
 NativeTextureSet NativeTextureUpload::textures() const { return impl->textures; }
 bool NativeTextureUpload::updateColor(TextureImage const& source) {

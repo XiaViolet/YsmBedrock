@@ -37,7 +37,7 @@ class HeldItemBoneScope {
     struct Impl;
     std::unique_ptr<Impl> impl;
 public:
-    HeldItemBoneScope(RenderParams& params, std::string_view hand, unsigned copy, bool firstPerson);
+    HeldItemBoneScope(RenderParams& params, std::string_view hand, unsigned copy, bool firstPerson, ItemStack const& item);
     bool bound() const;
     ~HeldItemBoneScope();
 };

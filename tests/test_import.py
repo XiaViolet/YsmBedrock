@@ -216,14 +216,29 @@ class ImportTests(unittest.TestCase):
         self.mutated(lambda f: self.edit_json(f, '/ysm.json', lambda j:
                      j['files']['player'].update(animation_controllers=['../controller.json'])), 'escapes')
 
-    def test_rejects_duplicate_controller_names_across_files(self):
-        def change(files):
-            self.edit_json(files, '/ysm.json', lambda j:
-                           j['files']['player'].update(animation_controllers=['controller/a.json', 'controller/b.json']))
-            body = json.dumps({'animation_controllers': {'player.main': {'states': {'default': {}}}}}).encode('utf-8')
-            files['Sahngshan_huiliyi/controller/a.json'] = body
-            files['Sahngshan_huiliyi/controller/b.json'] = body
-        self.mutated(change, 'Duplicate animation controller')
+    def test_later_controller_file_replaces_same_named_state_machine(self):
+        with zipfile.ZipFile(SAMPLE) as source:
+            files = {f.filename: source.read(f) for f in source.infolist() if not f.is_dir()}
+        manifest_path = next(name for name in files if name.endswith('/ysm.json'))
+        prefix = manifest_path.removesuffix('ysm.json')
+        order = ['controller/z.json', 'controller/a.json']
+        self.edit_json(files, '/ysm.json', lambda j: j['files']['player'].update(animation_controllers=order))
+        for path, state in zip(order, ['first', 'second']):
+            definition = {'initial_state': state, 'states': {state: {}}}
+            names = {'player.post_main': definition, 'player.post_main_' + state: definition}
+            files[prefix + path] = json.dumps({'animation_controllers': names}).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'controllers.zip'
+            with zipfile.ZipFile(path, 'w') as archive:
+                for name, data in files.items():
+                    archive.writestr(name, data)
+            report = subprocess.run([EXE, '--player-animations', path, json.dumps({'frames': [{'time': 0}]})],
+                                    capture_output=True, encoding='utf-8', timeout=10)
+            self.assertEqual(report.returncode, 0, report.stderr)
+            states = json.loads(report.stdout)['frames'][0]['controllers']['states']
+            self.assertEqual(states['player.post_main']['state'], 'second')
+            self.assertEqual(states['player.post_main_first']['state'], 'first')
+            self.assertEqual(states['player.post_main_second']['state'], 'second')
 
     def test_source_origin_version_reaches_hand_playback_without_changing_shared_animation(self):
         original = SAMPLE.read_bytes()

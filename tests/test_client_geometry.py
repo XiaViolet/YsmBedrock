@@ -137,8 +137,10 @@ class ClientGeometryTests(unittest.TestCase):
         surface, = report['one_sided_parts']
         parent = next(b['parent'] for b in bones if b['name'] == surface)
         self.assertEqual(report['body_bones'][parent], 'Skirt_Front_white')
-        self.assertEqual(len(bones), 190)
-        self.assertEqual(len(names), 190)
+        anchors = {'__ysm_equipment_rightitem', '__ysm_equipment_leftitem', '__ysm_camera_head', '__ysm_world_head'}
+        self.assertTrue(anchors <= names)
+        self.assertEqual(len(names - anchors), 193)
+        self.assertEqual(len(names), len(bones))
         self.assertEqual(len(report['body_bones']), 178)
         self.assertEqual(len(report['arm_bones']), 6)
         self.assertEqual(set(report['arm_carriers']), {'leftarm', 'rightarm'})
@@ -148,17 +150,21 @@ class ClientGeometryTests(unittest.TestCase):
         self.assertEqual(sum(len(bone.get('cubes', [])) for bone in bones), 1524)
         self.assertFalse(set(report['body_bones']) & set(report['arm_bones']))
 
-    def test_first_person_items_have_independent_wrist_locators(self):
+    def test_addons_can_address_native_shoulders_and_wrists_independently_of_world_grips(self):
         report = self.inspect()
         bones = {bone['name']: bone for bone in report['geometry']['minecraft:geometry'][0]['bones']}
-        self.assertEqual(report['first_person_items'], {
-            '__ysm_fp_rightitem': 'rightitem', '__ysm_fp_leftitem': 'leftitem'})
-        for name, item in report['first_person_items'].items():
-            self.assertEqual(bones[name]['parent'], item.replace('item', 'arm'))
-            self.assertEqual(bones[name]['pivot'], [-6 if item == 'rightitem' else 6, 15, 1])
-            self.assertNotIn(name, report['body_bones'])
-            self.assertNotIn(name, report['arm_bones'])
-            self.assertNotEqual(bones[name]['parent'], bones[item]['parent'])
+        self.assertEqual(report['first_person_items'], {'rightitem': 'rightitem', 'leftitem': 'leftitem'})
+        self.assertNotIn('parent', bones['root'])
+        self.assertEqual(bones['waist']['parent'], 'root')
+        self.assertEqual(bones['body']['parent'], 'waist')
+        for side, x in [('right', -1), ('left', 1)]:
+            arm, item = side + 'arm', side + 'item'
+            self.assertEqual(bones[arm]['parent'], 'body')
+            self.assertEqual(bones[arm]['pivot'], [5 * x, 22, 0])
+            self.assertEqual(bones[item]['parent'], arm)
+            self.assertEqual(bones[item]['pivot'], [6 * x, 15, 1])
+            self.assertNotIn(item, report['body_bones'])
+            self.assertEqual(report['body_bones']['__ysm_world_' + item], report['item_locators'][item])
 
     def test_first_person_uvs_keep_the_original_normalized_coordinates(self):
         report = self.inspect()
@@ -263,9 +269,9 @@ class ClientGeometryTests(unittest.TestCase):
         self.assertEqual(report['item_locators'], {'rightitem': 'RightHandLocator', 'leftitem': 'LeftHandLocator'})
         native = {bone['name']: bone for bone in report['geometry']['minecraft:geometry'][0]['bones']}
         root = next(name for name, logical in report['body_bones'].items() if logical == 'root')
-        self.assertEqual(native['rightitem']['parent'], root)
-        self.assertEqual(native['rightitem']['pivot'], [-3, 15, 2])
-        self.assertEqual(native['leftitem']['pivot'], [3, 15, 2])
+        self.assertEqual(native['__ysm_world_rightitem']['parent'], root)
+        self.assertEqual(native['__ysm_world_rightitem']['pivot'], [-3, 15, 2])
+        self.assertEqual(native['__ysm_world_leftitem']['pivot'], [3, 15, 2])
         self.assertEqual(len(report['body_bones']), 6)
 
     def test_official_hand_copies_require_the_exact_primary_and_accept_gaps_up_to_eight(self):
@@ -304,7 +310,8 @@ class ClientGeometryTests(unittest.TestCase):
             geometry = self.inspect(path)
             bones = {b['name']: b for b in geometry['geometry']['minecraft:geometry'][0]['bones']}
             self.assertEqual(bones['leftitem']['parent'], 'leftarm')
-            self.assertEqual(bones['leftitem']['pivot'], bones['__ysm_fp_leftitem']['pivot'])
+            self.assertEqual(bones['leftitem']['pivot'], [6, 15, 1])
+            self.assertNotIn('__ysm_world_leftitem', bones)
 
     def test_numbered_grip_keeps_its_transform_when_its_own_faces_turn_transparent(self):
         clips = {'main': {'idle': {'bones': {'root': {
@@ -393,15 +400,19 @@ class ClientGeometryTests(unittest.TestCase):
         source_head = next(name for name, logical in report['body_bones'].items() if logical == 'Head')
         root = next(name for name, logical in report['body_bones'].items() if logical == 'Root')
         self.assertEqual(native[source_head]['parent'], root)
-        self.assertEqual(native['head']['parent'], source_head)
-        self.assertEqual(native['head']['pivot'], [2, 24, 4])
+        self.assertEqual(native['__ysm_world_head']['parent'], source_head)
+        self.assertEqual(native['__ysm_world_head']['pivot'], [2, 24, 4])
+        for frame in ('head', '__ysm_camera_head'):
+            self.assertEqual(native[frame]['parent'], 'body')
+            self.assertEqual(native[frame]['pivot'], [0, 24, 0])
+            self.assertNotIn('cubes', native[frame])
         self.assertEqual(native[source_head]['rotation'], [5, 6, 7])
         self.assertNotIn('rotation', native['head'])
         self.assertNotIn('cubes', native['head'])
         self.assertNotIn('head', report['body_bones'])
         hair = next(name for name, logical in report['body_bones'].items() if logical == 'Hair')
         self.assertEqual(native[hair]['parent'], source_head)
-        self.assertNotEqual(native['rightitem']['parent'], source_head)
+        self.assertNotEqual(native['__ysm_world_rightitem']['parent'], source_head)
         self.assertEqual(report['item_locators'], {'rightitem': 'RightHandLocator'})
 
     def test_native_head_accepts_numeric_suffix_but_not_other_case_or_words(self):
@@ -413,7 +424,7 @@ class ClientGeometryTests(unittest.TestCase):
             self.assertEqual(report['head_locator'], expected or '')
             native = {bone['name']: bone for bone in report['geometry']['minecraft:geometry'][0]['bones']}
             parent = next(name for name, logical in report['body_bones'].items() if logical == expected) if expected else report['body_root']
-            self.assertEqual(native['head']['parent'], parent)
+            self.assertEqual(native['__ysm_world_head']['parent'], parent)
             self.assertNotIn('cubes', native['head'])
             self.assertNotIn('head', report['body_bones'])
 
@@ -454,15 +465,37 @@ class ClientGeometryTests(unittest.TestCase):
             path = self.fixture(directory, [
                 {'name': 'outside', 'pivot': [50, 50, 50], 'rotation': [20, 30, 40]},
                 {'name': 'LeftArm', 'parent': 'outside', 'pivot': [5, 22, 0], 'rotation': [1, 2, 3]},
-                {'name': 'LeftArm1', 'parent': 'LeftArm', 'pivot': [5, 18, 0]},
+                {'name': 'LeftArm1', 'parent': 'LeftArm', 'pivot': [5, 18, 0], 'rotation': [9, 8, 7]},
                 {'name': 'Background1', 'pivot': [0, 0, 0]}])
             report = self.inspect(path)
         self.assertEqual(set(report['arm_bones'].values()), {'LeftArm', 'LeftArm1'})
         native = {bone['name']: bone for bone in report['geometry']['minecraft:geometry'][0]['bones']}
         left = next(name for name, logical in report['arm_bones'].items() if logical == 'LeftArm')
         self.assertEqual(native[left]['parent'], 'leftarm')
-        self.assertEqual(native[left]['rotation'], [1, 2, 3])
+        self.assertNotIn('rotation', native[left])
         self.assertEqual(native[left]['pivot'], [5, 22, 0])
+        child = next(name for name, logical in report['arm_bones'].items() if logical == 'LeftArm1')
+        self.assertEqual(native[child]['parent'], left)
+        self.assertEqual(native[child]['rotation'], [9, 8, 7])
+
+    def test_mapped_arms_choose_each_side_separately_and_exclude_world_only_props(self):
+        def arm(name, x, width, parent=None):
+            result = {'name': name, 'pivot': [x, 22, 0], 'cubes': [
+                {'origin': [x, 15, 0], 'size': [width, 7, 2], 'uv': [4, 8]}]}
+            if parent:
+                result['parent'] = parent
+            return result
+        with tempfile.TemporaryDirectory() as directory:
+            body = [{'name': 'Root'}, arm('LeftArm', 5, 4, 'Root'), arm('RightArm', -5, 4, 'Root'),
+                    arm('Staff', -5, 7, 'RightArm')]
+            hands = [arm('LeftArm', 5, 2), arm('RightArm', -5, 3)]
+            report = self.inspect(self.fixture(directory, hands, body_bones=body))
+        geometry = report['geometry']['minecraft:geometry'][0]['bones']
+        mapped = {report['arm_bones'][b['name']]: b for b in geometry if b['name'] in report['arm_bones']}
+        self.assertEqual(set(mapped), {'LeftArm', 'RightArm'})
+        self.assertEqual(mapped['LeftArm']['cubes'][0]['size'], [4, 7, 2])
+        self.assertEqual(mapped['RightArm']['cubes'][0]['size'], [3, 7, 2])
+        self.assertIn('Staff', report['body_bones'].values())
 
     def test_background_is_an_independent_part_with_declared_geometry(self):
         with tempfile.TemporaryDirectory() as directory:

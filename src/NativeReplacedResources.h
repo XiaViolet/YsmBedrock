@@ -30,7 +30,7 @@ public:
     struct PeerOwner {
         std::int64_t id;
         std::shared_ptr<ModelPack const> pack;
-        RoamingPayload roaming;
+        RoamingPayload const& roaming;
         std::span<std::pair<std::int64_t,bool> const> arrows;
         std::optional<std::pair<std::int64_t, std::int64_t>> mount;
     };
@@ -44,7 +44,7 @@ public:
     void resolveSavedModels(class ModelLibrary const& library);
     bool hasActiveTarget(Actor const& actor) const;
     std::optional<glm::mat4> passengerTransform(Actor const& rider, Actor const& vehicle, float alpha, bool customPlayer) const;
-    void updateOwner(std::int64_t owner, ModelPack const& pack, RoamingPayload const& roaming);
+    void updateOwner(std::int64_t owner, std::shared_ptr<ModelPack const> pack, RoamingPayload const& roaming);
     void clearOwner(std::int64_t owner);
     void updatePeerOwners(std::span<PeerOwner const> peers);
     void preparePeerArrows(IClientInstance& client, std::filesystem::path const& path);

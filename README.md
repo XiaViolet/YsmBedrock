@@ -15,7 +15,7 @@ YsmBedrock is an unofficial Windows client port of [Yes Steve Model](https://git
 ### Requirements
 
 - Windows x64 and Minecraft Bedrock Edition **1.26.60.05**.
-- [LeviLamina Client 26.60.10](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.10) is the build and test target for **YsmBedrock 0.29.46**. [Client API compatibility notes (Chinese)](docs/LeviLamina-26.60.10.md)
+- Version **0.29.47** is built with LeviLamina Client **26.60.12**. [Get LeviLamina Client](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.12) · [Client compatibility notes (Chinese)](docs/LeviLamina-26.60.12.md)
 
 ### Features
 
@@ -27,15 +27,15 @@ YsmBedrock is an unofficial Windows client port of [Yes Steve Model](https://git
 
 ### Installation and usage
 
-Version **0.29.46** includes the third-person item alignment updates and a cursor compatibility fix for ChiyanMap. [0.29.46 verification notes (Chinese)](docs/0.29.46.md)
+Version **0.29.47** improves performance with complex models and maps YSM arms to supported add-ons that use the player skin. It also fixes Elaina's low-resolution texture in 初浔计划 and imports models such as Firefly that redefine an animation controller in a later file. [0.29.47 release notes (Chinese)](docs/0.29.47.md)
 
 1. Install LeviLamina Client in the matching Minecraft instance, then exit the game before importing the mod.
-2. In your launcher's **Mod Management → LeviLamina → Import Mod**, select the package for your launcher.
+2. In your launcher's **Mod Management → LeviLamina → Import Mod**, select the matching file. Published packages are available on the [releases page](https://github.com/XiaViolet/YsmBedrock/releases).
 
    | Launcher | Package |
    | --- | --- |
-   | LeviLauncher | [Download `.mcmod`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.46/YsmBedrock-0.29.46.mcmod) |
-   | BedrockBoot | [Download `.zip`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.46/YsmBedrock-0.29.46-BedrockBoot.zip) |
+   | LeviLauncher | `YsmBedrock-0.29.47.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.47-BedrockBoot.zip` |
 
 3. Enter a world, press `Alt+Y` to open the model library, and select **Equip Model** after choosing a model.
 4. Press `Z` to open the emote wheel.
@@ -72,7 +72,7 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 ### 环境要求
 
 - Windows x64 和 Minecraft 基岩版 **1.26.60.05**。
-- 项目使用 [LeviLamina 客户端 26.60.10](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.10) 构建和测试 **YsmBedrock 0.29.46**。[客户端接口适配记录](docs/LeviLamina-26.60.10.md)
+- **0.29.47** 使用 LeviLamina 客户端 **26.60.12** 构建。[获取 LeviLamina 客户端](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.12) · [客户端接口适配记录](docs/LeviLamina-26.60.12.md)
 
 ### 主要功能
 
@@ -84,15 +84,15 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 
 ### 安装与使用
 
-**0.29.46** 收录了第三人称手持物挂点调整，并修复与 ChiyanMap 一同使用时菜单光标被锁定的问题。[0.29.46 实测记录](docs/0.29.46.md)
+**0.29.47** 优化了复杂模型的运行性能，并支持把 YSM 手臂映射到使用玩家皮肤的附加包。本版还修复了《初浔计划》中伊蕾娜的贴图失真，以及流萤等模型因动画控制器重名而导入失败的问题。[0.29.47 更新说明](docs/0.29.47.md)
 
 1. 在对应的 Minecraft 实例中安装 LeviLamina 客户端版，退出游戏后再导入模组。
-2. 在启动器的「模组管理 → LeviLamina → 导入模组」选择对应安装包。
+2. 在启动器的「模组管理 → LeviLamina → 导入模组」选择对应文件。已发布的安装包可在[发布页](https://github.com/XiaViolet/YsmBedrock/releases)获取。
 
    | 启动器 | 安装包 |
    | --- | --- |
-   | LeviLauncher | [下载 `.mcmod`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.46/YsmBedrock-0.29.46.mcmod) |
-   | BedrockBoot | [下载 `.zip`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.46/YsmBedrock-0.29.46-BedrockBoot.zip) |
+   | LeviLauncher | `YsmBedrock-0.29.47.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.47-BedrockBoot.zip` |
 
 3. 进入世界后按 `Alt+Y` 打开模型库，选中模型后点「穿戴此模型」。
 4. 按 `Z` 打开动作转盘。

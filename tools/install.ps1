@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$Instance, [string]$Package)
 
 $ErrorActionPreference = 'Stop'
@@ -8,8 +8,8 @@ $game = Join-Path $instanceRoot 'Minecraft.Windows.exe'
 if (!(Test-Path -LiteralPath $game -PathType Leaf)) { throw 'Select the instance directory containing Minecraft.Windows.exe' }
 $instanceInfo = Get-Content -LiteralPath "$instanceRoot/.levilauncher/instance.json" -Raw -Encoding utf8 | ConvertFrom-Json
 $loaderInfo = Get-Content -LiteralPath "$instanceRoot/mods/LeviLamina/manifest.json" -Raw -Encoding utf8 | ConvertFrom-Json
-if ($instanceInfo.gameVersion -ne '1.26.60.05' -or $loaderInfo.version -notin @('26.60.7','26.60.8','26.60.9','26.60.10')) {
-    throw 'Requires Minecraft 1.26.60.05 and LeviLamina 26.60.7, 26.60.8, 26.60.9 or 26.60.10 on Windows'
+if ($instanceInfo.gameVersion -ne '1.26.60.05' -or $loaderInfo.version -notin @('26.60.7','26.60.8','26.60.9','26.60.10','26.60.11','26.60.12')) {
+    throw 'Requires Minecraft 1.26.60.05 and LeviLamina Client 26.60.7 through 26.60.12 on Windows'
 }
 if (Get-Process -Name 'Minecraft.Windows' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $game }) {
     throw 'Close the game instance first'

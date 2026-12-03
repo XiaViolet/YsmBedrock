@@ -693,11 +693,10 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
         auto document = input.json(path.get<std::string>());
         auto const& definitions = document.at("animation_controllers");
         if (!definitions.is_object()) throw std::runtime_error("Invalid animation controller document");
-        for (auto const& [name, definition] : definitions.items()) {
-            if (result.controllers["animation_controllers"].contains(name))
-                throw std::runtime_error("Duplicate animation controller: " + name);
+        // Java's player controller map uses putAll in file order. A later file
+        // replaces the entire same-named state machine and keeps unrelated ones.
+        for (auto const& [name, definition] : definitions.items())
             result.controllers["animation_controllers"][name] = definition;
-        }
     }
     auto readTargets = [&](ReplacedModelKind kind, char const* section, bool legacyArrow = false) {
         auto const& files = result.descriptor.at("files");
@@ -906,14 +905,19 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
 }
 
 Json ModelPack::bodyAnimations() const {
-    auto result = animations.at("main");
+    Json result = Json::object();
+    // Preserve document key order and merge precedence without first copying
+    // every main clip into a table that the merge would immediately discard.
+    for (auto const& [key, value] : animations.at("main").items()) {
+        if (key == "animations") result[key] = Json::object();
+        else result[key] = value;
+    }
     result["ysm_merge_multiline_expr"] = descriptor.at("properties").value("merge_multiline_expr", false);
     result["ysm_legacy_molang"] = true;
     result["ysm_origin_version"] = legacyOriginVersion ? Json(*legacyOriginVersion)
         : Json(descriptor.at("properties").value("originVer", ""));
     result["ysm_functions"] = functions;
     auto& body = result["animations"];
-    body = Json::object();
     for (std::string_view group : PlayerAnimationGroups) {
         if (group == "fp_arm") continue;
         auto document = animations.find(group);
@@ -926,7 +930,7 @@ Json ModelPack::firstPersonAnimations() const {
     auto result = animations.value("fp_arm", Json{{"animations", Json::object()}});
     result["ysm_merge_multiline_expr"] = descriptor.at("properties").value("merge_multiline_expr", false);
     result["ysm_legacy_molang"] = true;
-    result["ysm_origin_version"] = descriptor.value("properties", Json::object()).value("originVer", "");
+    result["ysm_origin_version"] = descriptor.at("properties").value("originVer", "");
     result["ysm_functions"] = functions;
     return withDefaultAnimations(std::move(result), true);
 }

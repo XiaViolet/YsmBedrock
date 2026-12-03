@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory=$true)][string]$ArtifactDirectory, [string]$PackageName)
+param([Parameter(Mandatory=$true)][string]$ArtifactDirectory, [string]$PackageName)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repo=Split-Path $PSScriptRoot -Parent
@@ -11,11 +11,12 @@ if (!$PackageName) {
 }
 $base=Join-Path $artifactRoot $PackageName
 function Check([bool]$ok,[string]$message){if(!$ok){throw $message}}
-$clientDependency = [regex]::Match([IO.File]::ReadAllText("$repo/lip.toml"), '(?m)^"github\.com/LiteLDev/LeviLamina"\s*=\s*"(\d+\.\d+\.\d+)"')
-Check $clientDependency.Success 'Missing pinned LeviLamina client dependency in lip.toml'
-$loaderVersion = $clientDependency.Groups[1].Value
-$buildPin = 'add_requires("levilamina {0}",' -f $loaderVersion
-Check ([IO.File]::ReadAllText("$repo/xmake.lua").Contains($buildPin)) 'Build and installer dependencies disagree'
+$dependency = [regex]::Match([IO.File]::ReadAllText("$repo/lip.toml"), '(?m)^"github\.com/LiteLDev/LeviLamina"\s*=\s*"([^"]+)"')
+Check ($dependency.Success -and $dependency.Groups[1].Value -ceq '>=26.60.7 <26.60.13') 'Catalog loader range differs from the supported installer range'
+$buildPin = [regex]::Match([IO.File]::ReadAllText("$repo/xmake.lua"), 'add_requires\("levilamina (\d+\.\d+\.\d+)",')
+Check ($buildPin.Success) 'Missing build-time LeviLamina version'
+$loaderVersion = $buildPin.Groups[1].Value
+Check ([version]$loaderVersion -ge [version]'26.60.7' -and [version]$loaderVersion -lt [version]'26.60.13') 'Build loader is outside catalog range'
 function Entries([string]$path){
     $archive=[IO.Compression.ZipFile]::OpenRead($path)
     try {foreach($entry in $archive.Entries){$entry.FullName}} finally {$archive.Dispose()}
@@ -84,7 +85,9 @@ try {
     [IO.File]::WriteAllBytes("$instance/Minecraft.Windows.exe",[byte[]]@())
     [IO.File]::WriteAllText("$instance/.levilauncher/instance.json",'{"gameVersion":"1.26.60.05"}')
     $loaderManifest = "$instance/mods/LeviLamina/manifest.json"
-    [IO.File]::WriteAllText($loaderManifest,'{"version":"26.61.0"}')
+    $nextPatch = [version]$loaderVersion
+    $unverifiedVersion = '{0}.{1}.{2}' -f $nextPatch.Major,$nextPatch.Minor,($nextPatch.Build + 1)
+    [IO.File]::WriteAllText($loaderManifest,(@{version=$unverifiedVersion} | ConvertTo-Json -Compress))
     $rejected = $false
     try { & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip" }
     catch { $rejected = $_.Exception.Message -like 'Requires Minecraft*' }
@@ -112,6 +115,7 @@ try {
     $expanded=Join-Path $temp expanded
     [IO.Compression.ZipFile]::ExtractToDirectory("$base-preview.zip",$expanded)
     $bundle=Join-Path $expanded "$PackageName-preview"
+    [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.11"}')
     [IO.File]::WriteAllText("$modDir/YsmBedrock.dll",'old binary')
     if ($mouseDiagnostics) { [IO.File]::Delete("$modDir/mouse-diagnostics.enable") }
     & "$bundle/install.ps1" -Instance $instance

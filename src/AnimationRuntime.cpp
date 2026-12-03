@@ -1,6 +1,7 @@
 #include "Localization.h"
 #include "AnimationRuntime.h"
 #include "NativePoseLayout.h"
+#include "IndexedBodyPose.h"
 #include "ExtraAction.h"
 #include "ShoulderLocator.h"
 #include "NativeReplacedResources.h"
@@ -14,6 +15,7 @@
 #include "NativeBlockQueries.h"
 #include "MolangPhysics.h"
 #include "NativeRenderBindings.h"
+#include "NativeAddonHands.h"
 #include "ll/api/memory/Symbol.h"
 #include "NativeBoneVisual.h"
 #include "RenderSpace.h"
@@ -123,10 +125,12 @@ struct CompiledPlayerModel {
     AnimationSampler body, arm;
     HandAnimationController initialHands;
     ClientGeometry geometry;
+    BodyPoseLayout bodyLayout;
     std::string skinGeometry;
     CompiledPlayerModel(ModelPack const& pack, Json const& animations)
         : body(animations, pack.mainGeometry), arm(pack.firstPersonAnimations(), pack.armGeometry),
-          initialHands(animations), geometry(ClientGeometry::build(pack)), skinGeometry(geometry.document.dump()) {}
+          initialHands(animations), geometry(ClientGeometry::build(pack)), bodyLayout(geometry.bodyBones),
+          skinGeometry(geometry.document.dump()) {}
 };
  
 struct PlayerViewAngles {
@@ -175,16 +179,16 @@ struct AnimationState {
         uint64_t nameHash = 0;
     };
     struct VisualMesh {
-        std::weak_ptr<SkinnedMesh> mesh;
+        RenderResourceIdentity<SkinnedMesh> mesh;
         std::vector<VisualPart> parts;
     };
     std::map<std::pair<SkinnedMesh const*, RenderController const*>, VisualMesh> visualMeshes;
     struct VisualGeometryCache {
-        std::weak_ptr<DataDrivenGeometry> geometry;
+        RenderResourceIdentity<DataDrivenGeometry> geometry;
         void const* parts = nullptr;
         std::size_t partCount = 0;
         bool namesValidated = false;
-        std::vector<std::weak_ptr<SkinnedMesh>> meshes;
+        std::vector<RenderResourceIdentity<SkinnedMesh>> meshes;
         std::set<RenderController const*> controllers;
     };
     std::map<DataDrivenGeometry const*, VisualGeometryCache> visualGeometryCaches;
@@ -195,11 +199,16 @@ struct AnimationState {
     NativeTextureSet texture;
     std::string textureName;
     struct PoseBinding {
+        enum class EquipmentJoint { None, Shoulder, Wrist, RigidChild };
+        EquipmentJoint equipmentJoint = EquipmentJoint::None;
+        unsigned equipmentSide = 0;
+        int equipmentFrame = -1;
         std::string const* source = nullptr;
+        std::size_t bodySlot = BodyPoseLayout::missing;
         BoneVisual const* visual = nullptr;
         bool arm = false;
         bool carrier = false;
-        bool item = false;
+        bool nativeFirstPerson = false;
         bool staticBackground = false;
         bool scaleRoot = false;
         bool authoredRoot = false;
@@ -265,7 +274,7 @@ struct AnimationState {
     std::optional<PlayerViewAngles> preHandAngles;
     BedrockWeatherSnapshot weatherSnapshot;
     Json motionChanges = Json::array();
-    Pose cachedPose;
+    IndexedBodyPose cachedPose;
     bool awaitingFormPose = false;
     std::array<std::optional<glm::mat4>, 2> inventoryShoulders;
     Pose cachedArmPose;
@@ -315,17 +324,29 @@ struct AnimationState {
         for (auto const& bone : nativeBones) {
             auto const& name = bone.at("name").get_ref<std::string const&>();
             auto& binding = poseBindings[name];
-            if (auto item = geometry.firstPersonItems.find(name); item != geometry.firstPersonItems.end()) {
-                binding.source = &item->first;
-                binding.item = true;
-            } else if (auto arm = geometry.armBones.find(name); arm != geometry.armBones.end()) {
+            if (auto arm = geometry.armBones.find(name); arm != geometry.armBones.end()) {
                 binding.source = &arm->second;
                 binding.arm = true;
             } else if (auto body = geometry.bodyBones.find(name); body != geometry.bodyBones.end()) {
                 binding.source = &body->second;
+                binding.bodySlot = compiled->bodyLayout.slot(body->second);
                 hasElytraLocator = hasElytraLocator || body->second == "ElytraLocator";
             }
             binding.carrier = geometry.armCarriers.contains(name);
+            if (name == "__ysm_equipment_rightitem") binding.equipmentFrame = 0;
+            if (name == "__ysm_equipment_leftitem") binding.equipmentFrame = 1;
+            if (binding.source && !binding.arm) {
+                auto const& joint = *binding.source;
+                binding.equipmentSide = joint.starts_with("Left");
+                if (joint == "RightArm" || joint == "LeftArm")
+                    binding.equipmentJoint = PoseBinding::EquipmentJoint::Shoulder;
+                else if (name == "__ysm_world_rightitem" || name == "__ysm_world_leftitem")
+                    binding.equipmentJoint = PoseBinding::EquipmentJoint::Wrist;
+                else if (joint == "RightForeArm" || joint == "LeftForeArm" || joint == "RightHand" || joint == "LeftHand")
+                    binding.equipmentJoint = PoseBinding::EquipmentJoint::RigidChild;
+            }
+            binding.nativeFirstPerson = name == "root" || name == "waist" || name == "body"
+                || name == "rightarm" || name == "leftarm" || geometry.firstPersonItems.contains(name);
             binding.scaleRoot = name == geometry.bodyRoot;
             binding.authoredRoot = binding.source && authoredRoots.contains(*binding.source);
             binding.opacitySurface = geometry.opacityParts.contains(name);
@@ -338,7 +359,7 @@ struct AnimationState {
             auto owner = poseBindings.find(name);
             if (auto surface = geometry.opacityParts.find(std::string(name)); surface != geometry.opacityParts.end())
                 owner = poseBindings.find(surface->second);
-            if (owner == poseBindings.end() || !owner->second.source || owner->second.item) continue;
+            if (owner == poseBindings.end() || !owner->second.source) continue;
             auto const& source = owner->second;
             auto const& values = !source.arm ? evaluation.expressions.boneVisuals
                 : source.staticBackground ? armSampler.declaredVisuals() : armEvaluation.expressions.boneVisuals;
@@ -598,10 +619,10 @@ static std::size_t registerVisualGeometry(AnimationState& state, std::shared_ptr
     std::span<RenderController const* const> controllers, bool validateNames) {
     auto& cached = state.visualGeometryCaches[geometry.get()];
     auto const& parts = *geometry->mModelParts;
-    bool sameParts = cached.geometry.lock() == geometry && cached.parts == parts.data() && cached.partCount == parts.size();
+    bool sameParts = cached.geometry.matches(geometry) && cached.parts == parts.data() && cached.partCount == parts.size();
     if (!sameParts) {
         cached = {};
-        cached.geometry = geometry;
+        cached.geometry = RenderResourceIdentity(geometry);
         cached.parts = parts.data(); cached.partCount = parts.size();
     }
     if (validateNames && !cached.namesValidated) {
@@ -613,7 +634,7 @@ static std::size_t registerVisualGeometry(AnimationState& state, std::shared_ptr
     std::size_t count = 0;
     bool sameMeshes = sameParts;
     for (auto const& group : *geometry->mSkinnedMeshGroups) for (auto const& mesh : *group.mSkinnedMeshes) {
-        if (count >= cached.meshes.size() || cached.meshes[count].lock() != mesh) sameMeshes = false;
+        if (count >= cached.meshes.size() || !cached.meshes[count].matches(mesh)) sameMeshes = false;
         ++count;
     }
     sameMeshes = sameMeshes && count == cached.meshes.size();
@@ -629,11 +650,11 @@ static std::size_t registerVisualGeometry(AnimationState& state, std::shared_ptr
         std::erase_if(state.visualMeshes, [](auto const& entry) { return entry.second.mesh.expired(); });
     }
     for (auto const& group : *geometry->mSkinnedMeshGroups) for (auto const& mesh : *group.mSkinnedMeshes) {
-        if (!sameMeshes) cached.meshes.push_back(mesh);
+        if (!sameMeshes) cached.meshes.emplace_back(mesh);
         for (auto* controller : controllers) {
             auto& entry = state.visualMeshes[{mesh.get(), controller}];
-            if (!sameParts || entry.mesh.lock() != mesh) entry.parts.clear();
-            entry.mesh = mesh;
+            if (!sameParts || !entry.mesh.matches(mesh)) entry.parts.clear();
+            entry.mesh = RenderResourceIdentity(mesh);
         }
     }
     cached.controllers.insert(controllers.begin(), controllers.end());
@@ -644,6 +665,28 @@ class NumericAnimationPlayer final : public ActorAnimationPlayer {
     std::weak_ptr<AnimationState> state;
     Player* player;
     NativePoseLayout<AnimationState::PoseBinding> poseLayout;
+    std::array<std::size_t, 3> headIndices{};
+    // Some held equipment binds directly to the player's head in camera space.
+    // World and shadow passes use the authored pivot, including short characters.
+    std::size_t selectHeadFrame(std::vector<BoneOrientation>& bones, bool firstPerson) {
+        static constexpr std::array<std::string_view, 3> names{"head", "__ysm_world_head", "__ysm_camera_head"};
+        auto lookup = [&](unsigned slot) -> BoneOrientation* {
+            auto& index = headIndices[slot];
+            if (index >= bones.size() || bones[index].mName->getString() != names[slot]) {
+                auto it = std::ranges::find_if(bones, [&](auto const& b) { return b.mName->getString() == names[slot]; });
+                index = static_cast<std::size_t>(it - bones.begin());
+            }
+            return index < bones.size() ? &bones[index] : nullptr;
+        };
+        auto* head = lookup(0);
+        auto* frame = lookup(firstPerson ? 2 : 1);
+        if (!head || !frame) return bones.size();
+        head->mParentBoneIndex = frame->mParentBoneIndex;
+        head->mParentSkeletalHierarchyIndex = frame->mParentSkeletalHierarchyIndex;
+        *head->mPivot = *frame->mPivot;
+        if (!firstPerson) *head->mTransform = *frame->mDefaultTransform;
+        return headIndices[0];
+    }
     HashedString rawName{"animation.ysm_bedrock.numeric"};
 public:
     NumericAnimationPlayer(std::shared_ptr<AnimationState> const& source, Player& target) : state(source), player(&target) {
@@ -754,7 +797,7 @@ public:
         current = nextInput.mainAnimation();
         if (!data->preview.empty()) current = data->preview;
         bool changed = current != data->state;
-        if (data->sampledFrame != data->renderFrames && (changed || data->cachedPose.empty()
+        if (data->sampledFrame != data->renderFrames && (changed || data->cachedPose.values().empty()
             || (!data->paused && now - data->lastSample >= std::chrono::duration<double>(1.0 / 120)))) {
             firstState = !data->diagnostics.empty() && data->observedStates.insert(current).second;
             if (changed) { data->state = current; data->epoch = animationNow; }
@@ -807,23 +850,23 @@ public:
                     Json layers = Json::array(), visibility = Json::object();
                     for (auto const& layer : data->handLayers) layers.push_back(layer.name);
                     for (auto const& [name, bone] : sampledPose) {
-                        auto old = data->cachedPose.find(name);
+                        auto old = data->cachedPose.values().find(name);
                         bool hidden = bone.scale == Triple{};
-                        bool wasHidden = old != data->cachedPose.end() && old->second.scale == Triple{};
+                        bool wasHidden = old != data->cachedPose.values().end() && old->second.scale == Triple{};
                         if (hidden != wasHidden && visibility.size() < 64) visibility[name] = !hidden;
                     }
-                    for (auto const& [name, bone] : data->cachedPose)
+                    for (auto const& [name, bone] : data->cachedPose.values())
                         if (bone.scale == Triple{} && !sampledPose.contains(name) && visibility.size() < 64) visibility[name] = true;
                     data->lastMaceSwing.push_back({{"time", parallelTime}, {"tick", nextInput.tick},
                         {"swinging", maceSwing}, {"item", hand.items[0].id}, {"category", hand.items[0].category},
                         {"layers", layers}, {"swing_states", data->controllers.swingStates()},
-                        {"grips_before", data->geometry.visibleHandMasks(data->cachedPose)},
+                        {"grips_before", data->geometry.visibleHandMasks(data->cachedPose.values())},
                         {"grips_after", data->geometry.visibleHandMasks(sampledPose)}, {"local_visibility_changes", visibility}});
                 }
                 data->samplingMaceSwing = maceSwing;
                 data->lastMaceProgress = hand.swingProgress;
             }
-            data->cachedPose = std::move(sampledPose);
+            data->cachedPose.replace(std::move(sampledPose), data->compiled->bodyLayout);
             data->awaitingFormPose = false;
              
              
@@ -856,7 +899,7 @@ public:
         }
         current = data->state;
         seconds = data->stateTime;
-        auto const& pose = inventory ? observedPose : data->cachedPose;
+        auto const& pose = inventory ? observedPose : data->cachedPose.values();
         if (!firstPerson) {
             auto masks = data->geometry.visibleHandMasks(pose);
             data->visibleHands.update(inventory, masks);
@@ -873,6 +916,12 @@ public:
             nativeSpear = !data->controllers.hasActiveStageAnimation(stage);
         }
         bool nativeSpearApplied = false;
+        auto const& mainItem = data->handInput.items[0].id;
+        auto isAddon = [](std::string const& id) { return !id.empty() && !id.starts_with("minecraft:"); };
+        bool customMain = isAddon(mainItem), customOff = isAddon(data->handInput.items[1].id);
+        auto equipment = !firstPerson && !inventory && (customMain || customOff)
+            ? addonEquipmentPose(params, firstMatching->second, customMain, customOff) : std::nullopt;
+        bool nativeEquipment = equipment && (equipment->nativeFrames[0] || equipment->nativeFrames[1]);
         if (!firstPerson && !inventory) {
             auto const& input = data->handInput;
             data->usingHand = input.usingHand;
@@ -894,29 +943,18 @@ public:
         for (auto hierarchy = firstMatching; hierarchy != skeletons.end(); ++hierarchy) {
             if (hierarchy != firstMatching && !bindLayout(*hierarchy)) continue;
             auto& bones = hierarchy->second;
+            auto headIndex = selectHeadFrame(bones, firstPerson);
             std::optional<Vec3> spearShoulder;
+            std::array<Vec3, 2> spearWristDelta{};
             if (nativeSpear) {
                 auto arm = std::find_if(bones.begin(), bones.end(), [](auto const& bone) { return bone.mName->getString() == "rightarm"; });
                 if (arm != bones.end()) spearShoulder = *arm->mTransform->mData[1];
-            }
-            Pose nativeItemPoses;
-            if (firstPerson) for (auto const& [target, item] : data->geometry.firstPersonItems) {
-                auto found = std::find_if(bones.begin(), bones.end(), [&](auto const& bone) { return bone.mName->getString() == item; });
-                if (found == bones.end()) continue;
-                auto const& value = found->mTransform->mData;
-                auto const& baseline = found->mDefaultTransform->mData;
-                auto& native = nativeItemPoses[target];
-                auto triple = [](Vec3 const& v) { return Triple{v.x, v.y, v.z}; };
-                auto position = triple(*value[0]), basePosition = triple(*baseline[0]);
-                auto rotation = triple(*value[1]), baseRotation = triple(*baseline[1]);
-                auto scale = triple(*value[2]), baseScale = triple(*baseline[2]);
-                for (int axis = 0; axis < 3; ++axis) {
-                    native.position[axis] = position[axis] - basePosition[axis];
-                    native.rotation[axis] = rotation[axis] - baseRotation[axis];
-                    native.scale[axis] = baseScale[axis] != 0 ? scale[axis] / baseScale[axis] : 1;
-                }
+                auto wrist = std::find_if(bones.begin(), bones.end(), [](auto const& bone) { return bone.mName->getString() == "rightitem"; });
+                if (wrist != bones.end()) for (int channel = 0; channel < 2; ++channel)
+                    spearWristDelta[channel] = *wrist->mTransform->mData[channel] - *wrist->mDefaultTransform->mData[channel];
             }
             for (std::size_t index = 0; index < bones.size(); ++index) {
+                if (index == headIndex) continue;
                 auto& bone = bones[index];
                 auto const& name = bone.mName->getString();
                 auto const& binding = poseLayout[index];
@@ -926,21 +964,40 @@ public:
                  
                  
                  
-                bool nativeSpearGrip = nativeSpear && name == "rightitem";
+                // The engine and the active add-on own the hand-frame transforms.
+                if (firstPerson && binding.nativeFirstPerson) continue;
+                if (binding.equipmentFrame >= 0) {
+                    float enabled = equipment && equipment->nativeFrames[binding.equipmentFrame] ? 1.f : 0.f;
+                    *value[2] = Vec3(enabled, enabled, enabled);
+                    continue;
+                }
+                if (nativeEquipment && binding.nativeFirstPerson) continue;
+                if (nativeEquipment && binding.arm) {
+                    *value[2] = Vec3(0.f, 0.f, 0.f);
+                    continue;
+                }
+                bool nativeSpearGrip = nativeSpear && name == "__ysm_world_rightitem";
                 if (binding.carrier && reportDue)
                     nativeArms[name] = Json::array({Json::array({value[0]->x,value[0]->y,value[0]->z}),
                         Json::array({value[1]->x,value[1]->y,value[1]->z}),Json::array({value[2]->x,value[2]->y,value[2]->z})});
                 if (!binding.carrier || !firstPerson) {
-                    if (!nativeSpearGrip) for (int i = 0; i < 2; ++i) *value[i] = *baseline[i];
+                    for (int i = 0; i < 2; ++i)
+                        *value[i] = nativeSpearGrip ? *baseline[i] + spearWristDelta[i] : *baseline[i];
                     *value[2] = *baseline[2];
                 }
                 if (binding.carrier) *value[2] = *baseline[2];
-                auto const& sourcePose = binding.item ? nativeItemPoses : binding.arm ? data->cachedArmPose : pose;
-                static std::string const emptyName;
-                auto const& logical = binding.source ? *binding.source : emptyName;
-                if (auto found = sourcePose.find(logical); found != sourcePose.end() && !binding.staticBackground) {
-                    auto const& p = found->second;
-                    auto position = binding.item ? p.position : nativeAnimationPosition(p.position);
+                BonePose const* transform = nullptr;
+                if (binding.source && !binding.staticBackground && !(firstPerson && binding.arm)) {
+                    if (!binding.arm && !inventory) transform = data->cachedPose.at(binding.bodySlot);
+                    else {
+                        auto const& sourcePose = binding.arm ? data->cachedArmPose : observedPose;
+                        auto found = sourcePose.find(*binding.source);
+                        if (found != sourcePose.end()) transform = &found->second;
+                    }
+                }
+                if (transform) {
+                    auto const& p = *transform;
+                    auto position = nativeAnimationPosition(p.position);
                     if (!nativeSpearGrip) {
                         value[0]->x += static_cast<float>(position[0]);
                         value[0]->y += static_cast<float>(position[1]);
@@ -958,6 +1015,20 @@ public:
                     value[1]->y = baseline[1]->y + spearShoulder->y;
                     value[1]->z = baseline[1]->z + spearShoulder->z;
                     nativeSpearApplied = true;
+                }
+                using Joint = AnimationState::PoseBinding::EquipmentJoint;
+                if (equipment && binding.equipmentJoint != Joint::None) {
+                    auto side = binding.equipmentSide;
+                    auto const& limb = binding.equipmentJoint == Joint::Wrist ? equipment->wrists[side] : equipment->shoulders[side];
+                    if (limb.driven && binding.equipmentJoint != Joint::RigidChild) {
+                        auto const& p = limb.position;
+                        auto const& r = limb.rotation;
+                        *value[0] = *baseline[0] + Vec3(p.x, p.y, p.z);
+                        *value[1] = *baseline[1] + Vec3(r.x, r.y, r.z);
+                    } else if (limb.driven) {
+                        // The native arm is rigid. Its shoulder already carries the action.
+                        *value[1] = *baseline[1];
+                    }
                 }
                 if (binding.scaleRoot) {
                      
@@ -992,7 +1063,7 @@ public:
                     value[2]->z *= static_cast<float>(data->width);
                 }
                 if (binding.authoredRoot && reportDue)
-                    nativeBodyRoots[logical] = {{"baseline_position", {baseline[0]->x, baseline[0]->y, baseline[0]->z}},
+                    nativeBodyRoots[*binding.source] = {{"baseline_position", {baseline[0]->x, baseline[0]->y, baseline[0]->z}},
                         {"position", {value[0]->x, value[0]->y, value[0]->z}},
                         {"baseline_rotation", {baseline[1]->x, baseline[1]->y, baseline[1]->z}},
                         {"rotation", {value[1]->x, value[1]->y, value[1]->z}},
@@ -1010,6 +1081,8 @@ public:
                 ++applied;
             }
         }
+        if (nativeEquipment)
+            alignAddonEquipmentLocators(params, firstMatching->second, equipment->nativeFrames);
         data->poseCpu.record(poseStarted);
         if (applied && !inventory && !firstPerson) data->worldBodyPosed.store(true, std::memory_order_relaxed);
         if (params.mAnimationComponent) params.mAnimationComponent->mNeedToUpdateQueryableBoneOrientations = true;
@@ -1163,7 +1236,7 @@ public:
                 {"render_resources", renderResources},
                 {"paused", data->paused},
                 {"head_input", {data->evaluation.expressions.read("ysm.head_pitch").number(), data->evaluation.expressions.read("ysm.head_yaw").number()}},
-                {"head_rotation", data->cachedPose.contains("head") ? Json(data->cachedPose.at("head").rotation) : Json()},
+                {"head_rotation", data->cachedPose.values().contains("head") ? Json(data->cachedPose.values().at("head").rotation) : Json()},
                 {"unsupported_channels", data->sampler.unsupportedChannels()},
                 {"compile_diagnostics", data->sampler.compileDiagnostics()},
                 {"evaluation_diagnostics", data->evaluation.expressions.diagnostics},
@@ -1204,6 +1277,9 @@ std::shared_ptr<AnimationSampler const> AnimationRuntime::preparedBodySampler(Pr
 }
 std::string const* AnimationRuntime::skinGeometry() const {
     return impl->state ? &impl->state->compiled->skinGeometry : nullptr;
+}
+std::string const& AnimationRuntime::preparedSkinGeometry(Prepared const& prepared) {
+    return prepared->compiled->skinGeometry;
 }
 std::vector<std::string> AnimationRuntime::preparedDiagnostics(Prepared const& prepared) {
     return prepared ? prepared->controllers.report().at("diagnostics").get<std::vector<std::string>>() : std::vector<std::string>{};
@@ -1269,7 +1345,7 @@ std::shared_ptr<PreviewPose const> AnimationRuntime::previewPose() const {
     std::unique_lock lock(state->frameMutex, std::try_to_lock);
     if (!lock.owns_lock()) return {};
     if (state->awaitingFormPose || state->sampledFrame == std::numeric_limits<std::uint64_t>::max()) return {};
-    return std::make_shared<PreviewPose const>(PreviewPose{state->cachedPose, state->evaluation.expressions.boneVisuals});
+    return std::make_shared<PreviewPose const>(PreviewPose{state->cachedPose.values(), state->evaluation.expressions.boneVisuals});
 }
 std::vector<std::string> AnimationRuntime::debugLines() const {
     auto state = impl->state;
@@ -1308,7 +1384,13 @@ void AnimationRuntime::attach(Player& player) {
     if (!component.mAnimationComponentInitialized) return;
     if (!impl->player) impl->player = std::make_shared<NumericAnimationPlayer>(impl->state, player);
     auto& players = *component.mComponentAnimationPlayers;
-    if (std::find(players.begin(), players.end(), impl->player) == players.end()) {
+    if (!players.empty() && players.back() == impl->player) return;
+    auto attached = std::find(players.begin(), players.end(), impl->player);
+    if (attached != players.end()) {
+        // playanimation can append a native controller after equipping or changing actions.
+        // Consume the completed native pose while preserving the engine controllers' relative order.
+        std::rotate(attached, std::next(attached), players.end());
+    } else {
         players.push_back(impl->player);
         std::scoped_lock lock(impl->state->frameMutex);
         if (impl->state->attachments < 8) impl->state->startupEvent("attached", {{"players", players.size()},
@@ -1598,7 +1680,9 @@ std::span<BoneVisual const> AnimationRuntime::boneVisuals(SkinnedMesh const& mes
     std::scoped_lock lock(state->frameMutex);
     auto prepared = state->visualMeshes.find({&mesh, controller});
     if (prepared == state->visualMeshes.end()) prepared = state->visualMeshes.find({&mesh, nullptr});
-    if (prepared == state->visualMeshes.end() || prepared->second.mesh.lock().get() != &mesh) {
+    // The map key is the exact mesh address. An expired registration cannot
+    // match a new mesh even if the native allocator reused its address.
+    if (prepared == state->visualMeshes.end() || prepared->second.mesh.expired()) {
          
          
         if (owner && owner == impl->target) {

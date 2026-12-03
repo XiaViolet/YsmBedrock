@@ -315,6 +315,53 @@ struct AnimationControllers::Impl {
     std::optional<ReplacedModelKind> replacedKind;
     std::vector<std::string> lastStages;
 
+    // Controller definitions, event roots, and the eight authored parallel clip
+    // names are fixed for a model. Build their original lexical order once.
+    struct StageGroups {
+        enum Group { PreParallel, PreMain, PostMain, PreHold, PostHold, PreSwing,
+            PostSwing, PreUse, PostUse, Parallel, Count };
+        std::array<std::vector<std::pair<std::string, std::string>>, Count> stages;
+        std::shared_ptr<MolangFunctionLibrary const> library;
+    } groups;
+
+    StageGroups const& playerGroups(AnimationSampler const& sampler) {
+        if (sampler.functionLibrary() == groups.library) return groups;
+        StageGroups next;
+        next.library = sampler.functionLibrary();
+        constexpr std::array<std::string_view, StageGroups::Count> names{"pre_parallel", "pre_main", "post_main",
+            "pre_hold", "post_hold", "pre_swing", "post_swing", "pre_use", "post_use", "parallel"};
+        std::set<std::string> controllers;
+        for (auto const& [name, def] : definitions) controllers.insert(name);
+        for (auto const& event : next.library->eventNames())
+            if (event.find("_ctrl_") != std::string::npos) controllers.insert(eventController(event));
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            auto prefix = "player." + std::string(names[i]);
+            bool parallel = i == StageGroups::PreParallel || i == StageGroups::Parallel;
+            std::map<std::string, std::string> roots;
+            for (auto const& name : controllers)
+                if ((!parallel && name == prefix) || name.starts_with(prefix + "_")) roots.emplace(name, "");
+            if (parallel) for (int n = 0; n < 8; ++n) {
+                auto clip = std::string(names[i]) + std::to_string(n);
+                if (sampler.hasClip(clip)) roots[prefix + "_" + std::to_string(n)] = std::move(clip);
+            }
+            next.stages[i].assign(roots.begin(), roots.end());
+        }
+        groups = std::move(next);
+        return groups;
+    }
+
+    // Updating an MSVC std::map by copy assignment clears and reallocates its
+    // entire tree, even when the same thousands of bones are present next frame.
+    void rememberPose(Pose const& authored) {
+        auto saved = playerPose.begin();
+        for (auto const& [name, value] : authored) {
+            while (saved != playerPose.end() && saved->first < name) saved = playerPose.erase(saved);
+            if (saved != playerPose.end() && saved->first == name) (saved++)->second = value;
+            else playerPose.emplace_hint(saved, name, value);
+        }
+        playerPose.erase(saved, playerPose.end());
+    }
+
     void select(Fallback& fallback, AnimationLayer request) {
         request.restart = request.restart || fallback.reloadOnSelection;
         fallback.reloadOnSelection = false;
@@ -890,34 +937,14 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
             || name == "player.use" || name == "player.vehicle" || name == "player.passenger" ? 0.1 : 0;
         impl->stage(name, sampler, time, result, evaluation, defaults, transition, paused);
     };
-    auto eventControllers = [&] {
-        std::vector<std::string> result;
-        for (auto event : sampler.functionLibrary()->eventNames()) {
-            if (event.find("_ctrl_") == std::string::npos) continue;
-            result.push_back(eventController(event));
-        }
-        return result;
-    }();
-    auto multi = [&](char const* group) {
-        auto prefix = std::string("player.") + group;
-        auto definitions = matching(prefix);
-        std::set<std::string> roots(definitions.begin(), definitions.end());
-        for (auto const& name : eventControllers) if (name == prefix || name.starts_with(prefix + "_")) roots.insert(name);
-        for (auto const& name : roots) stage(name);
-    };
-    auto parallel = [&](char const* group, bool additive) {
-        std::map<std::string, std::string> roots;
-        auto prefix = std::string("player.") + group;
-        for (auto const& name : matching(prefix)) if (name.starts_with(prefix + "_")) roots[name] = "";
-        for (auto const& name : eventControllers) if (name.starts_with(prefix + "_")) roots[name] = "";
-        for (int i = 0; i < 8; ++i) {
-            auto clip = std::string(group) + std::to_string(i);
-            if (sampler.hasClip(clip)) roots[prefix + "_" + std::to_string(i)] = clip;
-        }
-        for (auto const& [name, clip] : roots) {
-            AnimationLayer fallback{clip, time, additive, {}, false};
+    using Groups = Impl::StageGroups;
+    auto const& groups = impl->playerGroups(sampler);
+    auto multi = [&](Groups::Group group) {
+        for (auto const& [name, clip] : groups.stages[group]) {
+            if (clip.empty()) { stage(name); continue; }
+            AnimationLayer fallback{clip, time, group == Groups::Parallel, {}, false};
             fallback.loop = AnimationLoop::Loop;
-            stage(name, clip.empty() ? std::span<AnimationLayer const>{} : std::span<AnimationLayer const>(&fallback, 1));
+            stage(name, std::span<AnimationLayer const>(&fallback, 1));
         }
     };
     auto hand = [&](char const* name, char const* owner, int slot = -1) {
@@ -925,10 +952,10 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
         for (auto const& layer : handLayers) if (layer.timelineId == owner) fallback.push_back(layer);
         stage(name, fallback, slot >= 0 && (input.usingHand == slot || input.swingingHand == slot));
     };
-    parallel("pre_parallel", false);
+    multi(Groups::PreParallel);
     auto vehicle = mountRequest(sampler, input.vehicle ? &*input.vehicle : nullptr, "vehicle", input.enabled);
     stage("player.vehicle", vehicle ? std::span<AnimationLayer const>(&*vehicle, 1) : std::span<AnimationLayer const>{});
-    multi("pre_main");
+    multi(Groups::PreMain);
     AnimationLayer main{base, baseTime, false, {}, false};
     main.loop = base == "death" || base == "attacked" ? AnimationLoop::Once : AnimationLoop::Loop;
     main.restart = baseTime < impl->lastBaseTime;
@@ -938,17 +965,17 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
         evaluation.activeBase = main.name;
     }
     stage("player.main", mainEnabled ? std::span<AnimationLayer const>(&main, 1) : std::span<AnimationLayer const>{});
-    multi("post_main");
-    multi("pre_hold");
+    multi(Groups::PostMain);
+    multi(Groups::PreHold);
     hand("player.hold_offhand", "hand.hold_offhand", 1);
     hand("player.hold_mainhand", "hand.hold_mainhand", 0);
-    multi("post_hold");
-    multi("pre_swing");
+    multi(Groups::PostHold);
+    multi(Groups::PreSwing);
     hand("player.swing", "hand.swing");
-    multi("post_swing");
-    multi("pre_use");
+    multi(Groups::PostSwing);
+    multi(Groups::PreUse);
     hand("player.use", "hand.use");
-    multi("post_use");
+    multi(Groups::PostUse);
     auto passenger = mountRequest(sampler, input.passenger ? &*input.passenger : nullptr, "passenger", input.enabled);
     stage("player.passenger", passenger ? std::span<AnimationLayer const>(&*passenger, 1) : std::span<AnimationLayer const>{});
     AnimationLayer selected{extra, extraTime, false, {}, false};
@@ -959,12 +986,12 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     impl->coded("player.cap", cap, sampler, time, result, evaluation,
         extraRequested ? std::span<AnimationLayer const>(&selected, 1) : std::span<AnimationLayer const>{}, 0, false, {},
         extraRequested && !guiPreview ? &playingExtra : nullptr);
-    parallel("parallel", true);
+    multi(Groups::Parallel);
     impl->armor("player", sampler, time, result, evaluation, input);
     sampler.resetUndriven(result, time, impl->poseHistory);
     // Keep authored/reset output separate from per-draw head rotation.
     // Beginning transitions must not capture the previous camera angle.
-    impl->playerPose = result;
+    impl->rememberPose(result);
     sampler.finishPose(result, context);
     impl->playerTime = time;
     context.finishFrame();
@@ -1010,7 +1037,7 @@ Pose AnimationControllers::sampleFirstPerson(AnimationSampler const& sampler, do
     }
     impl->armor("fp.arm", sampler, time, result, evaluation, input);
     sampler.resetUndriven(result, time, impl->poseHistory);
-    impl->playerPose = result;
+    impl->rememberPose(result);
     sampler.finishPose(result, context, false);
     impl->playerTime = time;
     context.finishFrame();
@@ -1098,7 +1125,7 @@ Pose AnimationControllers::sampleReplaced(AnimationSampler const& sampler, Repla
     stage("post_main", {}, "");
     parallel("parallel", true);
     sampler.resetUndriven(result, time, impl->poseHistory);
-    impl->playerPose = result;
+    impl->rememberPose(result);
     sampler.finishPose(result, context, false);
     impl->playerTime = time;
     context.finishFrame();

@@ -162,10 +162,50 @@ std::array<unsigned, 2> ClientGeometry::visibleHandMasks(Pose const& pose) const
     }
     return masks;
 }
+namespace {
+struct ArmSection {
+    std::map<std::string, Json const*> bones;
+    bool drawable = false;
+};
+
+bool hasArmMesh(Json const& bone) {
+    for (char const* key : {"cubes", "poly_mesh", "texture_meshes"}) {
+        auto found = bone.find(key);
+        if (found != bone.end() && !found->empty()) return true;
+    }
+    return false;
+}
+
+ArmSection armSection(Json const& geometry, std::string const& rootName) {
+    ArmSection result;
+    auto source = geometry.find("bones");
+    if (source == geometry.end() || !source->is_array()) return result;
+    std::map<std::string, std::vector<Json const*>> children;
+    std::vector<Json const*> pending;
+    for (auto const& bone : *source) {
+        if (bone.at("name") == rootName) pending.push_back(&bone);
+        else children[bone.value("parent", "")].push_back(&bone);
+    }
+    while (!pending.empty()) {
+        auto const* bone = pending.back();
+        pending.pop_back();
+        auto name = bone->at("name").get<std::string>();
+        if (!result.bones.emplace(name, bone).second) continue;
+        result.drawable |= hasArmMesh(*bone);
+        auto next = children.find(name);
+        if (next != children.end()) pending.insert(pending.end(), next->second.begin(), next->second.end());
+    }
+    return result;
+}
+}
 ClientGeometry ClientGeometry::build(ModelPack const& pack) {
     ClientGeometry result;
     result.document = pack.renderGeometry();
     auto& geometry = result.document.at("minecraft:geometry").at(0);
+    auto const& bodySource = pack.mainGeometry.at("minecraft:geometry").at(0);
+    auto authored = pack.armGeometry.find("minecraft:geometry");
+    Json const* handSource = (authored != pack.armGeometry.end() && authored->is_array() && !authored->empty())
+        ? &authored->front() : nullptr;
     auto& bones = geometry.at("bones");
     std::map<std::string, std::string> renamed;
     std::map<std::string, std::string> nativeNames;
@@ -175,7 +215,7 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
         auto found = std::find_if(bones.begin(), bones.end(), [&](auto const& bone) { return bone.at("name") == source; });
         if (found != bones.end()) {
             auto name = found->at("name").get<std::string>();
-            nativeNames[name] = native;
+            nativeNames[name] = "__ysm_world_" + std::string(native);
             result.itemLocators[native] = name;
             auto& mask = result.handDrawMasks[native == std::string_view("leftitem") ? 1 : 0];
             mask = 1;
@@ -202,9 +242,8 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
     if (elytra == bones.end()) elytra = std::find_if(bones.begin(), bones.end(),
         [](auto const& bone) { return locator(bone.at("name"), "ElytraLocator"); });
     if (elytra != bones.end()) nativeNames[elytra->at("name").get<std::string>()] = "__ysm_elytra";
-    // The humanoid fallback item pass also needs a native head part. Use an
-    // empty child carrier so native head adjustments cannot resize or rotate
-    // the authored head mesh a second time.
+    // The world-space equipment anchor inherits the authored head without
+    // adding a second rotation or scale to the character's visible head.
     auto head = std::find_if(bones.begin(), bones.end(), [](auto const& bone) { return bone.at("name") == "Head"; });
     if (head == bones.end()) head = std::find_if(bones.begin(), bones.end(), [](auto const& bone) { return locator(bone.at("name"), "Head"); });
     if (head != bones.end()) result.headLocator = head->at("name").get<std::string>();
@@ -221,62 +260,72 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
         bone["name"] = renamed.at(bone["name"].get<std::string>());
         if (bone.contains("parent")) bone["parent"] = renamed.at(bone["parent"].get<std::string>());
     }
-    bones.push_back(Json{{"name", "head"}, {"parent", result.headLocator.empty() ? result.bodyRoot : renamed.at(result.headLocator)},
+    bones.push_back(Json{{"name", "__ysm_world_head"}, {"parent", result.headLocator.empty() ? result.bodyRoot : renamed.at(result.headLocator)},
         {"pivot", std::move(headPivot)}});
-    auto const& arm = pack.armGeometry.at("minecraft:geometry").at(0);
-    auto const& armBones = arm.at("bones");
-    std::map<std::string, Json const*> lookup;
-    for (auto const& bone : armBones) lookup[bone.at("name").get<std::string>()] = &bone;
     auto& bodyDescription = geometry["description"];
-    auto armDescription = arm.value("description", Json::object());
     bodyDescription["texture_width"] = geometryTextureDimension(bodyDescription, "texture_width");
     bodyDescription["texture_height"] = geometryTextureDimension(bodyDescription, "texture_height");
-    std::array<double, 2> uvFactor{
-        geometryTextureDimension(bodyDescription, "texture_width") / geometryTextureDimension(armDescription, "texture_width"),
-        geometryTextureDimension(bodyDescription, "texture_height") / geometryTextureDimension(armDescription, "texture_height")};
+    // Attachable animations address these bones in geometry.humanoid.custom by name.
+    bones.push_back(Json{{"name", "root"}, {"pivot", {0, 0, 0}}});
+    bones.push_back(Json{{"name", "waist"}, {"parent", "root"}, {"pivot", {0, 12, 0}}});
+    bones.push_back(Json{{"name", "body"}, {"parent", "waist"}, {"pivot", {0, 24, 0}}});
+    // Bedrock binds camera-relative equipment to the named head when it builds the skeleton.
+    bones.push_back(Json{{"name", "head"}, {"parent", "body"}, {"pivot", {0, 24, 0}}});
+    bones.push_back(Json{{"name", "__ysm_camera_head"}, {"parent", "body"}, {"pivot", {0, 24, 0}}});
     for (auto const& part : {std::string("RightArm"), std::string("LeftArm"), std::string("Background")}) {
-        std::vector<std::string> roots;
-        for (auto const& bone : armBones) if (bone.at("name") == part) roots.push_back(bone.at("name"));
-        if (roots.empty()) continue;
-        auto carrier = part == "RightArm" ? "rightarm" : part == "LeftArm" ? "leftarm" : "__ysm_fp_background";
+        bool const background = part == "Background";
+        bool const right = part == "RightArm";
+        std::string carrier = background ? "__ysm_fp_background" : right ? "rightarm" : "leftarm";
+        std::array<double, 3> anchor{};
+        if (!background) {
+            anchor = {right ? -5.0 : 5.0, 22.0, 0.0};
+            auto item = right ? "rightitem" : "leftitem";
+            std::array<double, 3> wrist{right ? -6.0 : 6.0, 15.0, 1.0};
+            bones.push_back(Json{{"name", carrier}, {"parent", "body"}, {"pivot", anchor}});
+            bones.push_back(Json{{"name", item}, {"parent", carrier}, {"pivot", wrist}});
+            // An empty child carries the native equipment axes after Bedrock finishes its animation pass.
+            if (nativeNames.contains(right ? "RightHandLocator" : "LeftHandLocator"))
+                bones.push_back(Json{{"name", std::string("__ysm_equipment_") + item}, {"parent", item}, {"pivot", wrist}});
+            result.firstPersonItems[item] = item;
+        }
+        auto bodySection = background ? ArmSection{} : armSection(bodySource, part);
+        auto handSection = handSource ? armSection(*handSource, part) : ArmSection{};
+        // A dedicated hand mesh describes what the author intended to show in first person.
+        // A body-only renderable branch can be a held prop. Use the authored hand on that side.
+        bool const useHand = !handSection.bones.empty() && (!bodySection.drawable ||
+            (handSection.drawable && std::any_of(bodySection.bones.begin(), bodySection.bones.end(), [&](auto const& entry) {
+                return hasArmMesh(*entry.second) && !handSection.bones.contains(entry.first);
+            })));
+        if (!useHand && !bodySection.drawable) continue;
+        auto const& section = useHand ? handSection : bodySection;
+        auto const& selected = section.bones;
+        auto const& sourceGeometry = useHand ? *handSource : bodySource;
+        auto const& armBones = sourceGeometry.at("bones");
+        auto armDescription = sourceGeometry.value("description", Json::object());
+        std::array<double, 2> uvFactor{
+            geometryTextureDimension(bodyDescription, "texture_width") / geometryTextureDimension(armDescription, "texture_width"),
+            geometryTextureDimension(bodyDescription, "texture_height") / geometryTextureDimension(armDescription, "texture_height")};
         result.armCarriers.insert(carrier);
-        std::array<double, 3> anchor = part == "RightArm" ? std::array<double, 3>{-5,22,0}
-            : part == "LeftArm" ? std::array<double, 3>{5,22,0} : std::array<double, 3>{0,0,0};
-        auto origin = lookup.at(roots.front())->value("pivot", Json::array({0,0,0})).get<std::array<double,3>>();
         std::array<double, 3> offset{};
-        if (part != "Background") for (int axis = 0; axis < 3; ++axis) offset[axis] = anchor[axis] - origin[axis];
-        std::set<std::string> selected;
-        for (auto const& [name, bone] : lookup) {
-            auto current = name;
-            while (!current.empty()) {
-                if (std::find(roots.begin(), roots.end(), current) != roots.end()) { selected.insert(name); break; }
-                current = lookup.at(current)->value("parent", "");
-            }
+        if (background) {
+            bones.push_back(Json{{"name", carrier}, {"pivot", anchor}});
+        } else {
+            auto origin = selected.at(part)->value("pivot", Json::array({0,0,0})).get<std::array<double,3>>();
+            for (int axis = 0; axis < 3; ++axis) offset[axis] = anchor[axis] - origin[axis];
         }
         std::map<std::string, std::string> armRenamed;
-        for (auto const& name : selected) {
+        for (auto const& [name, bone] : selected) {
             auto native = std::string("__ysm_fp_") + carrier + "_" + std::to_string(result.armBones.size());
             armRenamed[name] = native;
             result.armBones[native] = name;
             result.armParts[native] = carrier;
         }
-        bones.push_back(Json{{"name", carrier}, {"pivot", anchor}});
-        if (part != "Background") {
-            auto item = part == "RightArm" ? "rightitem" : "leftitem";
-            auto native = std::string("__ysm_fp_") + item;
-            auto wrist = anchor;
-            wrist[0] += part == "RightArm" ? -1 : 1;
-            wrist[1] -= 7;
-            wrist[2] += 1;
-            if (!result.itemLocators.contains(item))
-                bones.push_back(Json{{"name", item}, {"parent", carrier}, {"pivot", wrist}});
-            bones.push_back(Json{{"name", native}, {"parent", carrier}, {"pivot", wrist}});
-            result.firstPersonItems[native] = item;
-        }
         for (auto const& source : armBones) {
             auto name = source.at("name").get<std::string>();
             if (!selected.contains(name)) continue;
             auto bone = source;
+            // The native shoulder supplies shoulder rotation. Preserve the authored child rotations.
+            if (!background && name == part) bone.erase("rotation");
             bone["name"] = armRenamed.at(name);
             auto parent = bone.value("parent", "");
             bone["parent"] = selected.contains(parent) ? armRenamed.at(parent) : carrier;
@@ -300,10 +349,6 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
     stabilizeEdgePointUvs(geometry, pack.currentTexture());
     if (pack.boneTransparency) isolateOpacityParts(result);
     isolateSignedCubes(result);
-    // Even a pack without a first-person arm can use the native third-person
-    // shoulder as a pose source. This carrier has no mesh and no FP binding.
-    if (!result.meleeSpearArms.empty() && !result.armCarriers.contains("rightarm"))
-        bones.push_back(Json{{"name", "rightarm"}, {"pivot", {-5,22,0}}});
     return result;
 }
 ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target) {

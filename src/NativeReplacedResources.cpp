@@ -324,7 +324,6 @@ struct NativeReplacedResources::Impl {
     std::map<std::string, std::weak_ptr<ModelPack const>> knownSources;
     std::uint64_t restoredCount = 0;
     unsigned retirementTicks = 0;
-    std::shared_ptr<ModelPack const> ownerPack;
     std::optional<std::int64_t> ownerId;
     std::set<std::int64_t> peerOwnerIds;
     struct PeerArrow {
@@ -748,19 +747,16 @@ void NativeReplacedResources::presentation(bool vehicles, bool projectiles) {
     showVehicles = vehicles;
     showProjectiles = projectiles;
 }
-void NativeReplacedResources::updateOwner(std::int64_t owner, ModelPack const& pack, RoamingPayload const& roaming) {
+void NativeReplacedResources::updateOwner(std::int64_t owner, std::shared_ptr<ModelPack const> pack, RoamingPayload const& roaming) {
     std::scoped_lock lock(mutex);
-    if (!impl->ownerPack || impl->ownerPack->localContentKey != pack.localContentKey || impl->ownerPack->librarySource != pack.librarySource)
-        impl->ownerPack = std::make_shared<ModelPack const>(pack);
-    impl->knownSources[pack.librarySource] = impl->ownerPack;
-    if (impl->missingSources.erase(pack.librarySource)) impl->assignments.loadedSource(pack.librarySource, impl->ownerPack);
+    impl->knownSources[pack->librarySource] = pack;
+    if (impl->missingSources.erase(pack->librarySource)) impl->assignments.loadedSource(pack->librarySource, pack);
     impl->ownerId = owner;
-    impl->assignments.updateOwner(owner, impl->ownerPack, roaming);
+    impl->assignments.updateOwner(owner, std::move(pack), roaming);
 }
 void NativeReplacedResources::clearOwner(std::int64_t owner) {
     std::scoped_lock lock(mutex);
     impl->assignments.removeOwner(owner);
-    impl->ownerPack.reset();
     impl->ownerId.reset();
 }
 void NativeReplacedResources::updatePeerOwners(std::span<PeerOwner const> peers) {

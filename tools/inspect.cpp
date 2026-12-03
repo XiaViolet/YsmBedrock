@@ -281,6 +281,101 @@ static ysm::Json boneVisuals(ysm::MolangContext const& context) {
         result[name] = {{"color", visual.color}, {"alpha", visual.alpha}, {"glow", visual.glow}};
     return result;
 }
+// Headless CPU benchmark. Each actor owns its queries, controllers, physics and
+// hand timeline; only the immutable model data and compiled clips are shared.
+static ysm::Json benchmarkActors(std::filesystem::path const& path, ysm::Json const& options) {
+    auto count = options.value("actors", 1);
+    auto warmup = options.value("warmup", 30);
+    auto frames = options.value("frames", 120);
+    if (count < 1 || count > 32 || frames < 1 || frames > 10000 || warmup < 1 || warmup > 1000)
+        throw std::invalid_argument("Invalid benchmark actor or frame count");
+    auto pack = ysm::ModelPack::load(path);
+    auto animations = pack.bodyAnimations();
+    ysm::AnimationSampler sampler(animations, pack.mainGeometry);
+    ysm::ModelUiBindings forms(pack.descriptor);
+    struct Actor {
+        ysm::AnimationControllers controllers;
+        ysm::HandAnimationController hands;
+        ysm::AnimationEvaluation evaluation;
+        ysm::EntityQueries queries;
+        ysm::Pose pose;
+        double stateStart = 0;
+        std::string state;
+        Actor(ysm::Json const& controllers, ysm::Json const& animations)
+            : controllers(controllers, ysm::ControllerPolicy::SourcePackage), hands(animations) {}
+    };
+    std::vector<std::unique_ptr<Actor>> actors;
+    for (int i = 0; i < count; ++i) {
+        auto actor = std::make_unique<Actor>(pack.controllers, animations);
+        auto fields = actor->controllers.roamingFields(sampler, false, ysm::RoamingLimit::LocalOnly);
+        for (auto const& field : forms.roamingFields()) fields.insert(field);
+        auto& context = actor->evaluation.expressions;
+        context.roaming.emplace(std::move(fields), ysm::RoamingRole::Producer, ysm::RoamingLimit::LocalOnly);
+        context.physics = std::make_shared<ysm::MolangPhysics>();
+        context.random.seed(0x59534d + i);
+        actors.emplace_back(std::move(actor));
+    }
+    auto const& skin = pack.currentTexture().name;
+    auto form = options.value("form", std::string{});
+    auto verify = options.value("verify", false);
+    ysm::HandInput hand;
+    hand.enabled = true;
+    std::vector<double> samples;
+    std::string hashes;
+    ysm::Json last = ysm::Json::array();
+    for (int frame = 0; frame < warmup + frames; ++frame) {
+        double time = frame / 60.0;
+        auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < count; ++i) {
+            auto& actor = *actors[i];
+            auto& context = actor.evaluation.expressions;
+            ysm::EntityQueryInput input;
+            input.onGround = true;
+            input.health = input.maxHealth = 20;
+            input.renderTicks = time * 20;
+            input.tick = std::int64_t(input.renderTicks);
+            input.renderFrame = frame;
+            input.framesPerSecond = 60;
+            input.headYaw = 10 * std::sin(time + i);
+            input.position = {i * 2.0, 64.0, 0.0};
+            input.uuidLeast = i + 1;
+            // Offset idle/walk transitions to catch accidentally shared actor state.
+            bool walking = ((frame + i * 7) / 30) % 2;
+            input.velocity[2] = walking ? 0.1 : 0.0;
+            input.ownerGroundSpeed = std::abs(input.velocity[2]);
+            auto state = walking ? "walk" : "idle";
+            if (actor.state != state) { actor.state = state; actor.stateStart = time; }
+            actor.queries.bind(context, input);
+            context.queries["query.life_time"] = time;
+            context.queries["ysm.texture_name"] = skin;
+            if (frame == 1 && !form.empty() && !forms.act(context, form, options.value("value", 1.0), options.value("label", -1)))
+                throw std::runtime_error("Unknown or inactive benchmark form route");
+            auto layers = actor.hands.update(time, hand);
+            actor.pose = actor.controllers.samplePlayer(sampler, actor.state, time - actor.stateStart,
+                time, actor.evaluation, hand, layers, {}, 0);
+            context.soundCues.clear();
+            context.takeParticleCues();
+        }
+        auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (frame >= warmup) samples.push_back(elapsed);
+        bool final = frame + 1 == warmup + frames;
+        if (verify || final) for (auto const& actor : actors) {
+            auto const& context = actor->evaluation.expressions;
+            ysm::Json snapshot = {{"pose", ysm::AnimationSampler::report(actor->pose)}, {"visuals", boneVisuals(context)},
+                {"variables", variables(context)}, {"physics_states", context.physics->size()}, {"failures", context.failures}};
+            auto json = snapshot.dump();
+            auto hash = ysm::contentSha256({reinterpret_cast<unsigned char const*>(json.data()), json.size()});
+            hashes += hash;
+            if (final) last.push_back({{"pose_bones", actor->pose.size()}, {"physics_states", context.physics->size()},
+                {"failures", context.failures}, {"snapshot_sha256", hash}, {"forms", forms.observe(context)}});
+        }
+    }
+    std::sort(samples.begin(), samples.end());
+    auto quantile = [&](double p) { return samples[std::size_t(std::ceil(p * samples.size())) - 1]; };
+    return {{"actors", count}, {"warmup", warmup}, {"frames", frames}, {"p50_ms", quantile(.50)},
+        {"p95_ms", quantile(.95)}, {"p99_ms", quantile(.99)}, {"verified_every_frame", verify}, {"final", last},
+        {"snapshots_sha256", ysm::contentSha256({reinterpret_cast<unsigned char const*>(hashes.data()), hashes.size()})}};
+}
 static ysm::Json roamingReport(ysm::MolangRoamingState const& state) {
     return {{"role", state.role() == ysm::RoamingRole::Producer ? "producer" : "consumer"},
             {"fields", state.fields()}, {"values", state.namedValues()},
@@ -845,6 +940,10 @@ static ysm::Json modelLibrary(std::filesystem::path const& models, std::filesyst
 }
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--benchmark-actors") {
+            std::cout << benchmarkActors(argv[2], ysm::Json::parse(utf8(argv[3]))).dump() << '\n';
+            return 0;
+        }
         if (argc == 4 && std::wstring_view(argv[1]) == L"--room-assets-test") {
             std::cout << ysm::roomAssetReplay(argv[2], argv[3]).dump() << '\n';
             return 0;

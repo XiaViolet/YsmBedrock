@@ -28,6 +28,7 @@ namespace {
 struct RemoteModelResources {
     std::shared_ptr<ModelPack const> model;
     std::shared_ptr<CompiledPlayerModel const> compiled;
+    std::shared_ptr<SkinTextureResources> textures;
 };
 struct InstalledPeer {
     std::string xuid, session, contentKey, texture, digest;
@@ -45,6 +46,7 @@ struct InstalledPeer {
 struct Candidate {
     RemoteModelResources resources;
     AnimationRuntime::Prepared animation;
+    SkinRuntime::Prepared skin;
 };
 bool matches(IClientInstance& client, ModelRelay const& transport) {
     auto connection = client.getGameConnectionInfo();
@@ -577,7 +579,8 @@ void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack c
                     binding=true;
                     entry->animation.attach(*actor);
                     entry->animation.applyPeerPose(current, entry->eventCursor, true, *actor);
-                    entry->skin.apply(client, *actor, *candidate.resources.model, entry->xuid, entry->animation.skinGeometry());
+                    entry->skin.apply(client, *actor, *candidate.resources.model, entry->xuid,
+                        entry->animation.skinGeometry(), candidate.resources.textures, std::move(candidate.skin));
                     entry->animation.setRenderTexture(entry->skin.renderTexture(), entry->skin.textureName());
                     entry->animation.attach(*actor);
                     entry->resources=std::move(candidate.resources);
@@ -643,7 +646,7 @@ void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack c
     else ++data.freshPreparations;
     auto path=data.native?data.view->ready.at(pending->contentKey):std::filesystem::path{};
     auto trace = data.measure ? data.root / "room-diagnostics" / std::to_string(data.preparingActor) / "animation-status.json" : std::filesystem::path{};
-    data.preparation = std::async(std::launch::async, [relay=data.transport,asset,cache,path,existing,trace,texture=pending->texture] {
+    data.preparation = std::async(std::launch::async, [relay=data.transport,asset,cache,path,existing,trace,texture=pending->texture,owner=pending->xuid]() mutable {
         auto shared=existing;
         if(!shared.model){
             auto pack=path.empty()?relay->obtain(asset,cache):loadRoomFile(path,asset);
@@ -651,13 +654,16 @@ void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack c
             pack.librarySource="server:"+asset.contentKey;
             shared.model=std::make_shared<ModelPack const>(std::move(pack));
             shared.compiled=AnimationRuntime::compileModel(*shared.model);
+            shared.textures=std::make_shared<SkinTextureResources>(shared.model->currentTexture(), shared.model->pbrEncoding);
         }
         if (!trace.empty()) {
             std::error_code ec;
             std::filesystem::create_directories(trace.parent_path(), ec);
-            if (ec) return Candidate{shared,AnimationRuntime::prepare(*shared.model,{},shared.compiled)};
+            if (ec) trace.clear();
         }
-        return Candidate{shared,AnimationRuntime::prepare(*shared.model,trace,shared.compiled)};
+        auto animation = AnimationRuntime::prepare(*shared.model,trace,shared.compiled);
+        auto skin = SkinRuntime::prepare(*shared.model, owner, AnimationRuntime::preparedSkinGeometry(animation));
+        return Candidate{std::move(shared),std::move(animation),std::move(skin)};
     });
 }
 
@@ -691,6 +697,7 @@ std::vector<ModelEffects> NativeModelRelay::takeEffects(Player const& local) {
 }
 void NativeModelRelay::updateEntityOwners(NativeReplacedResources& resources, Player const& local) const {
     std::vector<NativeReplacedResources::PeerOwner> owners;
+    owners.reserve(impl->peers.size());
     for (auto const& [id, peer] : impl->peers) {
          
         if (!peer->resources.model) continue;

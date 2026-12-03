@@ -1,13 +1,81 @@
 #pragma once
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <string>
 #include <string_view>
 #include <cmath>
 #include <optional>
+#include <vector>
 #include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace ysm {
+class HiddenAddonArms {
+    struct Saved { std::vector<glm::mat4>* palette; std::size_t index; glm::mat4 original; };
+    std::array<Saved, 4> saved;
+    unsigned count{};
+    void hide(std::vector<glm::mat4>& palette, std::size_t index) {
+        if (index >= palette.size()) return;
+        auto& matrix = palette[index];
+        saved[count++] = {&palette, index, matrix};
+        matrix[0] = matrix[1] = matrix[2] = glm::vec4(0.f);
+    }
+public:
+    template<class Part>
+    HiddenAddonArms(std::vector<Part*> const& joints, std::vector<glm::mat4>& current,
+        std::vector<glm::mat4>& previous, std::array<Part const*, 2> const& parts) {
+        // Children already have their own world matrices, including a held magazine.
+        for (auto* part : parts) {
+            if (!part) continue;
+            auto at = std::ranges::find(joints, part);
+            if (at == joints.end()) continue;
+            auto index = static_cast<std::size_t>(at - joints.begin());
+            hide(current, index);
+            hide(previous, index);
+        }
+    }
+    HiddenAddonArms(HiddenAddonArms const&) = delete;
+    HiddenAddonArms& operator=(HiddenAddonArms const&) = delete;
+    ~HiddenAddonArms() {
+        // Material passes may swap the backing buffers, so re-index the live palettes.
+        while (count) {
+            auto& entry = saved[--count];
+            if (entry.index < entry.palette->size()) (*entry.palette)[entry.index] = entry.original;
+        }
+    }
+};
+
+inline std::optional<glm::vec3> addonGripPosition(glm::mat4 const& pose, bool nativeArm) {
+    float det = glm::determinant(glm::mat3(pose));
+    if (!std::isfinite(det) || std::abs(det) <= 1.e-8f) return {};
+    // Contact on the palm side of the stock right hand. Its 4x12x4 cube
+    // ends ten texels below the shoulder and its palm face is two texels forward.
+    auto point = glm::vec3(nativeArm ? pose * glm::vec4(-1.f, 9.f, -2.f, 1.f) : pose[3]);
+    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) return {};
+    return point;
+}
+// The equipment keeps Bedrock's aimed orientation, while the model supplies its hand position and scale.
+inline std::optional<glm::mat4> nativeEquipmentAtGrip(glm::mat4 const& native, glm::mat4 const& grip) {
+    if (!addonGripPosition(native, false) || !addonGripPosition(grip, false)) return {};
+    glm::mat4 result = grip;
+    for (int axis = 0; axis < 3; ++axis)
+        result[axis] = glm::vec4(glm::normalize(glm::vec3(native[axis])) * glm::length(glm::vec3(grip[axis])), 0.f);
+    if (std::signbit(glm::determinant(glm::mat3(native))) != std::signbit(glm::determinant(glm::mat3(grip))))
+        result[0] = -result[0];
+    return result;
+}
+struct EquipmentLocatorOffset { glm::vec3 position, scale; };
+inline std::optional<EquipmentLocatorOffset> equipmentLocatorOffset(
+    glm::mat4 const& parent, glm::mat4 const& native, glm::mat4 const& grip) {
+    auto from = addonGripPosition(native, false), to = addonGripPosition(grip, false);
+    if (!from || !to || !addonGripPosition(parent, false)) return {};
+    auto local = glm::inverse(glm::mat3(parent)) * (*to - *from);
+    EquipmentLocatorOffset delta{{local.x, -local.y, local.z}, {}};
+    for (int axis = 0; axis < 3; ++axis)
+        delta.scale[axis] = glm::length(glm::vec3(grip[axis])) / glm::length(glm::vec3(native[axis]));
+    return delta;
+}
 // A YSM charge drives the grip. Suppress only the vanilla spear's own
 // lowering roll, preserving any other animated axes.
 inline bool usesAnimatedLanceRoll(bool vanillaCharge, glm::vec3 rotation) {

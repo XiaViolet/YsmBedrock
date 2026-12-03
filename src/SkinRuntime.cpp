@@ -1,4 +1,6 @@
 #include "SkinRuntime.h"
+#include "NativeAddonHands.h"
+#include "NativeTextureUpload.h"
 #include "ClientGeometry.h"
 #include "ContentHash.h"
 #include "mc/client/components/ClientSkinSystem.h"
@@ -21,8 +23,11 @@
 #include "mc/world/actor/player/SerializedSkinImpl.h"
 #include <cstring>
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
 #include <fstream>
+#include <optional>
+#include <utility>
 #include <atomic>
 #include "ll/api/mod/NativeMod.h"
 
@@ -38,37 +43,38 @@ struct SkinRuntime::TextureBindingState {
     std::string id;
     NativeTextureSet textures;
     std::filesystem::path diagnostics;
+    std::shared_ptr<NativeAddonHands> addonHands;
 };
-struct SkinRuntime::PbrUploads {
-    std::weak_ptr<mce::TextureGroup> group;
-    std::vector<std::unique_ptr<ResourceLocation>> locations;
-    bool hasSubsurface = false;
-    explicit PbrUploads(std::shared_ptr<mce::TextureGroup> const& owner) : group(owner) {}
-    ~PbrUploads() {
-        if (auto owner = group.lock())
-            for (auto const& location : locations) owner->unloadTexture(*location, false);
+std::shared_ptr<mce::Image const> SkinTextureResources::image() {
+    std::scoped_lock lock(mutex);
+    if (auto current = pixels.lock()) return current;
+    auto const& source = *variant.uv;
+    auto next = std::make_shared<mce::Image>(source.width, source.height, 1, mce::ImageFormat::RGBA8Unorm, mce::ImageUsage::SRGB);
+    next->mAlphaUsage = mce::AlphaUsage::Transparent;
+    next->resizeImageBytesToFitImageDescription();
+    if (source.rgba.size() != next->mImageBytes.size()) throw std::runtime_error("Invalid model color image size");
+    std::memcpy(next->mImageBytes.data(), source.rgba.data(), source.rgba.size());
+    pixels = next;
+    return next;
+}
+std::shared_ptr<NativeTextureUpload> SkinTextureResources::acquire(std::shared_ptr<mce::TextureGroup> const& group, bool& reused) {
+    std::scoped_lock lock(mutex);
+    std::erase_if(uploads, [](auto const& entry) { return entry.first.expired() || entry.second.expired(); });
+    auto& slot = uploads[group];
+    if (auto current = slot.lock(); current && current->residentIn(group)) {
+        reused = true;
+        return current;
     }
-    std::shared_ptr<BedrockTextureData> upload(mce::TextureGroup& owner, std::string const& path,
-        TextureImage const& source, PbrEncoding encoding, PbrLayer layer) {
-        mce::Image image(source.width, source.height, 1, mce::ImageFormat::RGBA8Unorm, mce::ImageUsage::Data);
-        image.mAlphaUsage = mce::AlphaUsage::Data;
-        image.resizeImageBytesToFitImageDescription();
-        auto usedSubsurface = convertPbrImage(source.rgba, {image.mImageBytes.data(), image.mImageBytes.size()}, encoding, layer);
-        if (layer == PbrLayer::Material) hasSubsurface = usedSubsurface;
-        auto& location = locations.emplace_back(std::make_unique<ResourceLocation>(Core::PathView(path)));
-        auto data = owner.uploadTexture(*location, cg::ImageBuffer(std::move(image))).mBedrockTextureData;
-        if (!data || data->mIsMissingTexture != IsMissingTexture::No
-            || data->mTextureDescription->mWidth != source.width || data->mTextureDescription->mHeight != source.height
-            || !(static_cast<unsigned char>(data->mTextureLoadState) & static_cast<unsigned char>(TextureLoadState::LoadedBit)))
-            throw std::runtime_error("PBR texture upload failed: " + source.path);
-        return data;
-    }
-};
+    auto next = NativeTextureUpload::createSkin(group, variant, encoding);
+    reused = false;
+    slot = next;
+    return next;
+}
 SkinRuntime::SkinRuntime() = default;
 SkinRuntime::~SkinRuntime() = default;
 
-void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const& pack, std::string_view owner,
-    std::string const* preparedGeometry) {
+namespace {
+std::string skinKey(ModelPack const& pack, std::string_view owner) {
     auto key = pack.renderKey();
     // The same key is used in geometry identifiers and texture paths. Room
     // identities (e.g. "uuid:...") are not Bedrock resource path components.
@@ -76,6 +82,35 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
         auto bytes = std::span(reinterpret_cast<unsigned char const*>(owner.data()), owner.size());
         key += "_p" + contentSha256(bytes);
     }
+    return key;
+}
+::Json::Value parseSkinGeometry(std::string const& document, std::string const& identifier) {
+    ::Json::Value geometry;
+    ::Json::Reader reader;
+    if (!reader.parse(document, geometry, false)) throw std::runtime_error("Game rejected model JSON");
+    geometry["minecraft:geometry"][0]["description"]["identifier"] = ::Json::Value(identifier);
+    return geometry;
+}
+}
+SkinRuntime::Prepared SkinRuntime::prepare(ModelPack const& pack, std::string_view owner, std::string const& geometry) {
+    auto result = std::make_unique<PreparedData>();
+    result->owner = owner;
+    result->key = skinKey(pack, owner);
+    result->document = &geometry;
+    result->variant = pack.currentTexture();
+    auto start = std::chrono::steady_clock::now();
+    result->geometry = parseSkinGeometry(geometry, "geometry.ysm_bedrock." + result->key);
+    result->parseMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    return result;
+}
+
+void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const& pack, std::string_view owner,
+    std::string const* preparedGeometry, std::shared_ptr<SkinTextureResources> shared, Prepared prepared) {
+    auto const& variant = pack.currentTexture();
+    if (prepared && (prepared->owner != owner || prepared->document != preparedGeometry ||
+        prepared->variant.uv != variant.uv || prepared->variant.normal != variant.normal ||
+        prepared->variant.specular != variant.specular)) prepared.reset();
+    auto key = prepared ? std::move(prepared->key) : skinKey(pack, owner);
     auto skinId = "ysm.client." + key;
     auto reducedId = "ysm.client.reduced." + key;
     if (active && (renderId == skinId || renderId == reducedId)) {
@@ -85,12 +120,13 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
     bool premium = true;
     auto const& source = *pack.currentTexture().uv;
     int width = static_cast<int>(source.width), height = static_cast<int>(source.height);
-    mce::Image image(width, height, 1, mce::ImageFormat::RGBA8Unorm, mce::ImageUsage::SRGB);
-    image.mAlphaUsage = mce::AlphaUsage::Transparent;
-    image.resizeImageBytesToFitImageDescription();
-    std::memcpy(image.mImageBytes.data(), source.rgba.data(), source.rgba.size());
-    auto transportImage = image.clone();
-    transportImage.mAlphaUsage = mce::AlphaUsage::Transparent;
+    if (!shared) shared = std::make_shared<SkinTextureResources>(variant, pack.pbrEncoding);
+    if (shared->variant.uv != variant.uv || shared->variant.normal != variant.normal ||
+        shared->variant.specular != variant.specular || shared->encoding != pack.pbrEncoding)
+        throw std::runtime_error("Shared skin resources do not match the selected model texture");
+    auto nextImage = shared->image();
+    auto const& image = *nextImage;
+    std::optional<mce::Image> reducedTransport;
 
     auto geometryName = "geometry.ysm_bedrock." + key;
     std::string fallbackGeometry;
@@ -98,11 +134,13 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
         fallbackGeometry = ClientGeometry::build(pack).document.dump();
         preparedGeometry = &fallbackGeometry;
     }
+    std::size_t parseCount = 0;
+    std::chrono::steady_clock::duration parseTime{};
     auto readGeometry = [&] {
-        ::Json::Value geometry;
-        ::Json::Reader reader;
-        if (!reader.parse(*preparedGeometry, geometry, false)) throw std::runtime_error("Game rejected model JSON");
-        geometry["minecraft:geometry"][0]["description"]["identifier"] = ::Json::Value(geometryName);
+        auto start = std::chrono::steady_clock::now();
+        auto geometry = parseSkinGeometry(*preparedGeometry, geometryName);
+        ++parseCount;
+        parseTime += std::chrono::steady_clock::now() - start;
         return geometry;
     };
     ysm::Json patch = {{"geometry", {{"default", geometryName}}}};
@@ -111,46 +149,54 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
     auto next = std::make_unique<SerializedSkinRef>(
         skinId, patch.dump(),
         image, static_cast<ushort>(width), static_cast<ushort>(height),
-        cape, static_cast<ushort>(0), static_cast<ushort>(0), readGeometry(), version,
+        cape, static_cast<ushort>(0), static_cast<ushort>(0), prepared ? std::move(prepared->geometry) : readGeometry(), version,
         "", "", true, premium, false, false, false, true);
     next->setFullId(skinId);
     next->setProfileHash(skinId);
     auto& nextData = next->mSkinImpl->mObject;
     nextData.mSkinImage->mDepth = 1;
     nextData.mSkinImage->mAlphaUsage = mce::AlphaUsage::Transparent;
+    bool fullSizeValid = next->isValid();
     auto trace = Json{{"incoming_id", nextData.mId}, {"full_id", nextData.mFullId},
         {"geometry", nextData.mDefaultGeometryName}, {"resource_patch", nextData.mResourcePatch},
         {"image_width", nextData.mSkinImage->mWidth}, {"image_height", nextData.mSkinImage->mHeight},
         {"image_depth", nextData.mSkinImage->mDepth}, {"image_bytes", nextData.mSkinImage->mImageBytes.size()},
-        {"skin_valid", next->isValid()}};
+        {"skin_valid", fullSizeValid}};
     auto diagnostics = ll::mod::NativeMod::current()->getModDir() / "skin-diagnostics.json";
     std::ofstream(diagnostics) << trace.dump(2);
-    if (!next->isValid()) {
+    if (!fullSizeValid) {
         mce::Image reduced(128, 128, 1, mce::ImageFormat::RGBA8Unorm, mce::ImageUsage::SRGB);
         reduced.mAlphaUsage = mce::AlphaUsage::Transparent;
         reduced.resizeImageBytesToFitImageDescription();
         for (int y = 0; y < 128; ++y) for (int x = 0; x < 128; ++x)
             std::memcpy(reduced.mImageBytes.data() + (y * 128 + x) * 4,
                 image.mImageBytes.data() + ((y * height / 128) * width + x * width / 128) * 4, 4);
+        // The rejected ref is still private. Its constructor took ownership
+        // of the parsed geometry; only the transport image and ID change.
+        auto& stored = *nextData.mGeometryData;
+        auto const& geometries = std::as_const(stored)["minecraft:geometry"];
+        bool reuseGeometry = geometries.isArray() && geometries.size() &&
+            geometries[0]["description"]["identifier"].asString("") == geometryName;
         auto trial = std::make_unique<SerializedSkinRef>(
             reducedId, patch.dump(),
             reduced, static_cast<ushort>(128), static_cast<ushort>(128), cape,
-            static_cast<ushort>(0), static_cast<ushort>(0), readGeometry(), version,
+            static_cast<ushort>(0), static_cast<ushort>(0), reuseGeometry ? std::move(stored) : readGeometry(), version,
             "", "", true, premium, false, false, false, true);
         trial->setFullId(reducedId);
         trial->setProfileHash(reducedId);
-        trace["trial_128_valid"] = trial->isValid();
-        if (trial->isValid()) {
+        bool reducedValid = trial->isValid();
+        trace["trial_128_valid"] = reducedValid;
+        if (reducedValid) {
             next = std::move(trial);
-            transportImage = std::move(reduced);
+            reducedTransport.emplace(std::move(reduced));
             trace["skin_transport_texture_size"] = 128;
+            trace["reused_serialized_geometry"] = reuseGeometry;
         }
         std::ofstream(diagnostics) << trace.dump(2);
+        if (!reducedValid) throw std::runtime_error("Game rejected serialized skin; see skin-diagnostics.json");
     }
-    if (!next->isValid()) throw std::runtime_error("Game rejected serialized skin; see skin-diagnostics.json");
     auto nextId = *next->mSkinImpl->mObject.mId;
     auto nextName = pack.currentTexture().name;
-    auto nextImage = std::make_unique<mce::Image>(std::move(image));
     if (!active) {
         if (!player.mSkin) throw std::runtime_error("Player skin is not ready");
         original = std::make_unique<SerializedSkinRef>();
@@ -162,31 +208,17 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
     // Publish the full-resolution texture before the native geometry's first bake.
     auto group = client.getTextureGroup();
     if (!group) throw std::runtime_error("Client texture group is not ready");
-    auto basePath = "textures/ysm_bedrock/" + nextId;
-    auto nextLocation = std::make_unique<ResourceLocation>(Core::PathView(basePath));
-    auto nextLayers = std::make_unique<PbrUploads>(group);
-    NativeTextureSet nextSet;
-    auto const& variant = pack.currentTexture();
-    if (variant.normal) nextSet.normal = nextLayers->upload(*group, basePath + "_n", *variant.normal, pack.pbrEncoding, PbrLayer::Normal);
-    if (variant.specular) nextSet.material = nextLayers->upload(*group, basePath + "_mers", *variant.specular, pack.pbrEncoding, PbrLayer::Material);
-    nextSet.hasSubsurfaceChannel = nextLayers->hasSubsurface;
-    auto& uploaded = group->uploadTexture(*nextLocation, cg::ImageBuffer(nextImage->clone()));
-    auto nextTexture = uploaded.mBedrockTextureData;
-    if (!nextTexture || nextTexture->mIsMissingTexture != IsMissingTexture::No
-        || nextTexture->mTextureDescription->mWidth != nextImage->mWidth
-        || nextTexture->mTextureDescription->mHeight != nextImage->mHeight
-        || (static_cast<unsigned char>(nextTexture->mTextureLoadState) & static_cast<unsigned char>(TextureLoadState::LoadedBit)) == 0) {
-        group->unloadTexture(*nextLocation, false);
-        throw std::runtime_error("Original-resolution texture upload did not complete");
-    }
-    nextSet.color = nextTexture;
+    bool reused = false;
+    auto nextUpload = shared->acquire(group, reused);
+    auto nextSet = nextUpload->textures();
     nextBinding->textures = nextSet;
-    describePbrLayers(uploaded, nextSet);
-    bindPbrLayers(uploaded, nextSet);
+    nextBinding->addonHands = NativeAddonHands::publish(geometryName, *next);
+    nextBinding->addonHands->setSkinColor(nextSet.color);
+    trace["reused_owner_upload"] = reused;
     auto oldActive = active;
     auto oldImage = std::move(renderImage);
-    auto oldLocation = std::move(textureLocation);
-    auto oldGroup = textureGroup;
+    auto oldResources = std::move(resources);
+    auto oldUpload = std::move(resident);
     auto oldId = std::move(renderId);
     auto oldName = std::move(renderName);
     auto oldTexture = uploadedTexture;
@@ -195,25 +227,24 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
     renderImage = std::move(nextImage);
     renderId = std::move(nextId);
     renderName = std::move(nextName);
-    textureLocation = std::move(nextLocation);
-    textureGroup = group;
-    auto oldLayers = std::exchange(pbrUploads, std::move(nextLayers));
+    resources = std::move(shared);
+    resident = std::move(nextUpload);
     uploadedTexture = std::move(nextSet);
     textureBinding.store(std::move(nextBinding), std::memory_order_release);
+    // createOrUpdate reads this image synchronously (isAsync=false).
+    auto const* transportImage = reducedTransport ? &*reducedTransport : renderImage.get();
     try {
         player.updateSkin(*next, static_cast<int>(client.getClientSubId()));
         ClientSkinSystem::applySkinToPlayer(client, player, *next);
-        ClientSkinSystem::createOrUpdate(client, player.getAnimationComponent(), *next, &transportImage, &cape, false, [] {});
+        ClientSkinSystem::createOrUpdate(client, player.getAnimationComponent(), *next, transportImage, &cape, false, [] {});
     } catch (...) {
-        group->unloadTexture(*textureLocation, false);
         active = oldActive;
         renderImage = std::move(oldImage);
-        textureLocation = std::move(oldLocation);
-        textureGroup = oldGroup;
+        resident = std::move(oldUpload);
+        resources = std::move(oldResources);
         renderId = std::move(oldId);
         renderName = std::move(oldName);
         uploadedTexture = std::move(oldTexture);
-        pbrUploads = std::move(oldLayers);
         textureBinding.store(std::move(oldBinding), std::memory_order_release);
         try {
             auto previous = oldActive ? applied.get() : original.get();
@@ -225,11 +256,12 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
         } catch (...) { reset(); }
         throw;
     }
-    if (auto previousGroup = oldGroup.lock(); previousGroup && oldLocation)
-        previousGroup->unloadTexture(*oldLocation, false);
     if (player.mSkin) trace["player_skin_id"] = player.mSkin->mSkinImpl->mObject.mId;
     trace["skin_initialized"] = ClientSkinSystem::isAnySkinOfNameInitialized(client, *next->mSkinImpl->mObject.mId);
-    trace["transport_image_width"] = transportImage.mWidth;
+    trace["transport_image_width"] = transportImage->mWidth;
+    trace["native_geometry_parse_count"] = parseCount;
+    trace["prepared_geometry_parse_ms"] = prepared ? prepared->parseMs : 0.;
+    trace["native_geometry_parse_ms"] = std::chrono::duration<double, std::milli>(parseTime).count();
     trace["render_image_width"] = renderImage->mWidth;
     trace["texture_name"] = pack.currentTexture().name;
     trace["texture_set_layers"] = uploadedTexture.color->mTextureSetDescription->mLayerInfo->size();
@@ -244,31 +276,28 @@ bool SkinRuntime::updateRenderTexture(IClientInstance& client, ClientSkinInfoDat
     if (!active || !renderImage || *serialized.mSkinImpl->mObject.mId != renderId) return false;
     auto group = client.getTextureGroup();
     if (!group) return false;
-    if (!textureLocation) textureLocation = std::make_unique<ResourceLocation>(Core::PathView("textures/ysm_bedrock/" + renderId));
-    auto& uploaded = group->uploadTexture(*textureLocation, cg::ImageBuffer(renderImage->clone()));
-    auto const& data = uploaded.mBedrockTextureData;
-    if (!data || data->mIsMissingTexture != IsMissingTexture::No
-        || data->mTextureDescription->mWidth != renderImage->mWidth
-        || data->mTextureDescription->mHeight != renderImage->mHeight
-        || (static_cast<unsigned char>(data->mTextureLoadState) & static_cast<unsigned char>(TextureLoadState::LoadedBit)) == 0)
-        throw std::runtime_error("Original-resolution texture upload did not complete");
-    describePbrLayers(uploaded, uploadedTexture);
-    bindPbrLayers(uploaded, uploadedTexture);
+    bool reuse = false;
+    auto current = resources->acquire(group, reuse);
+    if (current != resident) {
+        auto binding = std::make_shared<TextureBindingState>();
+        if (auto previous = textureBinding.load(std::memory_order_acquire)) binding->addonHands = previous->addonHands;
+        binding->id = renderId;
+        binding->textures = current->textures();
+        if (binding->addonHands) binding->addonHands->setSkinColor(binding->textures.color);
+        binding->diagnostics = ll::mod::NativeMod::current()->getModDir() / "early-texture-bindings.json";
+        uploadedTexture = binding->textures;
+        resident = std::move(current);
+        textureBinding.store(std::move(binding), std::memory_order_release);
+    }
+    auto data = resident->colorHandle();
     auto& target = *skin.mSkinTexture;
-    target.mBedrockTextureData = uploaded.mBedrockTextureData;
+    target.mBedrockTextureData = data;
     bindPbrLayers(target, uploadedTexture);
-    textureGroup = group;
-    uploadedTexture.color = data;
-    auto binding = std::make_shared<TextureBindingState>();
-    binding->id = renderId;
-    binding->textures = uploadedTexture;
-    binding->diagnostics = ll::mod::NativeMod::current()->getModDir() / "early-texture-bindings.json";
-    textureBinding.store(std::move(binding), std::memory_order_release);
     std::ofstream(ll::mod::NativeMod::current()->getModDir() / "texture-status.json") << Json{
         {"width", data->mTextureDescription->mWidth}, {"height", data->mTextureDescription->mHeight},
         {"load_state", static_cast<unsigned char>(data->mTextureLoadState)},
         {"missing", data->mIsMissingTexture != IsMissingTexture::No},
-        {"serialized_skin_valid", serialized.isValid()}, {"render_id", renderId}}.dump(2);
+        {"serialized_skin_valid", serialized.isValid()}, {"render_id", renderId}, {"reused_upload", reuse}}.dump(2);
     return true;
 }
 
@@ -322,10 +351,8 @@ void SkinRuntime::reset() {
     original.reset();
     renderImage.reset();
     uploadedTexture = {};
-    pbrUploads.reset();
-    if (auto group = textureGroup.lock(); group && textureLocation) group->unloadTexture(*textureLocation, false);
-    textureGroup.reset();
-    textureLocation.reset();
+    resident.reset();
+    resources.reset();
     renderId.clear();
     renderName.clear();
 }

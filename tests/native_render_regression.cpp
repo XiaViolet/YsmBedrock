@@ -1,8 +1,14 @@
 #include "BoneVisual.h"
 #include "NativePoseLayout.h"
+#include "HandSlotBinding.h"
+#include "IndexedBodyPose.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include <iostream>
 #include <numeric>
 #include <random>
@@ -69,7 +75,16 @@ void verifyCollapsedPlan(std::vector<BoneVisual> const& visuals, std::vector<uns
     auto reference = planBoneVisualPasses(visuals);
     auto plan = planBoneDraws(visuals);
     auto fullyCollapsed = [&](std::size_t bone) { return state[bone] == 3; };
-    omitCollapsedMaterialPasses(plan, visuals, fullyCollapsed);
+    auto omitted = omitCollapsedMaterialPasses(plan, visuals, fullyCollapsed);
+    if (!uniformBoneVisual(visuals)) {
+        std::size_t fastOmitted = 0;
+        auto fast = planMixedRigidDraws(visuals, fullyCollapsed, fastOmitted);
+        require(fastOmitted == omitted && fast.uniform == plan.uniform &&
+            fast.groups.size() == plan.groups.size(), "rigid palette coverage or omitted count");
+        for (std::size_t i = 0; i < fast.groups.size(); ++i)
+            require(fast.groups[i].visual == plan.groups[i].visual && fast.groups[i].bones == plan.groups[i].bones,
+                "rigid palette material order or current/previous mask indices");
+    }
     std::vector<BoneVisualPass> visible;
     for (auto pass : reference) {
         std::erase_if(pass.bones, fullyCollapsed);
@@ -92,8 +107,110 @@ void verifyCollapsedPlan(std::vector<BoneVisual> const& visuals, std::vector<uns
     }
 }
 
+void collapsedMatrices() {
+    // Include unaligned storage, both zeros, tiny values and invalid poses.
+    alignas(16) std::array<float, 17> storage{};
+    std::span<float, 16> matrix(storage.data()+1, 16);
+    matrix[15] = 1;
+    constexpr auto inf = std::numeric_limits<float>::infinity();
+    constexpr auto tiny = std::numeric_limits<float>::denorm_min();
+    std::array<float, 10> probes{0.f, -0.f, 1.f, -75.f, tiny, -tiny, inf, -inf,
+        std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::max()};
+    for (unsigned i=0; i<16; ++i) {
+        for (float value : probes) {
+            matrix[i] = value;
+            bool expected = i < 12 ? (std::bit_cast<std::uint32_t>(value) << 1) == 0
+                : i == 15 ? value == 1 : std::isfinite(value);
+            require(collapsedSkinMatrix(matrix) == expected, "collapsed matrix component");
+        }
+        matrix[i] = i == 15 ? 1.f : -0.f;
+    }
+}
+
+void renderResourceIdentities() {
+    std::array<int, 2> parts{};
+    std::shared_ptr<int> first(parts.data(), [](int*) {});
+    RenderResourceIdentity saved(first);
+    auto owners = first.use_count();
+    require(saved.matches(first) && first.use_count() == owners, "cached render owner");
+    std::shared_ptr<int> alias(first, &parts[1]);
+    require(!saved.matches(alias), "different mesh in same owner");
+    std::shared_ptr<int> rebuilt(parts.data(), [](int*) {});
+    require(!saved.matches(rebuilt), "new render owner at same address");
+    alias.reset();
+    first.reset();
+    require(saved.expired() && !saved.matches(rebuilt), "expired registration");
+    require(RenderResourceIdentity<int>().matches({}), "empty mesh slot");
+}
+
+void addonReloadArmFaces() {
+    int gun, leftArm, battery, rightArm;
+    std::vector<int*> joints{&gun, &leftArm, &battery, &rightArm};
+    std::vector<glm::mat4> current, previous;
+    for (unsigned i = 0; i < joints.size(); ++i) {
+        current.push_back(glm::translate(glm::mat4(1.f), {float(i), 2.f, 3.f}));
+        previous.push_back(glm::translate(glm::mat4(1.f), {4.f, float(i), 6.f}));
+    }
+    previous.pop_back(); // The previous frame need not contain every new palette entry.
+    auto original = current, originalPrevious = previous;
+    {
+        HiddenAddonArms mask(joints, current, previous, std::array<int const*, 2>{&rightArm, &leftArm});
+        require(current[1][0] == glm::vec4(0) && current[3][1] == glm::vec4(0)
+            && previous[1][2] == glm::vec4(0), "both frames must hide duplicate arm faces");
+        require(current[0] == original[0] && current[2] == original[2] && previous[2] == originalPrevious[2],
+            "gun and animated battery must keep their matrices");
+        require(current[1][3] == original[1][3], "collapsed arm must retain its anchor");
+        // The mixed-material renderer swaps storage before returning to the outer draw.
+        auto next = current, nextPrevious = previous;
+        current.swap(next);
+        previous.swap(nextPrevious);
+    }
+    require(current == original && previous == originalPrevious, "a later draw must see both original palettes");
+}
+
 int main() {
+    addonReloadArmFaces();
+    auto shoulder = glm::rotate(glm::translate(glm::mat4(1), {-5.f, 2.f, 0.f}),
+        glm::radians(-90.f), {1.f, 0.f, 0.f});
+    auto palm = ysm::addonGripPosition(shoulder, true);
+    require(palm && glm::length(*palm - glm::vec3(-6.f, 0.f, -9.f)) < 1.e-4f,
+        "raised right arm must attach the weapon to the palm face");
+    glm::mat4 ysmGrip(1.f);
+    ysmGrip[3] = glm::vec4(*palm, 1.f);
+    require(ysm::addonGripPosition(ysmGrip, false) == palm, "authored grip already carries its pivot");
+    auto smallGrip = glm::scale(ysmGrip, {0.7f, 0.8f, 0.9f});
+    auto aimed = ysm::nativeEquipmentAtGrip(shoulder, smallGrip);
+    require(aimed && (*aimed)[3] == smallGrip[3] && glm::length((*aimed)[1] - shoulder[1] * 0.8f) < 1.e-5f,
+        "a smaller model keeps its grip and proportions while taking the native aiming axis");
+    require(!ysm::nativeEquipmentAtGrip(glm::mat4(0), smallGrip) && !ysm::nativeEquipmentAtGrip(shoulder, glm::mat4(0)),
+        "a hidden or unprepared hand must not provide equipment axes");
+    auto locator = ysm::equipmentLocatorOffset(shoulder, glm::mat4(1), smallGrip);
+    require(locator && glm::length(locator->scale - glm::vec3(0.7f, 0.8f, 0.9f)) < 1.e-5f,
+        "the effects rig must use the same scale as the drawn weapon");
+    auto offset = locator->position * glm::vec3(1, -1, 1);
+    require(glm::length(glm::mat3(shoulder) * offset - glm::vec3(smallGrip[3])) < 1.e-4f,
+        "native locator translation must reach the model hand through a rotated parent");
+    require(!ysm::addonGripPosition(glm::mat4(0), true), "hidden native palm has no grip");
+    ysmGrip[3].x = std::numeric_limits<float>::quiet_NaN();
+    require(!ysm::addonGripPosition(ysmGrip, false), "invalid animated grip must preserve native drawing");
+    collapsedMatrices();
+    renderResourceIdentities();
     boneLayout();
+    BodyPoseLayout body({{"native_eye", "Eye"}, {"native_hair", "Hair"}, {"native_hair_fx", "Hair"}});
+    IndexedBodyPose first, second;
+    Pose sample;
+    sample["Eye"].rotation[0] = 15;
+    sample["OnlyInClip"].scale[1] = 2;
+    first.replace(std::move(sample), body);
+    require(first.at(body.slot("Eye"))->rotation[0] == 15 && !first.at(body.slot("Hair")), "sparse body sample");
+    require(!first.at(body.slot("OnlyInClip")) && first.values().contains("OnlyInClip"), "preserve unmapped pose");
+    Pose next;
+    next["Hair"].position[2] = 3;
+    second.replace(Pose(next), body);
+    first.replace(std::move(next), body);
+    require(!first.at(body.slot("Eye")) && first.at(body.slot("Hair"))->position[2] == 3, "replaced pose slots");
+    first.clear();
+    require(!first.at(body.slot("Hair")) && second.at(body.slot("Hair"))->position[2] == 3, "independent player poses");
     std::array<BoneVisual, 6> materials{};
     materials[1].color = {99, 107, 215};
     materials[2].alpha = 128;
@@ -122,10 +239,21 @@ int main() {
         [](std::size_t i) { return i == 1; }) == 1 && !withTransparent.uniform,
         "transparent non-collapsed geometry stays masked");
     std::mt19937 rng(42);
+    for (unsigned n : {1u, 2u, 8u, 48u, 63u, 64u, 65u, 128u}) {
+        for (unsigned distinct : {2u, 8u, 9u, 16u}) {
+            std::vector<BoneVisual> palette(n);
+            std::vector<unsigned> state(n);
+            for (unsigned i = 0; i < n; ++i) {
+                palette[i].glow = i % distinct;
+                state[i] = rng() % 4;
+            }
+            verifyCollapsedPlan(palette, state);
+        }
+    }
     for(int i=0;i<500;++i) {
         std::vector<BoneVisual> palette(rng() % 97);
         for (auto& v : palette) v = materials[rng() % materials.size()];
         compare(palette);
     }
-    std::cout << "2304 interpolated culling cases and 2 optimization checks passed; native pose layout 8 cases passed; 555 native material plans match reference (including 500 random palettes).\n";
+    std::cout << "160 matrix component cases, 2304 interpolated culling cases, 32 palette bound cases and 2 optimization checks passed; native pose layout 8 cases passed; 555 native material plans match reference (including 500 random palettes).\n";
 }

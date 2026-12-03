@@ -41,6 +41,23 @@ class RenderObservationTests(unittest.TestCase):
         self.assertEqual([f['pose']['root']['position'][0] for f in frames], [0, 3, 9, 3, 3])
         self.assert_owner_unchanged(frames[1], frames[2])
 
+    def test_same_time_pose_tracks_inserted_retained_and_retired_bones(self):
+        def clip(names, position):
+            return self.clip(bones={name: {'position': [position, 0, 0]} for name in names})
+
+        controllers = {'player.pre_main': {'states': {'default': {
+            'animations': [{'first': 'q.first'}, {'second': '!q.first'}]}}}}
+        frames = self.run_player([{'time': t, 'queries': {'q.first': first}}
+                                  for t, first in [(0, 1), (.2, 1), (.8, 0), (1, 0), (1, 0),
+                                                   (1.8, 1), (2, 1), (2, 1)]],
+                                 {'first': clip(['b', 'c', 'm', 'z'], 3),
+                                  'second': clip(['a', 'c', 'd', 'y'], 7)}, controllers)
+        for sampled, repeated, names, x in [(3, 4, ['a', 'c', 'd', 'y'], 7),
+                                            (6, 7, ['b', 'c', 'm', 'z'], 3)]:
+            self.assertEqual(frames[sampled]['pose'], frames[repeated]['pose'])
+            self.assertEqual(sorted(frames[repeated]['pose']), names)
+            self.assertTrue(all(bone['position'][0] == x for bone in frames[repeated]['pose'].values()))
+
     def test_observation_does_not_run_init_update_defer_sync_or_controller_predicates(self):
         functions = {'@player_init': 'v.init+=1;', '@player_update': 'v.update+=1;ysm.defer(0);ysm.sync(5);',
                      '@defer': 'v.deferred+=1;', '@sync': 'v.synced+=1;',

@@ -855,7 +855,8 @@ MolangValue MolangContext::callBuiltin(std::string const& name, std::span<Molang
 
 enum class MolangKind { Number, String, Variable, Unary, Binary, Assign, Conditional, Call, Index, Member, Sequence, Return, Break, Continue, ReciprocalExp };
 enum class Arithmetic { None, Add, Subtract, Multiply, Divide, Remainder };
-enum class SlotDomain { Other, Temporary, Persistent };
+enum class SlotDomain { Other, Temporary, Persistent, Arguments };
+static constexpr std::size_t MaxIndexedLocals = 32;
 struct LegacyMolangSlot {
     std::size_t root;
     std::string name;
@@ -874,12 +875,45 @@ struct MolangNode {
     bool action = false;
     Arithmetic arithmetic = Arithmetic::None;
     SlotDomain domain = SlotDomain::Other;
+    unsigned char localIndex = 0;
+    unsigned char argumentIndex = 255;
     SourceMath math = SourceMath::None;
 };
 struct MolangProgram::Impl {
     std::vector<MolangNode> nodes;
     std::size_t root = 0;
     bool complex = false;
+    bool indexedFrame = false;
+    std::vector<std::string> mathCalls;
+
+    // Nested arithmetic helpers cannot expose their temporary namespace unless
+    // a native provider runs. Assign their temp names fixed indices once.
+    void compileFrame() {
+        std::map<std::string_view, unsigned char> indices;
+        std::set<std::string> calls;
+        for (auto& node : nodes) {
+            if (node.kind == MolangKind::Variable) {
+                if (node.domain == SlotDomain::Temporary) {
+                    auto it = indices.try_emplace(node.text, static_cast<unsigned char>(indices.size())).first;
+                    if (indices.size() > MaxIndexedLocals) return;
+                    node.localIndex = it->second;
+                } else if (node.domain != SlotDomain::Arguments && node.text != "math.pi") return;
+            } else if (node.kind == MolangKind::Call) {
+                if (!node.text.starts_with("math.") || !node.builtin) return;
+                calls.insert(node.text);
+            } else if (node.kind == MolangKind::Member && nodes[node.children[0]].domain != SlotDomain::Temporary) {
+                // A deeper legacy member may look up its root through the host.
+                return;
+            } else if (node.kind == MolangKind::ReciprocalExp) {
+                // Typed packs can invoke a host math.exp from this fused node.
+                calls.insert("math.exp");
+            }
+        }
+        if (!indices.empty()) {
+            mathCalls.assign(calls.begin(), calls.end());
+            indexedFrame = true;
+        }
+    }
 };
 class MolangParser {
     std::string source, token;
@@ -952,8 +986,14 @@ public:
         if (nodes.size() >= 65536) fail("Node budget exceeded");
         if (node.kind == MolangKind::Variable) {
             if (node.text.starts_with("temp.")) node.domain = SlotDomain::Temporary;
+            else if (node.text == "args") node.domain = SlotDomain::Arguments;
             else if (node.text.starts_with("variable.") && !node.text.starts_with(roamingPrefix))
                 node.domain = SlotDomain::Persistent;
+        }
+        if (node.kind == MolangKind::Index && nodes[node.children[0]].domain == SlotDomain::Arguments) {
+            auto const& index = nodes[node.children[1]];
+            if (index.kind == MolangKind::Number && index.value >= 0 && index.value < 255)
+                node.argumentIndex = static_cast<unsigned char>(index.value);
         }
         if (node.kind == MolangKind::Call || (node.kind == MolangKind::Variable &&
             !node.text.starts_with("variable.") && !node.text.starts_with("temp.") && !node.text.starts_with("context.")))
@@ -1157,6 +1197,20 @@ struct MolangEvaluator {
     MolangContext& context;
     MolangFlow flow = MolangFlow::Normal;
     std::size_t depth = 0;
+    std::optional<MolangValue>* frame = nullptr;
+    MolangValue const* frameArguments = nullptr;
+    // Keep the bounded scratch array off the stack of recursive generic calls.
+#if defined(_MSC_VER)
+    __declspec(noinline)
+#else
+    [[gnu::noinline]]
+#endif
+    MolangValue evalWithFrame(std::size_t root, MolangValue const* arguments) {
+        std::array<std::optional<MolangValue>, MaxIndexedLocals> locals;
+        frame = locals.data();
+        frameArguments = arguments;
+        return eval(root);
+    }
     // Only facts proved by source nodes are used here. Cross-entry slot and
     // user-function specialization still require a complete static closure.
     enum class Shape { Unknown, Scalar, String, Record, Missing };
@@ -1249,7 +1303,16 @@ struct MolangEvaluator {
     // can rebind variables or swap the entire invocation-local environment.
     MolangValue const* stored(MolangNode const& node) const {
         if (node.domain == SlotDomain::Other) return nullptr;
-        auto const& slots = node.domain == SlotDomain::Temporary ? context.localVariables : context.variables;
+        if (frame) {
+            if (node.domain == SlotDomain::Arguments) return frameArguments;
+            if (node.domain == SlotDomain::Temporary) {
+                auto const& local = frame[node.localIndex];
+                return local ? &*local : nullptr;
+            }
+        }
+        // A host callback named args has precedence over the invocation value.
+        if (node.domain == SlotDomain::Arguments && context.functions.contains(node.text)) return nullptr;
+        auto const& slots = node.domain == SlotDomain::Persistent ? context.variables : context.localVariables;
         auto found = slots.find(node.text);
         return found == slots.end() ? nullptr : &found->second;
     }
@@ -1339,6 +1402,18 @@ struct MolangEvaluator {
             return receiver.field(node.text);
         }
         case MolangKind::Index: {
+            // Constant indices need no temporary copy of the entire argument
+            // value. The receiver and index still consume their own AST steps.
+            if (node.argumentIndex != 255) {
+                if (auto value = stored(nodes[node.children[0]]); value && value->isArray()) {
+                    enterNode();
+                    --depth;
+                    enterNode();
+                    --depth;
+                    auto arguments = value->array();
+                    return node.argumentIndex < arguments.size() ? arguments[node.argumentIndex] : MolangValue{};
+                }
+            }
             auto source = child(0);
             double index = child(1).number();
             if (!source.isArray() || index < 0 || index >= source.array().size()) return {};
@@ -1367,7 +1442,9 @@ struct MolangEvaluator {
             // Capture the location and old immutable receiver before RHS. A
             // RHS alias/rebind must not observe or redirect a partial write.
             bool compound = node.text != "=";
-            auto receiver = member ? eval(address.children[0]) : compound ? context.read(base.text) : MolangValue{};
+            auto previousSlot = (frame && !member && compound) ? stored(base) : nullptr;
+            auto receiver = member ? eval(address.children[0]) : !compound ? MolangValue{} :
+                previousSlot ? *previousSlot : context.read(base.text);
             // 2.6.5 promotes an untyped slot to a struct on a direct field
             // assignment, including when it previously held a scalar. Passing
             // or returning the slot then copies the entire value.
@@ -1392,9 +1469,11 @@ struct MolangEvaluator {
             if (member) {
                 auto updated = receiver.withField(address.text, value);
                 value = updated.field(address.text);
-                if (!temporary) context.writeVariable(target, std::move(updated));
+                if (frame && !temporary && !legacyPath) frame[base.localIndex] = std::move(updated);
+                else if (!temporary) context.writeVariable(target, std::move(updated));
             } else {
-                context.writeVariable(target, value);
+                if (frame && !legacyPath) frame[base.localIndex] = value;
+                else context.writeVariable(target, value);
                 if (target.starts_with(roamingPrefix)) value = context.read(target);
             }
             return value;
@@ -1481,7 +1560,8 @@ struct MolangEvaluator {
     }
 };
 MolangProgram::MolangProgram(double value) : literalValue(value) {}
-MolangProgram::MolangProgram(std::string const& source) {
+MolangProgram::MolangProgram(std::string const& source) : MolangProgram(source, false) {}
+MolangProgram::MolangProgram(std::string const& source, bool compileFunctionFrame) {
     if (source.size() > 1024 * 1024) throw std::runtime_error("Molang source budget exceeded");
     MolangParser parser(source);
     auto root = parser.sequence(false);
@@ -1493,6 +1573,7 @@ MolangProgram::MolangProgram(std::string const& source) {
     program->nodes = std::move(parser.nodes);
     program->root = root;
     program->complex = parser.complex;
+    if (compileFunctionFrame) program->compileFrame();
     impl = std::move(program);
 }
 MolangValue MolangProgram::invoke(MolangContext& context, std::optional<MolangValue> arguments) const {
@@ -1521,10 +1602,15 @@ MolangValue MolangProgram::invoke(MolangContext& context, std::optional<MolangVa
             else if (!context.localVariables.empty()) context.localVariables.erase("args");
         }
     } locals(context);
-    if (arguments) context.localVariables["args"] = *arguments;
+    // A top-level entry leaves its temporary names visible to the caller.
+    // Providers can also inspect or change locals directly, so fall back
+    // whenever this function can invoke one.
+    bool indexed = impl && context.programDepth > 1 && impl->indexedFrame && !context.functions.contains("args")
+        && std::ranges::none_of(impl->mathCalls, [&](auto const& name) { return context.functions.contains(name); });
+    if (arguments && !indexed) context.localVariables["args"] = *arguments;
     if (!impl) return readLiteral();
     MolangEvaluator evaluator{impl->nodes, context};
-    auto result = evaluator.eval(impl->root);
+    auto result = indexed ? evaluator.evalWithFrame(impl->root, arguments ? &*arguments : nullptr) : evaluator.eval(impl->root);
     if (impl->complex && evaluator.flow != MolangFlow::Return) return 0.0;
     return result;
 }
@@ -1584,7 +1670,7 @@ MolangFunctionLibrary::MolangFunctionLibrary(std::vector<std::pair<std::string, 
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         auto separator = name.find('@');
         MolangProgram program;
-        try { program = MolangProgram(source); }
+        try { program = MolangProgram(source, true); }
         catch (std::exception const& error) { diagnostics.push_back("Function " + rawName + ": " + error.what()); }
         if (separator != 0) {
             auto callable = name.substr(0, separator);

@@ -49,43 +49,53 @@ static auto findHierarchy(AnimationComponent& component, SkeletalHierarchyIndex 
     auto& hierarchies = *component.mBoneOrientations;
     return std::find_if(hierarchies.begin(), hierarchies.end(), [index](auto const& h) { return h.first == index; });
 }
+static auto equipmentFrame(std::vector<BoneOrientation>& bones, std::string_view hand, glm::mat4 const& grip) {
+    auto frameName = hand == "leftitem" ? "__ysm_equipment_leftitem" : "__ysm_equipment_rightitem";
+    auto frame = std::ranges::find_if(bones, [&](auto const& bone) { return bone.mName->getString() == frameName; });
+    if (frame == bones.end() || frame->mTransform->mData[2]->x == 0.f) return bones.end();
+    auto pose = nativeEquipmentAtGrip(*frame->mMatrix->_m, grip);
+    if (!pose) return bones.end();
+    *frame->mMatrix->_m = *pose;
+    return frame;
+}
 bool firstPersonEquipmentPass(RenderParams const& params, bool firstPerson) {
     return firstPerson && !(params.mActorRenderData && params.mActorRenderData->mIsInUI)
         && params.mShadowContext != ShadowContext::ShadowOnly && params.mShadowContext != ShadowContext::PlayerShadowMapOnly;
 }
-HeldItemBoneScope::HeldItemBoneScope(RenderParams& params, std::string_view hand, unsigned copy, bool firstPerson) {
-    if (copy == 0 && !firstPerson) return;
-    auto replacementName = [copy](char const* name) {
-        return copy ? std::string("__ysm_") + name + std::to_string(copy) : std::string("__ysm_fp_") + name;
-    };
+HeldItemBoneScope::HeldItemBoneScope(RenderParams& params, std::string_view hand, unsigned copy, bool firstPerson, ItemStack const& stack) {
+    if (firstPerson || hand.empty()) return;
     auto* component = params.mRootAnimationComponent ? params.mRootAnimationComponent : params.mAnimationComponent;
     auto* client = component ? component->tryGetClient() : nullptr;
     if (!client) return;
-    auto pending = std::make_unique<Impl>();
-    pending->component = client;
+    std::string destination = copy ? "__ysm_" + std::string(hand) + std::to_string(copy) : "__ysm_world_" + std::string(hand);
+    Impl pending{client, {}, {}};
+    std::optional<glm::mat4> equipment;
+    bool custom = !copy && stack.mItem && !stack.mItem->mFullName->getString().starts_with("minecraft:");
     for (auto& [hierarchy, bones] : *component->mBoneOrientations) {
-        for (auto const* name : {"rightitem", "leftitem"}) {
-            if (copy && hand != name) continue;
-            auto destination = replacementName(name);
-            auto item = std::find_if(bones.begin(), bones.end(), [&](auto const& bone) { return bone.mName->getString() == name; });
-            auto wrist = std::find_if(bones.begin(), bones.end(), [&](auto const& bone) { return bone.mName->getString() == destination; });
-            if (item == bones.end() || wrist == bones.end()) continue;
-            pending->bones.push_back({hierarchy, static_cast<std::size_t>(item - bones.begin()), *item->mMatrix->_m, *wrist->mMatrix->_m});
-            *item->mMatrix->_m = *wrist->mMatrix->_m;
+        auto wrist = std::find_if(bones.begin(), bones.end(), [&](auto const& bone) { return bone.mName->getString() == destination; });
+        if (wrist == bones.end()) continue;
+        auto item = std::find_if(bones.begin(), bones.end(), [&](auto const& bone) { return bone.mName->getString() == hand; });
+        if (item == bones.end()) continue;
+        if (custom) {
+            auto frame = equipmentFrame(bones, hand, *wrist->mMatrix->_m);
+            if (frame != bones.end()) equipment = *frame->mMatrix->_m;
         }
+        auto const& matrix = equipment ? *equipment : *wrist->mMatrix->_m;
+        pending.bones.push_back({hierarchy, static_cast<std::size_t>(item - bones.begin()), *item->mMatrix->_m, matrix});
+        *item->mMatrix->_m = matrix;
     }
     auto& matrices = *client->mQueryableBoneOrientations;
-    for (auto const* name : {"rightitem", "leftitem"}) {
-        if (copy && hand != name) continue;
-        auto* item = component->getQueryableBoneOrientation(HashedString::computeHash(name));
-        auto* wrist = component->getQueryableBoneOrientation(HashedString::computeHash(replacementName(name)));
-        if (!item || !wrist) continue;
+    auto* wrist = component->getQueryableBoneOrientation(HashedString::computeHash(destination));
+    auto* item = component->getQueryableBoneOrientation(HashedString::computeHash(hand));
+    if (item && wrist) {
         auto found = std::find_if(matrices.begin(), matrices.end(), [&](auto const& matrix) { return &matrix == item; });
-        if (found == matrices.end()) continue;
-        pending->entries.push_back({static_cast<std::size_t>(found - matrices.begin()), *found->_m, *wrist->_m});
-        *found->_m = *wrist->_m;
+        if (found != matrices.end()) {
+            auto const& matrix = equipment ? *equipment : *wrist->_m;
+            pending.entries.push_back({static_cast<std::size_t>(found - matrices.begin()), *found->_m, matrix});
+            *found->_m = matrix;
+        }
     }
-    if (!pending->bones.empty() || !pending->entries.empty()) impl = std::move(pending);
+    if (!pending.bones.empty() || !pending.entries.empty()) impl = std::make_unique<Impl>(std::move(pending));
 }
 bool HeldItemBoneScope::bound() const { return static_cast<bool>(impl); }
 HeldItemBoneScope::~HeldItemBoneScope() {
@@ -170,6 +180,7 @@ static std::optional<glm::mat4> rangedSpriteFromNative(DataDrivenModel const& mo
 }
 void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemStack const& item, Actor const& actor,
     unsigned primaryCopy, bool firstPerson) {
+    if (firstPerson) return;
     auto* active = drawingGrip && drawingGrip->actor == &actor && drawingGrip->slot == slot ? drawingGrip : nullptr;
     auto copy = active ? active->copy : primaryCopy;
     bool hand = slot == AttachableSlotIndex::CarriedItem || slot == AttachableSlotIndex::OffhandItem;
@@ -189,7 +200,7 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
         });
     };
     std::string_view handItem;
-    if (!firstPerson && hand && item.mItem) handItem = item.mItem->mFullName->getString();
+    if (hand && item.mItem) handItem = item.mItem->mFullName->getString();
     bool bow = handItem == "minecraft:bow";
     auto rangedModel = (bow || handItem == "minecraft:crossbow") ? child->mRenderParams->mModel.lock() : nullptr;
     bool spyglass = handItem == "minecraft:spyglass"
@@ -198,13 +209,14 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
         && usesGeometry("geometry.trident");
     bool shield = handItem == "minecraft:shield" && usesGeometry("geometry.shield");
     bool vanillaLance = active && active->lanceCharge && usesGeometry("geometry.spear");
-    for (auto const& [parentHierarchy, bones] : *component->mBoneOrientations) {
+    for (auto& [parentHierarchy, bones] : *component->mBoneOrientations) {
         if (!std::any_of(bones.begin(), bones.end(), [](auto const& bone) {
             return bone.mName->getString().starts_with("__ysm_body_");
         })) continue;
         for (auto& [hierarchy, attached] : *child->mBoneOrientations) for (auto& bone : attached) {
             auto name = bone.mName->getString();
             bool expression = bone.mBoneBindingMethod == BoneBindingMethod::BindingExpression;
+            bool dynamicBinding = false;
             bool shieldRoot = shield && expression && name == "shield";
             bool poleRoot = trident && expression && name == "pole";
             bool scopeRoot = spyglass && expression && name == "spyglass"
@@ -212,18 +224,33 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
             auto sprite = rangedModel && name == "rightitem"
                 ? rangedSpriteFromNative(*rangedModel, hierarchy, bow) : std::nullopt;
             if (hand && expression) {
-                if (!scopeRoot && !usesEquipmentSlotBone(bone.mBoneBindingExpression->getExpressionString())) continue;
                 name = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem";
+                if (!scopeRoot && !usesEquipmentSlotBone(bone.mBoneBindingExpression->getExpressionString())) {
+                    // Native slot queries can choose torso, head, or a hand each frame.
+                    // Unresolved expressions use the native queryable hand set by HeldItemBoneScope.
+                    int parentIndex = bone.mParentBoneIndex;
+                    if (handItem.empty() || handItem.starts_with("minecraft:") || parentIndex < 0) continue;
+                    auto parent = findHierarchy(*component, bone.mParentSkeletalHierarchyIndex);
+                    if (parent == component->mBoneOrientations->end() || static_cast<std::size_t>(parentIndex) >= parent->second.size()) continue;
+                    auto const& resolved = parent->second[parentIndex].mName->getString();
+                    if (resolved != "rightitem" && resolved != "leftitem") continue;
+                    name = resolved;
+                    dynamicBinding = true;
+                }
             } else {
                 if (elytra ? name != "body" : name != "rightitem" && name != "leftitem") continue;
                 if (bone.mBoneBindingMethod != BoneBindingMethod::MatchingParentBoneName && !(elytra && expression)) continue;
             }
             if (sprite && slot == AttachableSlotIndex::OffhandItem) name = "leftitem";
-            auto target = elytra ? "__ysm_elytra" : firstPerson ? "__ysm_fp_" + name : name;
+            auto target = elytra ? "__ysm_elytra" : "__ysm_world_" + name;
             if (copy && name == (slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem"))
                 target = "__ysm_" + name + std::to_string(copy);
             auto found = std::find_if(bones.begin(), bones.end(), [&](auto const& entry) { return entry.mName->getString() == target; });
             if (found == bones.end()) continue;
+            if (!copy && hand && !handItem.empty() && !handItem.starts_with("minecraft:")) {
+                auto frame = equipmentFrame(bones, name, *found->mMatrix->_m);
+                if (frame != bones.end()) found = frame;
+            }
             // Native attachables bind directly to parent bone matrices; the
             // query cache is independent of this parent skeleton binding.
             auto targetIndex = static_cast<int>(found - bones.begin());
@@ -274,8 +301,10 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
                     *bone.mMatrix->_m = *resolved;
                 }
             } else *bone.mMatrix->_m = *found->mMatrix->_m;
-            bone.mParentBoneIndex = targetIndex;
-            bone.mParentSkeletalHierarchyIndex = parentHierarchy;
+            if (!dynamicBinding) {
+                bone.mParentBoneIndex = targetIndex;
+                bone.mParentSkeletalHierarchyIndex = parentHierarchy;
+            }
             child->mNeedToUpdateQueryableBoneOrientations = true;
         }
     }
@@ -538,8 +567,7 @@ Json NativeRenderBindings::report(RenderParams& params) const {
             Json skeleton = {{"hierarchy", static_cast<int>(hierarchy)}, {"bones", bones.size()}, {"item_bones", Json::array()}};
             for (auto const& bone : bones) {
                 auto const& name = bone.mName->getString();
-                if (name != "rightitem" && name != "leftitem" && !name.starts_with("__ysm_fp_")) continue;
-                if (name.starts_with("__ysm_fp_") && name != "__ysm_fp_rightitem" && name != "__ysm_fp_leftitem") continue;
+                if (name != "rightitem" && name != "leftitem" && name != "__ysm_world_rightitem" && name != "__ysm_world_leftitem") continue;
                 auto const& matrix = *bone.mMatrix->_m;
                 skeleton["item_bones"].push_back({{"bone", name}, {"parent_index", static_cast<int>(bone.mParentBoneIndex)},
                     {"parent_hierarchy", static_cast<int>(bone.mParentSkeletalHierarchyIndex)},

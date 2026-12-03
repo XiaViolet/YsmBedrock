@@ -34,6 +34,7 @@ public:
     static Prepared prepare(ModelPack const& pack, std::filesystem::path diagnostics,
         std::shared_ptr<CompiledPlayerModel const> compiled = {});
     static std::shared_ptr<AnimationSampler const> preparedBodySampler(Prepared const& prepared);
+    static std::string const& preparedSkinGeometry(Prepared const& prepared);
     std::string const* skinGeometry() const;
     static std::vector<std::string> preparedDiagnostics(Prepared const& prepared);
     static RoamingPreparation roamingPreparation(Prepared const& prepared);
