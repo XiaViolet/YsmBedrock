@@ -8,8 +8,8 @@ $game = Join-Path $instanceRoot 'Minecraft.Windows.exe'
 if (!(Test-Path -LiteralPath $game -PathType Leaf)) { throw 'Select the instance directory containing Minecraft.Windows.exe' }
 $instanceInfo = Get-Content -LiteralPath "$instanceRoot/.levilauncher/instance.json" -Raw -Encoding utf8 | ConvertFrom-Json
 $loaderInfo = Get-Content -LiteralPath "$instanceRoot/mods/LeviLamina/manifest.json" -Raw -Encoding utf8 | ConvertFrom-Json
-if ($instanceInfo.gameVersion -ne '1.26.60.05' -or $loaderInfo.version -notin @('26.60.7','26.60.8','26.60.9','26.60.10','26.60.11','26.60.12')) {
-    throw 'Requires Minecraft 1.26.60.05 and LeviLamina Client 26.60.7 through 26.60.12 on Windows'
+if ($instanceInfo.gameVersion -ne '1.26.60.05' -or $loaderInfo.version -notin @('26.60.7','26.60.8','26.60.9','26.60.10','26.60.11','26.60.12','26.60.13')) {
+    throw 'Requires Minecraft 1.26.60.05 and LeviLamina Client 26.60.7 through 26.60.13 on Windows'
 }
 if (Get-Process -Name 'Minecraft.Windows' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $game }) {
     throw 'Close the game instance first'
@@ -99,6 +99,9 @@ try {
     $manifest = Get-Content -LiteralPath "$payload/manifest.json" -Raw -Encoding utf8 | ConvertFrom-Json
     if ($manifest.name -cne 'YsmBedrock' -or $manifest.entry -cne 'YsmBedrock.dll' -or $manifest.platform -cne 'client') {
         throw 'The package manifest does not match'
+    }
+    if ($manifest.extraInfo.equipmentBackend -in @('native','compare') -and $loaderInfo.version -ne '26.60.13') {
+        throw 'This native equipment build requires LeviLamina Client 26.60.13 on Windows'
     }
     $expected = @{}
     foreach ($record in (Get-OfficialModels $payload)) {

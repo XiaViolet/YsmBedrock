@@ -50,6 +50,8 @@ Install [xmake](https://xmake.io/), Visual Studio 2022 Build Tools with C++ and 
 
 The script builds the mod DLL and `ysm-inspect.exe`. To generate launcher archives, run [`tools/package.ps1`](tools/package.ps1) separately with the legacy v3 reader `YsmLegacyV3.dll` and both bundled model archives in place.
 
+For the native equipment test on LeviLamina Client 26.60.13, run `.\tools\build.ps1 -EquipmentBackend native`. Use `compare` on an isolated instance to record paired grip and arm poses in `mods/YsmBedrock/equipment-ab.csv`. The comparison adds timing overhead. Use the native and legacy builds for frame-rate measurements.
+
 Development packages use the build date in the filename and launcher description. The manifest retains the last approved release version. Use `-Release` only after the maintainer chooses the release number.
 
 ### Credits and documentation
@@ -106,6 +108,8 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 ```
 
 该脚本会构建模组 DLL 和 `ysm-inspect.exe`。生成启动器安装包时，准备好旧版 v3 读取库 `YsmLegacyV3.dll` 和两个内置模型压缩包，再单独运行 [`tools/package.ps1`](tools/package.ps1)。
+
+测试 LeviLamina Client 26.60.13 的原生装备接口可运行 `.\tools\build.ps1 -EquipmentBackend native`。在隔离实例中用 `compare` 构建可记录逐次配对的枪械挂点和手臂姿态，输出到 `mods/YsmBedrock/equipment-ab.csv`。逐次计时有额外开销，整帧对照使用 `native` 和 `legacy` 两种构建。
 
 开发包的文件名和启动器描述使用构建日期，清单沿用最近一次确定的正式版本号。维护者决定发布版本号后，再用 `-Release` 生成按版本号命名的发布包。
 

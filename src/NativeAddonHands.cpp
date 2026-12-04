@@ -1,6 +1,8 @@
 #include "NativeAddonHands.h"
 #include "ContentHash.h"
 #include "HandSlotBinding.h"
+#include "NativePoseLayout.h"
+#include "NativeEquipmentEvaluation.h"
 #include "ModelResourceLimits.h"
 #include "ll/api/service/Bedrock.h"
 #include "ll/api/mod/NativeMod.h"
@@ -20,12 +22,6 @@
 #include "mc/world/actor/Actor.h"
 #include "mc/world/actor/ModelPartLocator.h"
 #include "mc/world/actor/animation/BoneOrientation.h"
-#include "mc/world/actor/animation/ActorAnimationControllerPlayer.h"
-#include "mc/world/actor/animation/ActorAnimationControllerStatePlayer.h"
-#include "mc/world/actor/animation/ActorAnimationInfo.h"
-#include "mc/world/actor/animation/ActorSkeletalAnimation.h"
-#include "mc/world/actor/animation/ActorSkeletalAnimationPlayer.h"
-#include "mc/world/actor/animation/BoneAnimation.h"
 #include "mc/client/renderer/actor/ActorResourceDefinition.h"
 #include "mc/client/renderer/actor/ActorTextureInfo.h"
 #include "mc/deps/core/file/PathView.h"
@@ -40,11 +36,16 @@
 #include <algorithm>
 #include <cctype>
 #include <unordered_map>
+#ifdef YSM_COMPARE_EQUIPMENT
+#include "../tests/equipment_ab.h"
+#endif
 
 namespace ysm {
 namespace {
 std::mutex registryMutex;
+#ifndef YSM_LL13_EQUIPMENT
 std::mutex registrationMutex;
+#endif
 std::map<std::string, std::weak_ptr<NativeAddonHands>, std::less<>> registry;
 bool handJoint(std::string_view name, bool left) {
     for (auto stem : left ? std::array<std::string_view, 2>{"handl", "lefthand"}
@@ -248,6 +249,15 @@ std::shared_ptr<GeometryInfo> makeHandRig(IClientInstance& client, GeometryInfo 
         auto id = "geometry.ysm_addon_hands." + contentSha256(std::span(
             reinterpret_cast<unsigned char const*>(content.data()), content.size())).substr(0, 32);
         mapped["minecraft:geometry"][0]["description"]["identifier"] = id;
+#ifdef YSM_LL13_EQUIPMENT
+        // This complete, generated rig is local to the skin. The GeometryPtr
+        // retains its GeometryInfo after the private group's lifetime ends.
+        auto group = std::make_shared<GeometryGroup>();
+        group->loadModelPackFromStringSync(id, mapped.dump(), MinEngineVersion::fromString("1.21.0"));
+        GeometryPtr rig(*group, HashedString(id));
+        std::shared_ptr<GeometryInfo> result = rig.mGeometryInfoPtr;
+        return result && result->mPtr ? result : nullptr;
+#else
         auto group = client.getGeometryGroup();
         std::scoped_lock registering(registrationMutex);
         group->loadModelPackFromStringSync(id, mapped.dump(), MinEngineVersion::fromString("1.21.0"));
@@ -255,6 +265,7 @@ std::shared_ptr<GeometryInfo> makeHandRig(IClientInstance& client, GeometryInfo 
         std::scoped_lock lock(*group->mGeometryLock);
         auto entry = group->mGeometries->extract(HashedString(id));
         return entry.empty() ? nullptr : std::move(entry.mapped());
+#endif
     }
     return {};
 }
@@ -361,11 +372,21 @@ struct GunLayout {
     std::weak_ptr<DataDrivenGeometry> owner;
     std::array<ModelPart const*, 2> arms{};
     std::array<ModelPart const*, 2> placeholders{};
+#ifdef YSM_LL13_EQUIPMENT
+    // A hint only. Other actors and skin changes can supply a different layout.
+    int lastSocket = -1;
+#endif
 };
 bool hasPlaceholderArmFaces(Geometry const& source, ModelPart const& part) {
+#ifdef YSM_LL13_EQUIPMENT
+    auto const* node = source.getNode(part.mName->getString());
+    if (!node) return false;
+    auto const& bone = *node;
+#else
     auto node = source.mNodes->find(part.mName->getString());
     if (node == source.mNodes->end()) return false;
     auto const& bone = node->second;
+#endif
     if (bone.mBoxes->empty() || !bone.mTextureMeshes->empty()
         || !bone.mMesh->mTris->empty() || !bone.mMesh->mQuads->empty()) return false;
     // Some rigs park the base arm and the sleeve UV outside the weapon atlas.
@@ -376,7 +397,7 @@ bool hasPlaceholderArmFaces(Geometry const& source, ModelPart const& part) {
             && (box.mTex->x >= source.mTextureDimensions->x || box.mTex->y >= source.mTextureDimensions->y);
     });
 }
-GunLayout const* gunLayout(std::shared_ptr<DataDrivenGeometry> const& geometry) {
+GunLayout* gunLayout(std::shared_ptr<DataDrivenGeometry> const& geometry) {
     auto const& source = geometry->mSourceGeometry->mGeometryInfoPtr;
     if (!source || !source->mPtr || source->mName->getString().starts_with("geometry.ysm")) return nullptr;
     static thread_local std::map<DataDrivenGeometry const*, GunLayout> layouts;
@@ -419,7 +440,12 @@ std::array<ModelPart const*, 2> matchingPlaceholders(ClientAnimationComponent& c
         if (!info || !info->mPtr || !info->mName->getString().starts_with("geometry.ysm_addon_hands.")) continue;
         for (unsigned side = 0; side < matched.size(); ++side) {
             auto* part = layout->placeholders[side];
-            if (part && info->mPtr->mNodes->contains(part->mName->getString())) matched[side] = part;
+            if (!part) continue;
+#ifdef YSM_LL13_EQUIPMENT
+            if (info->mPtr->getNode(part->mName->getString())) matched[side] = part;
+#else
+            if (info->mPtr->mNodes->contains(part->mName->getString())) matched[side] = part;
+#endif
         }
     }
     return matched;
@@ -427,6 +453,18 @@ std::array<ModelPart const*, 2> matchingPlaceholders(ClientAnimationComponent& c
 auto findBone(auto& bones, std::string_view name) {
     return std::ranges::find_if(bones, [name](auto const& b) { return b.mName->getString() == name; });
 }
+#ifdef YSM_LL13_EQUIPMENT
+using Orientations = std::vector<BoneOrientation>;
+
+BoneOrientation const* indexedBone(Orientations const& bones, std::string_view name, int& index) {
+    return namedPoseBone(bones, name, index, [](auto const& b) -> decltype(auto) { return b.mName->getString(); });
+}
+
+BoneOrientation const* bakedArm(Orientations const& bones, GunLayout const& layout, unsigned side) {
+    int index = layout.arms[side] ? static_cast<int>(layout.arms[side]->mBoneOrientationIndex) : -1;
+    return indexedBone(bones, side ? "leftarm" : "rightarm", index);
+}
+#endif
 }
 
 thread_local AddonFirstPersonHands* AddonFirstPersonHands::active = nullptr;
@@ -447,74 +485,52 @@ std::array<ModelPart const*, 2> AddonFirstPersonHands::duplicates(RenderControll
 }
 
 namespace {
-enum EquipmentChannel : unsigned { RightShoulder = 1, LeftShoulder = 2, RightWrist = 4, LeftWrist = 8 };
-
-unsigned readEquipmentChannels(ActorSkeletalAnimation const& animation) {
-    // Stock walking, swinging and holding continue to use the model author's pose.
-    auto const& file = *animation.mSourceFilePathWithExtension;
-    auto const& id = animation.mName->getString();
-    if (id.starts_with("animation.player.") && (file.empty() || file.ends_with("player.animation.json"))) return 0;
-    unsigned mask = 0;
-    for (auto const& channel : *animation.mBoneAnimations) {
-        auto const& name = channel.mBoneName->getString();
-        if (name == "rightarm") mask |= RightShoulder;
-        else if (name == "leftarm") mask |= LeftShoulder;
-        else if (name == "rightitem") mask |= RightWrist;
-        else if (name == "leftitem") mask |= LeftWrist;
-    }
-    return mask;
-}
-
-unsigned equipmentChannels(ActorSkeletalAnimationPlayer const& player) {
-    auto const& info = player.mAnimationData->mActorAnimationInfoPtr;
-    if (!info || !info->mPtr) return 0;
-    struct Entry { std::weak_ptr<ActorAnimationInfo> owner; ActorSkeletalAnimation const* animation; unsigned channels; };
-    static thread_local std::unordered_map<ActorAnimationInfo const*, Entry> cache;
-    auto asset = info->mPtr.get();
-    auto it = cache.find(info.get());
-    if (it != cache.end() && it->second.animation == asset && it->second.owner.lock() == info)
-        return it->second.channels;
-    if (cache.size() >= 256) cache.clear();
-    auto mask = readEquipmentChannels(*asset);
-    cache.insert_or_assign(info.get(), Entry{info, asset, mask});
-    return mask;
-}
-
-unsigned activeEquipmentChannels(ActorAnimationPlayer const& player, unsigned depth = 0) {
-    if (depth >= 16) return 0;
-    switch (player.getAnimationType()) {
-    case ActorAnimationType::SkeletalAnimation:
-        return equipmentChannels(static_cast<ActorSkeletalAnimationPlayer const&>(player));
-    case ActorAnimationType::AnimationController: {
-        auto const& controller = static_cast<ActorAnimationControllerPlayer const&>(player);
-        auto const& states = *controller.mAnimationControllerStatePlayers;
-        auto channels = [&](int index) -> unsigned {
-            if (index < 0 || static_cast<std::size_t>(index) >= states.size() || !states[index]) return 0;
-            return activeEquipmentChannels(*states[index], depth + 1);
-        };
-        unsigned result = channels(controller.mCurrStateIndex);
-        if (controller.mBlendTransitionTime > 0 && controller.mBlendTransitionStateIndex != controller.mCurrStateIndex)
-            result |= channels(controller.mBlendTransitionStateIndex);
-        return result;
-    }
-    case ActorAnimationType::AnimationControllerState: {
-        unsigned result = 0;
-        for (auto const& child : *static_cast<ActorAnimationControllerStatePlayer const&>(player).mAnimationPlayers)
-            if (child) result |= activeEquipmentChannels(*child, depth + 1);
-        return result;
-    }
-    default: return 0;
-    }
-}
-
-AddonLimbPose readLimb(std::vector<BoneOrientation> const& bones, std::string_view name) {
-    auto limb = findBone(bones, name);
-    if (limb == bones.end()) return {};
+AddonLimbPose readLimb(BoneOrientation const* limb) {
+    if (!limb) return {};
     auto const& current = limb->mTransform->mData;
     auto const& rest = limb->mDefaultTransform->mData;
     auto p = *current[0] - *rest[0], r = *current[1] - *rest[1];
     return {{p.x, p.y, p.z}, {r.x, r.y, r.z}, true};
 }
+AddonLimbPose readLimb(std::vector<BoneOrientation> const& bones, std::string_view name) {
+    auto it = findBone(bones, name);
+    return readLimb(it == bones.end() ? nullptr : &*it);
+}
+#if !defined(YSM_LL13_EQUIPMENT) || defined(YSM_COMPARE_EQUIPMENT)
+std::optional<AddonEquipmentPose> scannedShoulders(AnimationComponent& component, DataDrivenGeometry const& gun) {
+    for (auto const& [id, bones] : *component.mBoneOrientations) {
+        if (id != gun.mSkeletalHierarchyIndex) continue;
+        AddonEquipmentPose pose;
+        for (unsigned side = 0; side < 2; ++side) {
+            pose.shoulders[side] = readLimb(bones, side ? "leftarm" : "rightarm");
+            pose.shoulders[side].position = {};
+        }
+        return pose;
+    }
+    return {};
+}
+#endif
+#ifdef YSM_LL13_EQUIPMENT
+std::optional<AddonEquipmentPose> nativeShoulders(AnimationComponent const& component,
+    std::shared_ptr<DataDrivenGeometry> const& gun) {
+    auto* layout = gunLayout(gun);
+    if (!layout) return {};
+    // Use the orientations supplied to this render pass. Looking the rig up again
+    // through the client can miss the equipped weapon or initialize another pose.
+    auto const& hierarchies = *component.mBoneOrientations;
+    auto rig = std::ranges::find_if(hierarchies,
+        [&](auto const& entry) { return entry.first == gun->mSkeletalHierarchyIndex; });
+    if (rig == hierarchies.end()) return {};
+    auto const& bones = rig->second;
+    AddonEquipmentPose pose;
+    for (unsigned side = 0; side < 2; ++side) {
+        pose.shoulders[side] = readLimb(bakedArm(bones, *layout, side));
+        // The mesh already carries its translation in the rendered weapon.
+        pose.shoulders[side].position = {};
+    }
+    return pose;
+}
+#endif
 }
 
 std::optional<AddonEquipmentPose> addonEquipmentPose(RenderParams& params,
@@ -524,13 +540,16 @@ std::optional<AddonEquipmentPose> addonEquipmentPose(RenderParams& params,
     if (!client) return {};
     AddonEquipmentPose result;
     if (mainhand && hasMappedHands(params)) if (auto geometry = activeGunGeometry(*client)) {
-        for (auto const& [id, bones] : *component->mBoneOrientations) {
-            if (id != geometry->mSkeletalHierarchyIndex) continue;
-            for (unsigned i = 0; i < 2; ++i) {
-                result.shoulders[i] = readLimb(bones, i ? "leftarm" : "rightarm");
-                // This mesh already carries its own translation in the rendered weapon.
-                result.shoulders[i].position = {};
-            }
+#ifdef YSM_COMPARE_EQUIPMENT
+        auto pose = equipment_ab::measure("shoulders", [&] { return scannedShoulders(*component, *geometry); },
+            [&] { return nativeShoulders(*component, geometry); });
+#elif defined(YSM_LL13_EQUIPMENT)
+        auto pose = nativeShoulders(*component, geometry);
+#else
+        auto pose = scannedShoulders(*component, *geometry);
+#endif
+        if (pose) {
+            result = *pose;
             if (result.shoulders[0].driven && result.shoulders[1].driven) return result;
         }
     }
@@ -541,17 +560,34 @@ std::optional<AddonEquipmentPose> addonEquipmentPose(RenderParams& params,
     };
     if (!(mainhand && attached(AttachableSlotIndex::CarriedItem))
         && !(offhand && attached(AttachableSlotIndex::OffhandItem))) return {};
-    unsigned mask = 0;
-    for (auto const& player : *component->mComponentAnimationPlayers)
-        if (player) mask |= activeEquipmentChannels(*player);
-    if (auto single = component->mPlaySingleAnimation.get()) mask |= activeEquipmentChannels(*single);
+    auto mask = evaluatedEquipmentChannels(*component, params);
     if (!mask) return {};
-    for (unsigned side = 0; side < 2; ++side) {
-        if (mask & (RightShoulder << side)) result.shoulders[side] = readLimb(playerBones, side ? "leftarm" : "rightarm");
-        if (mask & (RightWrist << side)) result.wrists[side] = readLimb(playerBones, side ? "leftitem" : "rightitem");
-        result.nativeFrames[side] = (side ? offhand : mainhand) && (result.shoulders[side].driven || result.wrists[side].driven);
-    }
-    return result;
+    static constexpr std::array<std::string_view, 4> names{"rightarm", "leftarm", "rightitem", "leftitem"};
+    auto compose = [&](auto limbAt) -> std::optional<AddonEquipmentPose> {
+        auto pose = result;
+        for (unsigned side = 0; side < 2; ++side) {
+            if (mask & (RightShoulder << side)) pose.shoulders[side] = limbAt(side);
+            if (mask & (RightWrist << side)) pose.wrists[side] = limbAt(2 + side);
+            pose.nativeFrames[side] = (side ? offhand : mainhand) && (pose.shoulders[side].driven || pose.wrists[side].driven);
+        }
+        return pose;
+    };
+#if !defined(YSM_LL13_EQUIPMENT) || defined(YSM_COMPARE_EQUIPMENT)
+    auto scanned = [&] { return compose([&](unsigned i) { return readLimb(playerBones, names[i]); }); };
+#endif
+#ifdef YSM_LL13_EQUIPMENT
+    auto indexed = [&] {
+        static thread_local std::array<int, 4> slots{-1, -1, -1, -1};
+        return compose([&](unsigned i) { return readLimb(indexedBone(playerBones, names[i], slots[i])); });
+    };
+#endif
+#ifdef YSM_COMPARE_EQUIPMENT
+    return equipment_ab::measure("limbs", scanned, indexed);
+#elif defined(YSM_LL13_EQUIPMENT)
+    return indexed();
+#else
+    return scanned();
+#endif
 }
 
 void alignAddonEquipmentLocators(RenderParams& params, std::vector<BoneOrientation> const& playerBones,
@@ -600,15 +636,13 @@ void alignAddonEquipmentLocators(RenderParams& params, std::vector<BoneOrientati
     }
 }
 
-std::optional<AddonGunGrip> addonGunGrip(std::shared_ptr<DataDrivenGeometry> const& geometry,
-    RenderController& controller, RenderParams& params, unsigned copy) {
-    auto* layout = gunLayout(geometry);
-    auto* component = params.mAnimationComponent;
-    if (!layout || !layout->arms[0] || !component || !hasMappedHands(params)) return {};
-    auto targetName = copy ? "__ysm_rightitem" + std::to_string(copy) : std::string("__ysm_world_rightitem");
+namespace {
+#if !defined(YSM_LL13_EQUIPMENT) || defined(YSM_COMPARE_EQUIPMENT)
+std::optional<glm::vec3> scannedGrip(AnimationComponent& component, DataDrivenGeometry const& gun,
+    std::string_view targetName) {
     std::optional<glm::vec3> source, target;
-    for (auto const& [id, bones] : *component->mBoneOrientations) {
-        bool native = id == geometry->mSkeletalHierarchyIndex;
+    for (auto const& [id, bones] : *component.mBoneOrientations) {
+        bool native = id == gun.mSkeletalHierarchyIndex;
         // Measure from the player's wrist. The pack may translate rightItem and
         // countertranslate its gun child; both transforms already exist in the mesh.
         auto bone = findBone(bones, native ? std::string_view("rightarm") : std::string_view(targetName));
@@ -616,11 +650,48 @@ std::optional<AddonGunGrip> addonGunGrip(std::shared_ptr<DataDrivenGeometry> con
             auto const& m = *bone->mMatrix->_m;
             if (auto point = addonGripPosition(m, native)) (native ? source : target) = *point;
         }
-        if (source && target) {
-            return AddonGunGrip{&controller, layout->arms, layout->placeholders, *target - *source};
-        }
+        if (source && target) return *target - *source;
     }
     return {};
+}
+#endif
+#ifdef YSM_LL13_EQUIPMENT
+std::optional<glm::vec3> nativeGrip(ClientAnimationComponent& client, DataDrivenGeometry const& gun,
+    GunLayout& layout, std::string_view targetName) {
+    std::optional<glm::vec3> source, target;
+    for (auto const& [id, poses] : *client.mBoneOrientations) {
+        bool weapon = id == gun.mSkeletalHierarchyIndex;
+        auto* bone = weapon ? bakedArm(client.getBoneOrientationsFromGeometry(gun), layout, 0)
+                            : indexedBone(poses, targetName, layout.lastSocket);
+        if (bone) {
+            if (auto point = addonGripPosition(*bone->mMatrix->_m, weapon)) (weapon ? source : target) = *point;
+        }
+        if (source && target) return *target - *source;
+    }
+    return {};
+}
+#endif
+}
+std::optional<AddonGunGrip> addonGunGrip(std::shared_ptr<DataDrivenGeometry> const& geometry,
+    RenderController& controller, RenderParams& params, unsigned copy) {
+    auto* layout = gunLayout(geometry);
+    auto* component = params.mAnimationComponent;
+    if (!layout || !layout->arms[0] || !component || !hasMappedHands(params)) return {};
+    auto targetName = copy ? "__ysm_rightitem" + std::to_string(copy) : std::string("__ysm_world_rightitem");
+#ifdef YSM_LL13_EQUIPMENT
+    auto* client = component->tryGetClient();
+    if (!client) return {};
+#ifdef YSM_COMPARE_EQUIPMENT
+    auto offset = equipment_ab::measure("grip", [&] { return scannedGrip(*component, *geometry, targetName); },
+        [&] { return nativeGrip(*client, *geometry, *layout, targetName); });
+#else
+    auto offset = nativeGrip(*client, *geometry, *layout, targetName);
+#endif
+#else
+    auto offset = scannedGrip(*component, *geometry, targetName);
+#endif
+    if (!offset) return {};
+    return AddonGunGrip{&controller, layout->arms, layout->placeholders, *offset};
 }
 
 AddonGunPaletteScope::AddonGunPaletteScope(SkinnedMesh& mesh, AddonGunGrip const& grip) {
@@ -644,4 +715,5 @@ AddonGunPaletteScope::~AddonGunPaletteScope() {
     for (auto& entry : saved)
         if (entry.index < entry.palette->size()) (*entry.palette)[entry.index][3] = entry.translation;
 }
+
 }

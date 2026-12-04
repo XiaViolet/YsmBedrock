@@ -13,10 +13,10 @@ $base=Join-Path $artifactRoot $PackageName
 function Check([bool]$ok,[string]$message){if(!$ok){throw $message}}
 $dependency = [regex]::Match([IO.File]::ReadAllText("$repo/lip.toml"), '(?m)^"github\.com/LiteLDev/LeviLamina"\s*=\s*"([^"]+)"')
 Check ($dependency.Success -and $dependency.Groups[1].Value -ceq '>=26.60.10') 'Unexpected LeviMC catalog minimum; expected 26.60.10 without an upper cap'
-$buildPin = [regex]::Match([IO.File]::ReadAllText("$repo/xmake.lua"), 'add_requires\("levilamina (\d+\.\d+\.\d+)",')
-Check ($buildPin.Success) 'Missing build-time LeviLamina version'
-$loaderVersion = $buildPin.Groups[1].Value
-Check ([version]$loaderVersion -ge [version]'26.60.10') 'Build loader is outside catalog range'
+$loaderVersions = @([regex]::Matches([IO.File]::ReadAllText("$repo/xmake.lua"), 'add_requires\("levilamina (\d+\.\d+\.\d+)",') |
+    ForEach-Object { [version]$_.Groups[1].Value } | Sort-Object -Unique)
+Check ($loaderVersions.Count -ge 1 -and $loaderVersions[0] -ge [version]'26.60.10') 'Invalid build-time loader versions'
+$loaderVersion = $loaderVersions[-1].ToString()
 function Entries([string]$path){
     $archive=[IO.Compression.ZipFile]::OpenRead($path)
     try {foreach($entry in $archive.Entries){$entry.FullName}} finally {$archive.Dispose()}
@@ -92,6 +92,15 @@ try {
     try { & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip" }
     catch { $rejected = $_.Exception.Message -like 'Requires Minecraft*' }
     Check ($rejected -and !(Test-Path -LiteralPath $modDir)) 'Manual installer accepted an unverified loader or changed the instance'
+    $nativeEquipment = $info.extraInfo.equipmentBackend -in @('native','compare')
+    if ($nativeEquipment) {
+        Check ($loaderVersion -ceq '26.60.13') 'Update the native backend compatibility check for the new loader'
+        [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.12"}')
+        $rejected = $false
+        try { & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip" }
+        catch { $rejected = $_.Exception.Message -like '*native equipment build requires*' }
+        Check ($rejected -and !(Test-Path -LiteralPath $modDir)) 'Native equipment was installed on an older ABI'
+    }
     [IO.File]::WriteAllText($loaderManifest,(@{version=$loaderVersion} | ConvertTo-Json -Compress))
     & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip"
     Check (Test-Path -LiteralPath "$modDir/target-render-probe.enable" -PathType Leaf) 'Fresh install lost render flag'
@@ -108,14 +117,14 @@ try {
         [IO.File]::WriteAllText($path,$value)
     }
     [IO.File]::WriteAllText("$modDir/target-render-probe.enable",$value)
-    [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.9"}')
+    if (!$nativeEquipment) { [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.9"}') }
     & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip"
     Check ([IO.File]::ReadAllText("$modDir/target-render-probe.enable") -ceq $value) 'Update overwrote existing render flag'
     [IO.File]::Delete("$modDir/target-render-probe.enable")
     $expanded=Join-Path $temp expanded
     [IO.Compression.ZipFile]::ExtractToDirectory("$base-preview.zip",$expanded)
     $bundle=Join-Path $expanded "$PackageName-preview"
-    [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.11"}')
+    if (!$nativeEquipment) { [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.11"}') }
     [IO.File]::WriteAllText("$modDir/YsmBedrock.dll",'old binary')
     if ($mouseDiagnostics) { [IO.File]::Delete("$modDir/mouse-diagnostics.enable") }
     & "$bundle/install.ps1" -Instance $instance

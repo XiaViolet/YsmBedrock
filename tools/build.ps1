@@ -1,4 +1,4 @@
-param([switch]$Test)
+param([switch]$Test, [ValidateSet('legacy','native','compare')][string]$EquipmentBackend = 'legacy')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $taskOriginalProcessorArchitecture = $env:PROCESSOR_ARCHITECTURE
@@ -14,7 +14,7 @@ if (-not $env:PROCESSOR_ARCHITECTURE) {
 Push-Location -LiteralPath $projectRoot
 try {
     $env:PATH = 'C:\Program Files\LLVM\bin;' + $env:PATH
-    & xmake f -P $projectRoot -p windows -a x64 -m release -y
+    & xmake f -P $projectRoot -p windows -a x64 -m release -y "--equipment_backend=$EquipmentBackend"
     if ($LASTEXITCODE -ne 0) { throw 'Configuration failed' }
     & xmake -P $projectRoot -y
     if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
@@ -26,6 +26,7 @@ try {
         $destination = Join-Path $release ([IO.Path]::GetFileName($source))
         if ($source -ne $destination) { Copy-Item -LiteralPath $source -Destination $destination -Force }
     }
+    [IO.File]::WriteAllText((Join-Path $release 'ysm-equipment-backend.txt'), $EquipmentBackend)
     if ($Test) {
         $env:YSM_TEST_INSPECTOR = Join-Path $release 'ysm-inspect.exe'
         Write-Output "Running regression tests with $env:YSM_TEST_INSPECTOR"

@@ -39,6 +39,9 @@
 #include "NativeRenderBindings.h"
 #include "HandSlotBinding.h"
 #include "NativeAddonHands.h"
+#ifdef YSM_COMPARE_EQUIPMENT
+#include "NativeEquipmentEvaluation.h"
+#endif
 #include "mc/client/renderer/actor/ActorResourceDefinition.h"
 #include "mc/world/actor/animation/BoneOrientation.h"
 #include "NativeReplacedResources.h"
@@ -706,6 +709,15 @@ public:
             && (targetResources.hasActiveTarget(actor) || (actor.isPlayer() && actor.getVehicle()
                 && targetResources.hasActiveTarget(*actor.getVehicle()))));
     }
+#ifdef YSM_COMPARE_EQUIPMENT
+    bool samplesEquipmentPose(Actor const& actor) const {
+        if (!actor.isPlayer() || (!animation.rendersPlayer(actor) && !relay.rendersPlayer(actor))) return false;
+        auto addon = [](ItemStack const& stack) {
+            return stack.mItem && !stack.mItem->mFullName->getString().starts_with("minecraft:");
+        };
+        return addon(actor.getCarriedItem()) || addon(actor.getOffhandSlot());
+    }
+#endif
     unsigned handDrawMask(Actor const& actor, AttachableSlotIndex slot, bool nativeUi) const {
         if (!actor.isPlayer()) return 1;
         if (slot != AttachableSlotIndex::CarriedItem && slot != AttachableSlotIndex::OffhandItem) return 1;
@@ -1661,6 +1673,11 @@ static auto const TargetTridentDrawSignature = ll::memory::Signature::parse(
 LL_TYPE_INSTANCE_HOOK(TargetDataDrawHook, ll::memory::HookPriority::Normal, ActorRenderer,
     TargetDataDrawSignature.view(), void, BaseActorRenderContext& context, ActorRenderData& data) {
     ActorDrawScope drawOwner(data);
+#ifdef YSM_COMPARE_EQUIPMENT
+    auto* owner = static_cast<Actor*>(data.mActor);
+    NativeEquipmentPass posePass(owner && !data.mIsInUI && !FirstPersonRenderScope::isActive()
+        && Mod::getInstance().samplesEquipmentPose(*owner) ? owner : nullptr);
+#endif
     if (data.mActor && !data.mIsInUI &&
         Mod::getInstance().drawPassenger(*data.mActor, context, [&] { origin(context, data); })) return;
     if (Mod::getInstance().drawParrot(context, data, [&] { origin(context, data); })) return;
@@ -1859,6 +1876,9 @@ static std::unique_ptr<EntityStorageHooks> entityStorageHooks;
 static std::unique_ptr<ArrowDamageHooks> arrowDamageHooks;
 static void installHooks() {
     hooks = std::make_unique<Hooks>();
+#ifdef YSM_COMPARE_EQUIPMENT
+    installEquipmentEvaluation();
+#endif
     usesNativeEquipmentSetup = nativeEquipmentSetup.resolve(true) && NativeEquipmentSetupHook::hook() == 0;
     if (!usesNativeEquipmentSetup) legacyEquipmentSetup = std::make_unique<ll::memory::HookRegistrar<SetupAttachableHook>>();
     ll::mod::NativeMod::current()->getLogger().info("Equipment grip setup: {}", usesNativeEquipmentSetup ? "native perspective" : "legacy");
@@ -1884,6 +1904,9 @@ static void installHooks() {
     if (supported) surfaceHooks = std::make_unique<SurfaceHooks>();
 }
 static void removeHooks() {
+#ifdef YSM_COMPARE_EQUIPMENT
+    removeEquipmentEvaluation();
+#endif
     if (menuQueryInstalled) MenuWorldInputHook::unhook();
     menuQueryInstalled = menuQueryAttempted = false;
     legacyEquipmentSetup.reset();

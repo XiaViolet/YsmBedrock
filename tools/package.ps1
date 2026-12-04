@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([string]$OutputDirectory, [string]$ReleaseDirectory, [string]$BundledModel, [switch]$MouseDiagnostics, [switch]$Release)
+param([string]$OutputDirectory, [string]$ReleaseDirectory, [string]$BundledModel, [switch]$MouseDiagnostics, [switch]$Release,
+    [ValidateSet("legacy", "native", "compare")][string]$EquipmentBackend)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -21,6 +22,22 @@ $buildVersion = [regex]::Match([IO.File]::ReadAllText("$projectRoot/xmake.lua"),
 if ($version -cne $lipVersion -or $version -cne $buildVersion) { throw "Version mismatch: manifest $version, lip $lipVersion, xmake $buildVersion" }
 $label = if ($Release) { $version } else { $dateLabel }
 $name = "YsmBedrock-$label"
+$marker = Join-Path $binaryRoot 'ysm-equipment-backend.txt'
+if (Test-Path -LiteralPath $marker -PathType Leaf) {
+    $builtBackend = ([IO.File]::ReadAllText($marker)).Trim()
+    if ($builtBackend -notin @('legacy','native','compare') -or ($EquipmentBackend -and $EquipmentBackend -ne $builtBackend)) {
+        throw "Equipment backend does not match the build marker: $builtBackend"
+    }
+    $EquipmentBackend = $builtBackend
+}
+$nativeEquipment = $EquipmentBackend -in @('native','compare')
+if ($nativeEquipment) { $name += '-LL26.60.13' }
+if ($EquipmentBackend -eq 'compare') { $name += '-compare' }
+$loaderSupport = if ($nativeEquipment) {
+    'Requires LeviLamina Client 26.60.13 and the matching runtime data.'
+} else {
+    'The installer accepts LeviLamina Client 26.60.7 through 26.60.13.'
+}
 $bedrockBootArchive = "$name-BedrockBoot.zip"
 $archives = @("$name.mcmod", "$name-source.zip", "$name-preview.zip", $bedrockBootArchive)
 foreach ($file in $archives) {
@@ -72,10 +89,16 @@ try {
         [void][IO.Directory]::CreateDirectory($dir)
     }
     Copy-Item -LiteralPath (Join-Path $binaryRoot 'YsmBedrock.dll'), (Join-Path $binaryRoot 'YsmLegacyV3.dll'), $manifest -Destination $mod
-    if (!$Release) {
+    if (!$Release -or $nativeEquipment) {
         $info = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json
-        $info.description += " [Dev $dateLabel]"
-        [IO.File]::WriteAllText("$mod/manifest.json", ($info | ConvertTo-Json))
+        if (!$Release) { $info.description += " [Dev $dateLabel]" }
+        if ($nativeEquipment) {
+            $info.description += " [LeviLamina Client 26.60.13]"
+            $info | Add-Member -Force -NotePropertyName extraInfo -NotePropertyValue ([ordered]@{
+                testedLoader='LeviLamina Client 26.60.13'; testedRuntime='26.60.5-client.21'; equipmentBackend=$EquipmentBackend
+            })
+        }
+        [IO.File]::WriteAllText("$mod/manifest.json", ($info | ConvertTo-Json -Depth 8))
     }
     foreach ($dir in @('resource_packs', 'licenses')) {
         Copy-Item -LiteralPath (Join-Path $projectRoot $dir) -Destination $mod -Recurse
@@ -123,7 +146,7 @@ YsmBedrock $label (manifest $version)
 LeviLauncher: Import $name.mcmod into the appropriate instance.
 BedrockBoot: Close the game, select LeviLamina under mod management, then import $bedrockBootArchive.
 Engineering bundle: Extract it, close the game, and run .\install.ps1 -Instance 'game instance directory'.
-Requires Minecraft 1.26.60.05 on Windows. Tested with LeviLamina Client 26.60.12; the installer accepts 26.60.7 through 26.60.12.
+Requires Minecraft 1.26.60.05 on Windows. $loaderSupport
 Alt+Y opens the model library and Z opens the emote wheel. See README.md for room sharing and verification.
 Includes the official Wine Fox and Magical Wine Fox models. See mods/YsmBedrock/licenses for attribution, sources and licenses.
 "@ | Set-Content -LiteralPath "$bundle/安装说明.txt" -Encoding utf8

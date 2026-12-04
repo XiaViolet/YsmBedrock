@@ -21,6 +21,19 @@ void require(bool passed, char const* label) {
 }
 
 void boneLayout() {
+    {
+        auto nameOf = [](std::string const& name) -> std::string const& { return name; };
+        std::vector<std::string> actor{"root", "rightarm", "leftarm"};
+        int slot = 1;
+        require(namedPoseBone(actor, "rightarm", slot, nameOf) == &actor[1], "baked slot");
+        std::swap(actor[1], actor[2]);
+        require(namedPoseBone(actor, "rightarm", slot, nameOf) == &actor[2] && slot == 2, "reordered live pose");
+        std::vector<std::string> other{"rightarm"};
+        require(namedPoseBone(other, "rightarm", slot, nameOf) == &other[0] && slot == 0, "other actor layout");
+        require(!namedPoseBone(other, "leftarm", slot, nameOf), "independent missing left arm");
+        other.clear();
+        require(!namedPoseBone(other, "rightarm", slot, nameOf), "empty hierarchy after reload");
+    }
     std::vector<std::string> order{"Root", "Arm", "Grip"};
     int bindings[]{3, 7, 11};
     unsigned resolutions = 0;
@@ -255,5 +268,5 @@ int main() {
         for (auto& v : palette) v = materials[rng() % materials.size()];
         compare(palette);
     }
-    std::cout << "160 matrix component cases, 2304 interpolated culling cases, 32 palette bound cases and 2 optimization checks passed; native pose layout 8 cases passed; 555 native material plans match reference (including 500 random palettes).\n";
+    std::cout << "160 matrix component cases, 2304 interpolated culling cases, 32 palette bound cases and 2 optimization checks passed; native pose layout 8 cases and 5 validated bone-slot cases passed; 555 native material plans match reference (including 500 random palettes).\n";
 }

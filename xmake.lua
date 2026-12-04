@@ -6,7 +6,17 @@ set_languages("c++20")
 set_runtimes("MD")
 set_toolchains("clang-cl")
 includes("packages/*.lua")
-add_requires("levilamina 26.60.12", {configs = {target_type = "client"}})
+option("equipment_backend")
+    set_default("legacy")
+    set_values("legacy", "native", "compare")
+    set_description("Player-skin add-on equipment: released path or LeviLamina 26.60.13 native pose")
+option_end()
+local equipment_backend = get_config("equipment_backend") or "legacy"
+if equipment_backend == "legacy" then
+    add_requires("levilamina 26.60.12", {configs = {target_type = "client"}})
+else
+    add_requires("levilamina 26.60.13", {configs = {target_type = "client"}})
+end
 add_requires("levibuildscript 0.6.1")
 add_requires("miniz 3.1.0")
 add_requires("libjpeg-turbo 3.1.2", {configs = {shared = false}})
@@ -37,6 +47,11 @@ end
 
 target("YsmBedrock")
     set_kind("shared")
+    if equipment_backend ~= "legacy" then add_defines("YSM_LL13_EQUIPMENT") end
+    if equipment_backend == "compare" then add_defines("YSM_COMPARE_EQUIPMENT") end
+    after_build(function (target)
+        io.writefile(path.join(target:targetdir(), "ysm-equipment-backend.txt"), equipment_backend)
+    end)
     add_shflags("/MAP", {force = true})
     add_rules("@levibuildscript/linkrule")
     configure_shared_sources()
