@@ -51,7 +51,7 @@ struct UiSnapshot {
     std::vector<std::string> textures, clips;
     std::shared_ptr<LibraryPreview const> browsing;
     std::string browseLoading;
-    bool enabled = false, loading = false, debugOverlay = false;
+    bool enabled = false, loading = false, debugOverlay = false, tacz = false;
     bool operator==(UiSnapshot const&) const = default;
 };
 struct UiScene {
@@ -66,7 +66,7 @@ struct UiScene {
  
 class YsmUi {
 public:
-    enum class Page { Closed, Models, Textures, Info, Settings, Preview, Roulette, Forms, Players, Import, Appearance };
+    enum class Page { Closed, Models, Textures, Info, Settings, Preview, Roulette, Forms, Players, Import, Appearance, Controls };
 private:
     struct Hit { UiRect rect; std::string id; };
     struct Range { UiRect rect; std::string id, route; double min, max, step; bool setting; };
@@ -83,6 +83,8 @@ private:
     std::deque<UiCommand> commands;
     std::vector<std::pair<std::string, std::size_t>> categories{{"", 0}};
     std::string formButton, formAction, search, previewClip;
+    // Route of the setting whose key chord is being captured, empty when idle.
+    std::string bindingRoute;
     bool searchFocused = false, favoritesOnly = false;
     std::size_t listPage = 0, texturePage = 0, formPage = 0, infoPage = 0, previewPage = 0, radioPage = 0;
     std::size_t playerPage = 0;
@@ -112,8 +114,12 @@ public:
     bool isOpen() const { return page != Page::Closed; }
     bool isWheel() const { return page == Page::Roulette || page == Page::Forms; }
     bool blocksMovement() const;
+    // True while a settings row waits for the player to press a new key. The
+    // input owner must let that key reach key() instead of acting on its chord.
+    bool capturingKey() const { return !bindingRoute.empty(); }
     Page currentPage() const { return page; }
-    bool key(int virtualKey, bool down, bool control = false, std::string text = {}, bool shift = false);
+    bool key(int virtualKey, bool down, bool control = false, std::string text = {}, bool shift = false,
+        bool alt = false);
     bool mouse(int button, int value, float x, float y);
     void cancelPointer();
     UiScene const& draw(float width, float height, float hotbarTop = -1.f);

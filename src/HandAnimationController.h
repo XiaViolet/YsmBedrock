@@ -1,5 +1,6 @@
 #pragma once
 #include "AnimationSampler.h"
+#include "TaczGunState.h"
 
 namespace ysm {
 struct HandItem {
@@ -9,6 +10,9 @@ struct HandItem {
     std::vector<std::string> tags;
     std::string identity;
     bool charged = false, fishing = false;
+    // A third-party gun mod item. Its poses come from the tac:* clip namespace
+    // the model authors, never from item id or category routing.
+    bool taczGun = false;
     int maxDurability = 0, damage = 0;
     std::map<std::string, int> enchantments;
     bool isLance() const { return category == "lance" || category == "melee_spear"; }
@@ -29,6 +33,9 @@ struct HandInput {
     int usingHand = -1, swingingHand = -1, armorValue = 0;
     double swingProgress = 0;
     bool sleeping = false, enabled = true, shieldBlockCooldown = false;
+    // Third-party gun state for the actor; drives the tac:<state>:<type> clips.
+    std::optional<tacz::GunState> gun;
+    bool sprinting = false, climbing = false;
     HandItem const& equipment(std::string const& slot) const {
         if (slot == "mainhand") return items[0];
         if (slot == "offhand") return items[1];
@@ -56,7 +63,10 @@ class HandAnimationController {
     int swingOwner = -1;
     bool authoredHandLoop = true;
     bool nativeSpearPose = false;
-    std::string select(std::string const& prefix, HandItem const& item, bool holding) const;
+    bool taczWasReloading = false;
+    bool taczFiring = false;
+    std::string select(std::string const& prefix, HandItem const& item, bool holding, HandInput const& input) const;
+    std::string taczSwap(std::string const& prefix, HandInput const& input) const;
     void choose(Playback& playback, std::string name, std::string identity, bool reload = false);
 public:
     explicit HandAnimationController(Json const& animations);

@@ -386,9 +386,14 @@ bool NativeYsmUi::key(IClientInstance& client,int code,bool down,bool control) {
             if (impl->openingKeys.size() < 16) impl->openingKeys.push_back(code);
             return true;
         }
-        consumed=impl->ui.key(code,down,control,down?typedText(code,control):std::string{},(GetKeyState(VK_SHIFT)&0x8000)!=0);
+        consumed=impl->ui.key(code,down,control,down?typedText(code,control):std::string{},(GetKeyState(VK_SHIFT)&0x8000)!=0,
+            (GetKeyState(VK_MENU)&0x8000)!=0);
         if(!impl->ui.isOpen())restore=impl->closeUi();
     }restoreMouse(&client,restore);return consumed;
+}
+bool NativeYsmUi::capturingKey() const {
+    std::scoped_lock lock(impl->mutex);
+    return impl->ui.capturingKey();
 }
 bool NativeYsmUi::mouse(IClientInstance& client,int button,int value,float x,float y,float dx,float dy) {
     std::unique_lock lock(impl->mutex);

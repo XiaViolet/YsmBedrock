@@ -53,6 +53,7 @@
 #include "mc/client/renderer/actor/v2/DataDrivenRendererV2.h"
 #include "mc/deps/minecraft_renderer/resources/MERSUniformData.h"
 #include "KeyBindings.h"
+#include "TaczCompat.h"
 #include "NativeYsmUi.h"
 #include "NativeMenuTouch.h"
 #include "NativeModelPicker.h"
@@ -313,12 +314,17 @@ public:
                     else if (key=="hud_fps" && saved.is_number_integer()) uiSettings[key]=static_cast<int>(std::clamp(saved.get<double>(),5.,60.));
                     else if ((key == "sound_volume" || key.starts_with("hud_")) && saved.is_number_integer())
                         uiSettings[key] = static_cast<int>(std::clamp(saved.get<double>(), 0.0, 100.0));
+                    else if ((key == "key_model_menu" || key == "key_roulette") && saved.is_string()) {
+                        // Ignore unusable values so a hand-edited file cannot unbind a menu.
+                        if (auto chord = KeyChord::parse(saved.get<std::string>())) uiSettings[key] = chord->text();
+                    }
                     else if ((key == "favorites" || key == "hidden_players") && saved.is_array() && saved.size() <= 1024) {
                         uiSettings[key] = Json::array(); for (auto const& s : saved) if (s.is_string() && s.get_ref<std::string const&>().size() <= 512) uiSettings[key].push_back(s);
                     }
                 }
             }
         } catch (std::exception const& error) { self->getLogger().warn("Cannot restore UI settings: {}", error.what()); }
+        applyInputSettings();
         relay.setVisibility(uiSettings.value("disable_other_models", false), uiSettings.at("hidden_players"));
         targetResources.presentation(!uiSettings.value("disable_vehicle_model", false), !uiSettings.value("disable_projectile_model", false));
         try {
@@ -373,9 +379,10 @@ public:
             auto client = ll::service::getClientInstance();
             if (client) {
                 if (ui.isOpen()) {
-                    if (action == KeyAction::ModelMenu) { ui.toggle(*client, false); event.cancel(); return; }
-                    auto held = keys.glfwKeys();
-                    if (ui.key(*client, event.keyCode(), event.isDown(), held.contains(341) || held.contains(345))) {
+                    // While a settings row captures a chord, its keys belong to
+                    // the capture even if they match the menu shortcut.
+                    if (action == KeyAction::ModelMenu && !ui.capturingKey()) { ui.toggle(*client, false); event.cancel(); return; }
+                    if (ui.key(*client, event.keyCode(), event.isDown(), (keys.modifiers() & 2u) != 0)) {
                         if (!ui.isOpen()) keys.reset();
                         event.cancel();
                         return;
@@ -395,12 +402,27 @@ public:
             try { ui.render(event.uiRenderContext(), animation); }
             catch (std::exception const& error) { self->getLogger().error("UI drawing failed: {}", error.what()); if (auto client = ll::service::getClientInstance()) ui.close(&*client); }
         });
-        self->getLogger().info("YsmBedrock enabled; Alt+Y model menu, Z animation roulette");
+        self->getLogger().info("YsmBedrock enabled; {} model menu, {} animation roulette",
+            keys.chord(KeyAction::ModelMenu).label(), keys.chord(KeyAction::Roulette).label());
         status("enabled");
         return true;
     }
     void status(std::string const& stage) {
         std::ofstream(self->getModDir() / "runtime-status.json") << Json{{"stage", stage}}.dump(2);
+    }
+    // Key chords and the TaCZ bridge follow ui-settings.json; both are cheap to
+    // reapply, so every write path calls this instead of tracking each field.
+    void applyInputSettings() {
+        auto bind = [&](char const* key, KeyAction action) {
+            auto fallback = KeyBindings::defaultChord(action);
+            Json stored = uiSettings.value(key, Json(fallback.text()));
+            auto chord = stored.is_string() ? KeyChord::parse(stored.get<std::string>()) : std::nullopt;
+            keys.bind(action, chord ? *chord : fallback);
+        };
+        bind("key_model_menu", KeyAction::ModelMenu);
+        bind("key_roulette", KeyAction::Roulette);
+        tacz::configure(uiSettings.value("tacz_compat", true), uiSettings.value("tacz_clips", true),
+            uiSettings.value("tacz_arm_pose", true));
     }
     void saveUiSettings() {
         settingsSaveAt.reset();
@@ -511,6 +533,7 @@ public:
         snapshot.enabled = enabled; snapshot.loading = modelJob.has_value() || pendingModel.has_value() || queuedModel.has_value(); snapshot.message = uiMessage;
         snapshot.browsing = browseInfo; snapshot.browseLoading = browseLoading;
         snapshot.debugOverlay = snapshot.enabled && debugOverlay;
+        snapshot.tacz = tacz::installed();
         snapshot.players = relay.playerRows(lastPlayer);
         snapshot.room = relay.roomInfo();
         if (library) {
@@ -585,6 +608,20 @@ public:
                     else if (list.size() < 1024) list.push_back(c.key);
                     relay.setVisibility(uiSettings.value("disable_other_models", false), list);
                     saveUiSettings();
+                } else if (c.kind == "binding" && (c.key == "key_model_menu" || c.key == "key_roulette")) {
+                    auto action = c.key == "key_roulette" ? KeyAction::Roulette : KeyAction::ModelMenu;
+                    auto chord = KeyChord::captured(static_cast<int>(c.value), static_cast<unsigned>(c.label));
+                    if (chord.empty()) continue;
+                    auto const* other = action == KeyAction::ModelMenu ? "key_roulette" : "key_model_menu";
+                    auto otherChord = KeyChord::parse(uiSettings.value(other, std::string{}));
+                    if (otherChord && *otherChord == chord) {
+                        uiMessage = gameText("这个按键已经用于另一个功能", "That key is already used by the other action");
+                        continue;
+                    }
+                    uiSettings[c.key] = chord.text();
+                    applyInputSettings();
+                    saveUiSettings();
+                    uiMessage = gameText("按键已更新", "Key binding updated");
                 } else if (c.kind == "setting" && uiSettings.contains(c.key) && !uiSettings.at(c.key).is_array()) {
                     if (c.key == "sound_volume") uiSettings[c.key] = std::clamp(static_cast<int>(c.value), 0, 100);
                     else if (c.key=="menu_theme" || c.key=="preview_quality" || c.key=="preview_fps")
@@ -602,6 +639,7 @@ public:
                     }
                     if (c.key == "disable_other_models")
                         relay.setVisibility(uiSettings.at(c.key).get<bool>(), uiSettings.at("hidden_players"));
+                    if (c.key.starts_with("tacz_")) applyInputSettings();
                     targetResources.presentation(!uiSettings.value("disable_vehicle_model", false), !uiSettings.value("disable_projectile_model", false));
                     if (uiSettings.at(c.key).is_number()) settingsSaveAt=std::chrono::steady_clock::now()+std::chrono::milliseconds(300);
                     else saveUiSettings();

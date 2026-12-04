@@ -19,6 +19,7 @@ public:
     void close(IClientInstance* client = nullptr);
     void diagnostics(std::filesystem::path const& directory, bool debug);
     bool key(IClientInstance& client, int code, bool down, bool control);
+    bool capturingKey() const;
     bool mouse(IClientInstance& client, int button, int value, float x, float y, float dx, float dy);
     bool isOpen() const;
     bool showsModels() const;

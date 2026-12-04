@@ -1,5 +1,6 @@
 #include "WheelGeometry.h"
 #include "YsmUi.h"
+#include "KeyBindings.h"
 #include "ModelLocalization.h"
 #include <algorithm>
 #include <cmath>
@@ -137,7 +138,10 @@ Json YsmUi::defaultSettings() { return {{"sound_volume",100},{"disable_self_mode
     {"disable_projectile_model",false},{"disable_vehicle_model",false},{"print_animation_roulette_msg",true},
     {"movement_lock",false},{"disable_other_models",false},{"show_hud_avatar",false},{"arke_extra_emissive_layer",false},{"native_menu_preview",true},{"relative_menu_pointer",false},
     {"menu_theme",0},{"preview_quality",1},{"preview_fps",60},{"hud_fps",60},{"hud_x",12},{"hud_y",82},{"hud_size",40},{"hud_yaw",50},{"favorites",Json::array()},
-    {"hidden_players",Json::array()}}; }
+    {"hidden_players",Json::array()},
+    {"key_model_menu",KeyBindings::defaultChord(KeyAction::ModelMenu).text()},
+    {"key_roulette",KeyBindings::defaultChord(KeyAction::Roulette).text()},
+    {"tacz_compat",true},{"tacz_clips",true},{"tacz_arm_pose",true}}; }
 void YsmUi::update(UiSnapshot value) {
     if (value == data) return;
     if (!sceneDirty && page!=Page::Players && page!=Page::Forms && page!=Page::Roulette &&
@@ -146,7 +150,7 @@ void YsmUi::update(UiSnapshot value) {
         value.language==data.language && value.catalog==data.catalog && value.settings==data.settings &&
         value.textures==data.textures && value.clips==data.clips && value.browsing==data.browsing &&
         value.browseLoading==data.browseLoading && value.enabled==data.enabled && value.loading==data.loading &&
-        value.debugOverlay==data.debugOverlay) {
+        value.debugOverlay==data.debugOverlay && value.tacz==data.tacz) {
         data.players=std::move(value.players);data.room=std::move(value.room);data.values=std::move(value.values);return;
     }
     sceneDirty = true;
@@ -157,6 +161,7 @@ void YsmUi::update(UiSnapshot value) {
          
          
         commands.clear(); hits.clear(); ranges.clear(); dragging.reset(); focusId.clear();
+        bindingRoute.clear();
     }
     if (data.browsing != value.browsing || data.browseLoading != value.browseLoading) {
         previewClip.clear(); previewPage = 0; previewCamera = {}; previewDrag.reset(); hits.clear();
@@ -164,7 +169,7 @@ void YsmUi::update(UiSnapshot value) {
     data=std::move(value);
 }
 void YsmUi::open(bool wheel) { sceneDirty=true; page=wheel?Page::Roulette:Page::Models;wheelHovered=-1;previewClip.clear();previewCamera={};searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); focusId.clear(); }
-void YsmUi::close() {sceneDirty=true;page=Page::Closed;searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); focusId.clear();}
+void YsmUi::close() {sceneDirty=true;page=Page::Closed;searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); focusId.clear();bindingRoute.clear();}
 bool YsmUi::blocksMovement() const { return isOpen() && !isWheel(); }
 std::string YsmUi::local(std::string const& key,std::string fallback) const {return localizedModelText(data.language,data.locale,key,std::move(fallback));}
 void YsmUi::command(std::string kind,std::string key,double value,int label) {
@@ -210,9 +215,9 @@ void YsmUi::chooseWheel(std::size_t slot) {
 }
 void YsmUi::back() {
     searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); focusId.clear();
-    previewArea.reset(); previewDrag.reset();
+    previewArea.reset(); previewDrag.reset(); bindingRoute.clear();
     if(page==Page::Forms){page=Page::Roulette;return;}
-    if(page==Page::Appearance){page=Page::Settings;return;}
+    if(page==Page::Appearance || page==Page::Controls){page=Page::Settings;return;}
     if(page==Page::Roulette && categories.size()>1){categories.pop_back();return;}
     if(page!=Page::Models && page!=Page::Roulette){page=Page::Models;return;}
     close();
@@ -226,6 +231,18 @@ void YsmUi::activate(std::string const& id) {
     if(id=="models"){page=Page::Models;return;}if(id=="textures"){page=Page::Textures;return;}
     if(id=="info"){page=Page::Info;return;}if(id=="settings"){page=Page::Settings;return;}
     if(id=="appearance"){page=Page::Appearance;return;}
+    if(id=="controls"){page=Page::Controls;bindingRoute.clear();return;}
+    if(id.starts_with("bind:")){bindingRoute=id.substr(5);focusId.clear();sceneDirty=true;return;}
+    if(id.starts_with("bindreset:")){
+        auto route=id.substr(10);
+        auto action=route=="key_roulette"?KeyAction::Roulette:KeyAction::ModelMenu;
+        auto chord=KeyBindings::defaultChord(action);
+        data.settings[route]=chord.text();
+        bindingRoute.clear();
+        sceneDirty=true;
+        command("binding",route,chord.key,static_cast<int>(chord.modifiers()));
+        return;
+    }
     if(id.starts_with("theme:") || id.starts_with("quality:")) {
         bool theme=id.starts_with("theme:"); auto key=theme?"menu_theme":"preview_quality";
         auto value=std::clamp(std::stoi(id.substr(theme?6:8)),0,theme?3:2);
@@ -289,10 +306,22 @@ void YsmUi::activate(std::string const& id) {
         }return;
     }
 }
-bool YsmUi::key(int key,bool down,bool control,std::string text,bool shift) {
+bool YsmUi::key(int key,bool down,bool control,std::string text,bool shift,bool alt) {
     sceneDirty = true;
     if(!isOpen())return false;
     if(!down)return false;  
+    // A rebind click parks the next real key here. Modifiers only ride along.
+    if(!bindingRoute.empty()) {
+        if(key==27){bindingRoute.clear();return true;}
+        if(KeyChord::modifierKey(key))return true;
+        auto chord=KeyChord::captured(key,(alt?4u:0u)|(control?2u:0u)|(shift?1u:0u));
+        auto label=chord.text();
+        if(label.empty())return true;
+        data.settings[bindingRoute]=label;
+        command("binding",bindingRoute,chord.key,static_cast<int>(chord.modifiers()));
+        bindingRoute.clear();
+        return true;
+    }
     if(key==27){back();return true;}
     if(searchFocused && key==9)searchFocused=false;
     if(searchFocused) {
