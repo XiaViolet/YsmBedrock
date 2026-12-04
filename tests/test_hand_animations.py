@@ -8,6 +8,37 @@ from test_import import EXE, SAMPLE
 
 
 class HandAnimationTests(unittest.TestCase):
+    def test_java_tacz_specific_clip_matches_the_current_pose_and_crawl_speed(self):
+        item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
+        gun = {'gun_id': 'tacz:ak47', 'type': 'smg', 'aim': 1, 'fire_cooldown_ms': 80}
+        names = ['tac:aim$tacz:ak47', 'tac:aim:rifle', 'tac:aim:fire$tacz:ak47',
+                 'tac:fire$tacz:ak47', 'tac:hold$other:gun', 'tac:climb:rifle',
+                 'tac:climbing:rifle', 'tac:climbing:fire:rifle', 'tac:run:rifle', 'tac:run:smg']
+        clips = {name: {} for name in names}
+        def active(**overrides):
+            frame = dict(time=0, items=[item], tacz_state=gun)
+            frame.update(overrides)
+            return [layer['name'] for layer in self.run_frames(clips, [frame])[0]['layers']]
+        self.assertEqual(active(), ['tac:aim$tacz:ak47', 'tac:aim:fire$tacz:ak47'])
+        self.assertEqual(active(climbing=True, moving=False), ['tac:climbing:rifle', 'tac:climbing:fire:rifle'])
+        self.assertEqual(active(climbing=True, moving=True), ['tac:climb:rifle', 'tac:aim:fire$tacz:ak47'])
+        self.assertEqual(active(sprinting=True, tacz_state=dict(gun, aim=0, fire_cooldown_ms=0)), ['tac:run:rifle'])
+
+    def test_java_tacz_fire_channel_finishes_recoil_after_cooldown_and_stops_on_weapon_change(self):
+        item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
+        clips = {'tac:hold:rifle': {}, 'tac:hold:fire:rifle': {
+            'loop': True, 'animation_length': 0.45, 'timeline': {'0.44': 'v.finished_recoil += 1;'}}}
+        sequence = [(0, 90, 'a'), (.12, 0, 'a'), (.46, 0, 'a'), (.47, 0, 'a'), (.5, 90, 'a'), (.55, 0, 'b')]
+        frames = [dict(time=t, items=[dict(item, identity=gun_id)],
+                       tacz_state=dict(type='rifle', gun_id=gun_id, fire_cooldown_ms=cooldown))
+                  for t, cooldown, gun_id in sequence]
+        output = self.run_frames(clips, frames)
+        fire = [[(layer['name'], layer['restart']) for layer in row['layers'] if layer['owner'] == 'hand.fire']
+                for row in output]
+        self.assertEqual(fire, [[('tac:hold:fire:rifle', True)], [('tac:hold:fire:rifle', False)],
+                                [('tac:hold:fire:rifle', False)], [], [('tac:hold:fire:rifle', True)], []])
+        self.assertEqual(output[-1]['variables']['variable.finished_recoil'], 1)
+
     def test_tacz_events_do_not_trigger_vanilla_use_at_rest_or_during_sleep(self):
         item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
         clips = {name: {} for name in ['tac:hold:rifle', 'tac:fire:rifle', 'tac:reload:rifle',
@@ -19,7 +50,8 @@ class HandAnimationTests(unittest.TestCase):
         frames[-1]['sleeping'] = True
         frames[1]['using_hand'] = frames[2]['using_hand'] = frames[3]['using_hand'] = 0
         output = self.run_frames(clips, frames)
-        use = [[(l['name'], l['restart']) for l in f['layers'] if l['owner'] == 'hand.use'] for f in output]
+        self.assertFalse(any(l['owner'] == 'hand.use' for f in output for l in f['layers']))
+        use = [[(l['name'], l['restart']) for l in f['layers'] if l['owner'] == 'hand.fire'] for f in output]
         self.assertEqual(use, [[], [('tac:fire:rifle', True)], [('tac:fire:rifle', False)],
                                [('tac:fire:rifle', True)], [('tac:reload:rifle', True)], []])
 

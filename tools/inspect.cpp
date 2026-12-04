@@ -350,7 +350,7 @@ static ysm::Json benchmarkActors(std::filesystem::path const& path, ysm::Json co
             context.queries["ysm.texture_name"] = skin;
             if (frame == 1 && !form.empty() && !forms.act(context, form, options.value("value", 1.0), options.value("label", -1)))
                 throw std::runtime_error("Unknown or inactive benchmark form route");
-            auto layers = actor.hands.update(time, hand);
+            auto layers = actor.hands.update(time, hand, sampler);
             actor.pose = actor.controllers.samplePlayer(sampler, actor.state, time - actor.stateStart,
                 time, actor.evaluation, hand, layers, {}, 0);
             context.soundCues.clear();
@@ -585,7 +585,8 @@ static ysm::HandInput handInput(ysm::Json const& frame) {
     state.sleeping = frame.value("sleeping", false);
     state.enabled = frame.value("enabled", true);
     state.sprinting = frame.value("sprinting", false);
-    state.climbing = frame.value("climbing", false);
+    if (frame.value("climbing", false))
+        state.crawl = frame.value("moving", false) ? ysm::tacz::CrawlPose::Moving : ysm::tacz::CrawlPose::Still;
     if (frame.contains("tacz_state")) {
         auto const& gun = frame.at("tacz_state");
         state.gun = ysm::tacz::GunState{gun.value("type", ""), gun.value("gun_id", ""),
@@ -610,7 +611,7 @@ static ysm::Json hands(ysm::Json const& animations, ysm::Json const& input,
     for (auto const& frame : input.at("frames")) {
         auto state = handInput(frame);
         double time = frame.at("time").get<double>();
-        auto layers = controller.update(time, state);
+        auto layers = controller.update(time, state, sampler);
         inputContext(evaluation.expressions, frame, entityQueries);
         auto pose = sampler.sample("idle", time, time, evaluation, layers);
         auto active = ysm::Json::array();
@@ -677,7 +678,7 @@ static ysm::Json controllers(ysm::Json const& document, ysm::Json const& input, 
             else if (firstPerson) pose = runtime.sampleFirstPerson(sampler, time, evaluation, handInput(frame));
             else {
                 auto state = handInput(frame);
-                auto layers = hands.update(time, state);
+                auto layers = hands.update(time, state, sampler);
                 auto base = frame.value("automatic_state", false) ? entityInput(frame.at("entity")).mainAnimation() : frame.value("state", "idle");
                 if (auto selected=frame.find("play_extra");selected!=frame.end()) {
                     auto clip=selected->get<std::string>();
@@ -788,7 +789,7 @@ static ysm::Json pairedAnimations(ysm::Json const& source, ysm::Json const& inpu
         double time = frame.at("time").get<double>();
         auto state = handInput(frame);
         inputContext(body.expressions, frame, bodyQueries);
-        auto layers = hands.update(time, state);
+        auto layers = hands.update(time, state, bodySampler);
         auto beforeFrame = body.expressions.frame;
         auto bodyPose = bodyControllers.samplePlayer(bodySampler, frame.value("state", "idle"),
             frame.value("state_time", time), time, body, state, layers, "", 0);

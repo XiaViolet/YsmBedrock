@@ -962,11 +962,10 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     auto vehicle = mountRequest(sampler, input.vehicle ? &*input.vehicle : nullptr, "vehicle", input.enabled);
     stage("player.vehicle", vehicle ? std::span<AnimationLayer const>(&*vehicle, 1) : std::span<AnimationLayer const>{});
     multi(Groups::PreMain);
-    // A model without its own controllers cannot gate the locomotion on the gun
-    // itself, so the core picks the tac: variant of the main state while a gun
-    // is held (stage names stay unprefixed for the ctrl.<state> queries).
+    // The gun-aware coded default also runs when a model defines unrelated
+    // controllers. stage() still honors an authored player.main override.
     std::string mainState = base;
-    if (mainEnabled && input.items[0].taczGun && tacz::clipsEnabled() && impl->definitions.empty()) {
+    if (mainEnabled && input.items[0].taczGun && tacz::clipsEnabled()) {
         auto gunned = "tac:" + base;
         if (sampler.hasClip(gunned)) mainState = std::move(gunned);
     }
@@ -984,6 +983,8 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     hand("player.hold_offhand", "hand.hold_offhand", 1);
     hand("player.hold_mainhand", "hand.hold_mainhand", 0);
     multi(Groups::PostHold);
+    if (input.items[0].taczGun || impl->fallbacks.contains("player.fire"))
+        hand("player.fire", "hand.fire");
     multi(Groups::PreSwing);
     hand("player.swing", "hand.swing");
     multi(Groups::PostSwing);

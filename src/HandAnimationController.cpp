@@ -103,26 +103,26 @@ void HandAnimationController::choose(Playback& playback, std::string name, std::
     if (name == playback.name && identity == playback.identity && !reload) return;
     playback = {std::move(name), std::move(identity), 0, true};
 }
-std::vector<AnimationLayer> HandAnimationController::update(double time, HandInput const& input) {
+std::vector<AnimationLayer> HandAnimationController::update(double time, HandInput const& input, AnimationSampler const& sampler) {
     if (!std::isfinite(time) || time < 0 || !std::isfinite(input.swingProgress)
         || input.usingHand < -1 || input.usingHand > 1 || input.swingingHand < -1 || input.swingingHand > 1)
         throw std::runtime_error("Invalid hand animation input");
     // A rewind is a new entity timeline, including its discrete input history.
     if (lastTime >= 0 && time < lastTime) {
-        holds = {}; use = {}; swing = {}; previousSwingHand = -1; swingOwner = -1;
+        holds = {}; use = {}; swing = {}; fire = {}; previousSwingHand = -1; swingOwner = -1;
         taczWasReloading = false; previousGunCooldown = 0;
     }
     double delta = lastTime < 0 || time < lastTime ? 0 : time - lastTime;
     lastTime = time;
     nativeSpearPose = false;
     if (!input.enabled) {
-        holds = {}; use = {}; swing = {}; previousSwingHand = -1; swingOwner = -1;
+        holds = {}; use = {}; swing = {}; fire = {}; previousSwingHand = -1; swingOwner = -1;
         taczWasReloading = false; previousGunCooldown = 0;
         return {};
     }
     auto identity = [](HandItem const& item) { return item.identity.empty() ? item.id : item.identity; };
     bool gunActive = hasGunClips && !input.sleeping && input.items[0].taczGun && input.gun && tacz::clipsEnabled();
-    auto gunHold = gunActive ? firstGunClip(tacz::holdClips(*input.gun, input.sprinting, input.climbing)) : std::string{};
+    auto gunHold = gunActive ? firstGunClip(tacz::holdClips(*input.gun, input.sprinting, input.crawl)) : std::string{};
     bool hasGunHold = !gunHold.empty();
     for (int hand = 0; hand < 2; ++hand) {
         auto& playback = holds[hand];
@@ -135,15 +135,26 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
             choose(playback, select(hand == 0 ? "hold_mainhand" : "hold_offhand", input.items[hand], true), identity(input.items[hand]));
         }
     }
-    use.time += delta;
-    auto reaction = gunActive && input.usingHand != 1 ? firstGunClip(tacz::useClips(*input.gun, input.climbing)) : std::string{};
+    double previousFireTime = fire.time;
+    fire.time += delta;
+    auto reaction = gunActive && input.usingHand != 1 ? firstGunClip(tacz::useClips(*input.gun, input.crawl)) : std::string{};
     bool reloading = gunActive && input.gun->reloading;
     int cooldown = gunActive ? input.gun->fireCooldownMs : 0;
     if (!reaction.empty()) {
         // Automatic fire can reset the cooldown before a sampled frame reaches zero.
         bool restart = reloading ? !taczWasReloading : cooldown > previousGunCooldown;
-        choose(use, std::move(reaction), "tac:" + identity(input.items[0]), restart);
-    } else if (input.usingHand >= 0 && !input.sleeping && !(input.usingHand == 0 && hasGunHold)) {
+        choose(fire, std::move(reaction), identity(input.items[0]), restart);
+    } else if (!fire.name.empty()) {
+        // An event starts a one-shot. A shorter TaCZ cooldown must not cut off
+        // the recoil, reload or timeline keys still playing on player.fire.
+        auto clip = sampler.clipInfo(fire.name, AnimationLoop::Once);
+        // Submit the frame that crosses the end so the sampler can dispatch
+        // the last authored keyframe before retiring this channel.
+        if (!gunActive || input.usingHand == 1 || fire.identity != identity(input.items[0]) || !clip || previousFireTime >= clip->length)
+            fire = {};
+    }
+    use.time += delta;
+    if (input.usingHand >= 0 && !input.sleeping && !(input.usingHand == 0 && (hasGunHold || !fire.name.empty()))) {
         auto const& item = input.items[input.usingHand];
         std::string prefix = input.usingHand == 0 ? "use_mainhand" : "use_offhand";
         auto selected = select(prefix, item, false);
@@ -194,6 +205,12 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
     // YSM's player collection resolves offhand, mainhand, swing, then use.
     if (input.usingHand != 1 && input.swingingHand != 1) append(holds[1], "hand.hold_offhand");
     if (hasGunHold || (input.usingHand != 0 && input.swingingHand != 0)) append(holds[0], "hand.hold_mainhand");
+    if (!fire.name.empty()) {
+        AnimationLayer layer{fire.name, fire.time, false, "hand.fire", fire.restart};
+        layer.loop = AnimationLoop::Once;
+        result.push_back(std::move(layer));
+        fire.restart = false;
+    }
     append(swing, "hand.swing");
     append(use, "hand.use");
     return result;

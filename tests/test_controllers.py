@@ -43,6 +43,21 @@ class ControllerTests(unittest.TestCase):
     def state(frame, name='player.main'):
         return frame['controllers']['states'][name]['state']
 
+    def test_java_gun_fire_stage_and_locomotion_coexist_with_authored_controllers(self):
+        clips = {name: self.clip(i) for i, name in enumerate(
+            ('idle', 'tac:idle', 'tac:hold:rifle', 'tac:hold:fire:rifle', 'authored_fire'))}
+        hand = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
+        frames = [dict(time=t, items=[hand], tacz_state={'type': 'rifle', 'fire_cooldown_ms': 70}) for t in (0, .2)]
+        controllers = {'player.pre_main_example': {'states': {'default': {}}}}
+        actual = self.invoke(controllers, clips, frames, player=True)[-1]['controllers']
+        self.assertEqual(actual['coded']['player.main']['selected_animation'], 'tac:idle')
+        self.assertEqual(actual['coded']['player.fire']['selected_animation'], 'tac:hold:fire:rifle')
+        self.assertLess(actual['stages'].index('player.fire'), actual['stages'].index('player.swing'))
+        controllers['player.fire'] = {'states': {'default': {'animations': ['authored_fire']}}}
+        authored = self.invoke(controllers, clips, frames, player=True)[-1]['controllers']
+        self.assertIn('player.fire', authored['states'])
+        self.assertNotIn('player.fire', authored['coded'])
+
     def test_legacy_trig_uses_the_release_client_sine_table(self):
         # Observed with YSM 2.6.5 on MC 1.21.1, including float-to-int saturation.
         samples = [

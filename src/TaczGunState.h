@@ -18,54 +18,44 @@ struct GunState {
     int fireCooldownMs = 0;        // positive briefly after a shot
 };
 
-// Clip type suffixes for one pack type. YSM authors write tac:hold:rifle / :pistol
-// / :rpg, and the Java provider folds every other gun type (smg, shotgun, sniper,
-// dmr, mg) into the rifle poses. Both are tried, the exact pack type first.
-inline std::vector<std::string> clipTypes(std::string const& raw) {
-    std::vector<std::string> out;
-    if (!raw.empty()) out.push_back(raw);
-    auto folded = raw == "pistol" || raw == "rpg" ? raw : std::string("rifle");
-    if (std::find(out.begin(), out.end(), folded) == out.end()) out.push_back(std::move(folded));
-    return out;
-}
-// Clip candidates in precedence order, most specific first. A model may
-// override one exact gun ("tac:hold$tacz:ak47"); the Java original then falls
-// back to the pose type, then to the untyped clip.
-inline void appendTyped(std::vector<std::string>& out, std::string_view prefix, GunState const& state) {
-    for (auto const& type : clipTypes(state.type)) {
-        out.emplace_back(std::string(prefix) + ":" + type);
-        // Packs authored for the older gun layer ship <name>:<type>:old next to
-        // the current clip; keep it as the least specific typed fallback.
-        out.emplace_back(std::string(prefix) + ":" + type + ":old");
+enum class CrawlPose { None, Moving, Still };
+
+// Java's ConditionTAC selects an override for this action and gun, then
+// TacCompatInner selects pistol, rpg or rifle. Keep the port's extra names
+// as fallbacks for model packs that only provide those names.
+inline void appendTyped(std::vector<std::string>& out, std::string const& prefix, GunState const& state) {
+    if (!state.gunId.empty()) out.push_back(prefix + "$" + state.gunId);
+    std::string_view family = state.type == "pistol" || state.type == "rpg" ? std::string_view(state.type) : "rifle";
+    auto typed = prefix + ":" + std::string(family);
+    out.push_back(typed);
+    if (!state.type.empty() && state.type != family) {
+        auto extended = prefix + ":" + state.type;
+        out.push_back(extended);
+        out.push_back(extended + ":old");
     }
-    out.emplace_back(prefix);
+    out.push_back(typed + ":old");
+    out.push_back(prefix);
 }
-inline std::vector<std::string> holdClips(GunState const& state, bool sprinting, bool climbing) {
+inline std::vector<std::string> holdClips(GunState const& state, bool sprinting, CrawlPose crawl) {
     std::vector<std::string> result;
-    if (climbing) {
-        // The shipped model packs spell the two climbing poses in this order:
-        // a moving crawl uses tac:climb:<type>, a still one tac:climbing:<type>.
-        appendTyped(result, "tac:climb", state);
-        appendTyped(result, "tac:climbing", state);
+    if (crawl != CrawlPose::None) {
+        appendTyped(result, crawl == CrawlPose::Moving ? "tac:climb" : "tac:climbing", state);
     } else if (state.aim > 0.f) {
         appendTyped(result, "tac:aim", state);
     } else if (sprinting) {
         appendTyped(result, "tac:run", state);
     }
-    if (!state.gunId.empty()) result.emplace_back("tac:hold$" + state.gunId);
     appendTyped(result, "tac:hold", state);
     return result;
 }
-inline std::vector<std::string> useClips(GunState const& state, bool climbing) {
+inline std::vector<std::string> useClips(GunState const& state, CrawlPose crawl) {
     std::vector<std::string> result;
     if (state.reloading) {
-        if (!state.gunId.empty()) result.emplace_back("tac:reload$" + state.gunId);
         appendTyped(result, "tac:reload", state);
         return result;
     }
     if (state.fireCooldownMs <= 0) return result;
-    if (!state.gunId.empty()) result.emplace_back("tac:fire$" + state.gunId);
-    if (climbing) {
+    if (crawl == CrawlPose::Still) {
         appendTyped(result, "tac:climbing:fire", state);
     } else if (state.aim > 0.f) {
         appendTyped(result, "tac:aim:fire", state);

@@ -485,10 +485,6 @@ static HandInput handInput(Player const& player, bool enabled) {
     auto const& main = player.getSelectedItem();
     result.items[0] = handItem(main, player.getSelectedItemSlot());
     result.items[1] = handItem(player.getOffhandSlot(), -1);
-    result.sprinting = player.isSprinting();
-    // The Java original treats a swimming pose without real swimming input as
-    // climbing a ledge, which is exactly what crawling looks like in Bedrock.
-    result.climbing = player.isCrawling();
     if (enabled) tacz::readMainhand(result, main, player);
     result.items[0].fishing = player.getLevel().fetchEntity(*player.mFishingHookID, false) != nullptr;
     for (auto const& [name, slot] : std::array<std::pair<char const*, SharedTypes::Legacy::ArmorSlot>, 4>{{
@@ -802,6 +798,9 @@ public:
             nextInput.playerAxes=m.axes;
         }
         current = nextInput.mainAnimation();
+        hands.sprinting = nextInput.onGround && nextInput.sprinting;
+        if (current == "climb") hands.crawl = tacz::CrawlPose::Moving;
+        else if (current == "climbing") hands.crawl = tacz::CrawlPose::Still;
         if (!data->preview.empty()) current = data->preview;
         bool changed = current != data->state;
         if (data->sampledFrame != data->renderFrames && (changed || data->cachedPose.values().empty()
@@ -839,7 +838,7 @@ public:
                     {"velocity", nextInput.velocity}, {"yya", context.read("ysm.yya").number()}});
             }
             data->lastSample = now;
-            data->handLayers = data->hands.update(parallelTime, data->handInput);
+            data->handLayers = data->hands.update(parallelTime, data->handInput, data->sampler);
             if (!data->diagnostics.empty()) for (auto const& layer : data->handLayers) data->handAnimationsSeen.insert(layer.name);
             double extraTime = data->extra.name.empty() ? 0 : std::chrono::duration<double>(animationNow - data->extraEpoch).count();
              

@@ -35,7 +35,8 @@ struct HandInput {
     bool sleeping = false, enabled = true, shieldBlockCooldown = false;
     // Third-party gun state for the actor; drives the tac:<state>:<type> clips.
     std::optional<tacz::GunState> gun;
-    bool sprinting = false, climbing = false;
+    bool sprinting = false;
+    tacz::CrawlPose crawl = tacz::CrawlPose::None;
     HandItem const& equipment(std::string const& slot) const {
         if (slot == "mainhand") return items[0];
         if (slot == "offhand") return items[1];
@@ -57,7 +58,7 @@ class HandAnimationController {
     std::set<std::string> fallbackClips;
     ConditionalClips conditions;
     std::array<Playback, 2> holds;
-    Playback use, swing;
+    Playback use, swing, fire;
     double lastTime = -1, previousSwingProgress = 0;
     int previousSwingHand = -1;
     int swingOwner = -1;
@@ -71,7 +72,7 @@ class HandAnimationController {
     void choose(Playback& playback, std::string name, std::string identity, bool reload = false);
 public:
     explicit HandAnimationController(Json const& animations);
-    std::vector<AnimationLayer> update(double time, HandInput const& input);
+    std::vector<AnimationLayer> update(double time, HandInput const& input, AnimationSampler const& sampler);
     bool usesNativeSpearPose() const { return nativeSpearPose; }
 };
 }

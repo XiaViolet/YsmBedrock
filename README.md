@@ -44,6 +44,8 @@ In the December 4 test build, **Local Settings → Controls & Compatibility** le
 
 TaCZ also uses `Z` for weapon customization by default. If both menus open, rebind the YSM wheel or TaCZ’s customization key. The v1 interface exposes remote aiming, while fire and reload state are available for the local player.
 
+For each pose or action, the adapter first looks for the model’s clip for that gun, then its weapon category. Recoil and reload use a separate one-shot channel so later keyframes can play after a shot. Models can override this channel with `player.fire`. [Java YSM’s TaCZ adapter](https://github.com/YesSteveModel/YesSteveModel/blob/3ec7068136f9a6a07d0eb227d69b20b8bcc00d85/src/main/java/com/elfmcys/ysm/client/compat/tacz/TacCompatInner.java)
+
 ### Build
 
 Install [xmake](https://xmake.io/), Visual Studio 2022 Build Tools with C++ and the Windows SDK, and LLVM (`clang-cl`). Run this command from the project root in an x64 developer terminal.
@@ -106,6 +108,8 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 12 月 4 日测试版可以在「本地设置 → 按键与兼容」里修改这两个快捷键，并查看 TaCZ 的接口状态。TaCZ 1.2.0-beta.1 提供第三人称原生手臂姿态。要播放模型作者制作的瞄准、开火和换弹动作，还需要提供 v1 动作接口的 TaCZ，以及包含对应动作的模型。
 
 TaCZ 的枪械改装默认也用 `Z`。如果两个菜单一起打开，可以给 YSM 转盘或 TaCZ 改装换一个按键。v1 接口提供远端玩家的瞄准状态，开火和换弹状态则仅对本机玩家开放。
+
+每次选择姿势或动作时，适配层先找模型为这把枪制作的动画，再找同类枪械的通用动画。后坐和换弹在独立通道播放，射击冷却结束后仍能播到末尾。模型作者可以用 `player.fire` 自定义这个通道。[Java YSM 的 TaCZ 适配源码](https://github.com/YesSteveModel/YesSteveModel/blob/3ec7068136f9a6a07d0eb227d69b20b8bcc00d85/src/main/java/com/elfmcys/ysm/client/compat/tacz/TacCompatInner.java)
 
 ### 从源码构建
 
