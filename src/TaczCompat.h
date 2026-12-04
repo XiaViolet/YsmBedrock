@@ -4,6 +4,7 @@
 #include <atomic>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class Actor;
@@ -25,6 +26,10 @@ inline std::atomic<bool> gClips{true};
 inline std::atomic<bool> gArms{true};
 
 enum class Support { Missing, NativePose, StateV1 };
+// The gun renderer uses Bedrock's hand socket regardless of animation preferences.
+inline constexpr bool usesNativeGunSocket(std::string_view item) {
+    return item == "tacz:modern_kinetic_gun";
+}
 Support support();
 void configure(bool enabled, bool clipSupport, bool armPose);
 inline bool enabled() { return gBridge.load(std::memory_order_relaxed); }

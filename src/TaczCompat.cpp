@@ -10,8 +10,6 @@
 
 namespace ysm::tacz {
 namespace {
-// The gun item TaCZ's AbstractGunItem uses for every gun it ships.
-constexpr std::string_view gunItem = "tacz:modern_kinetic_gun";
 constexpr std::string_view gunKey = "GunId";
 constexpr std::size_t maxGunIdLength = 128;
 
@@ -36,7 +34,7 @@ std::optional<std::string> gunId(ItemStack const& item) {
     if (!item.mItem) return std::nullopt;
     // Pad and gun packs share the "tacz:" namespace; the gun id tag is what
     // makes an item selectable as a gun.
-    if (item.mItem->mFullName->getString() != gunItem) return std::nullopt;
+    if (!usesNativeGunSocket(item.mItem->mFullName->getString())) return std::nullopt;
     auto const& data = item.mUserData;
     if (!data || !data->contains(gunKey, Tag::String)) return std::nullopt;
     auto const& value = static_cast<std::string const&>((*data)[gunKey]);

@@ -935,6 +935,11 @@ public:
         auto equipment = !firstPerson && !inventory && (customMain || customOff)
             ? addonEquipmentPose(params, firstMatching->second, customMain, customOff, taczArmFallback) : std::nullopt;
         bool nativeEquipment = equipment && (equipment->nativeFrames[0] || equipment->nativeFrames[1]);
+        // TaCZ draws its third-person gun from Bedrock's hand matrix even when
+        // the YSM model supplies the arm animation. Collapsing that parent
+        // also collapses the gun. Hide only the first-person mesh in this pass.
+        bool keepHandFrames = nativeEquipment || (!firstPerson && !inventory &&
+            (tacz::usesNativeGunSocket(mainItem) || tacz::usesNativeGunSocket(hands.items[1].id)));
         if (!firstPerson && !inventory) {
             auto const& input = data->handInput;
             data->usingHand = input.usingHand;
@@ -984,8 +989,8 @@ public:
                     *value[2] = Vec3(enabled, enabled, enabled);
                     continue;
                 }
-                if (nativeEquipment && binding.nativeFirstPerson) continue;
-                if (nativeEquipment && binding.arm) {
+                if (keepHandFrames && binding.nativeFirstPerson) continue;
+                if (keepHandFrames && binding.arm) {
                     *value[2] = Vec3(0.f, 0.f, 0.f);
                     continue;
                 }
