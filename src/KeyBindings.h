@@ -203,8 +203,11 @@ public:
         // The Windows key opens the start menu; never claim chords pressed with it.
         if (held[0x5B] || held[0x5C]) return KeyAction::None;
         bool alt = altHeld(), control = controlHeld(), shift = shiftHeld();
-        if (!menu.empty() && menu.matches(key, alt, control, shift)) return KeyAction::ModelMenu;
-        if (!roulette.empty() && roulette.matches(key, alt, control, shift)) return KeyAction::Roulette;
+        bool menuMatches = !menu.empty() && menu.matches(key, alt, control, shift);
+        bool wheelMatches = !roulette.empty() && roulette.matches(key, alt, control, shift);
+        // A deliberate Shift binding takes priority over the sneak-friendly fallback.
+        if (wheelMatches && (!menuMatches || (roulette.shift && !menu.shift))) return KeyAction::Roulette;
+        if (menuMatches) return KeyAction::ModelMenu;
         return KeyAction::None;
     }
     void reset() {

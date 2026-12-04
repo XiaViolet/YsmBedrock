@@ -536,7 +536,9 @@ public:
         snapshot.enabled = enabled; snapshot.loading = modelJob.has_value() || pendingModel.has_value() || queuedModel.has_value(); snapshot.message = uiMessage;
         snapshot.browsing = browseInfo; snapshot.browseLoading = browseLoading;
         snapshot.debugOverlay = snapshot.enabled && debugOverlay;
-        snapshot.tacz = tacz::installed();
+        auto gunSupport = tacz::support();
+        snapshot.tacz = gunSupport != tacz::Support::Missing;
+        snapshot.taczState = gunSupport == tacz::Support::StateV1;
         snapshot.players = relay.playerRows(lastPlayer);
         snapshot.room = relay.roomInfo();
         if (library) {

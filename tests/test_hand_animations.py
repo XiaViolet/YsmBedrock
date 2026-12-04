@@ -8,6 +8,33 @@ from test_import import EXE, SAMPLE
 
 
 class HandAnimationTests(unittest.TestCase):
+    def test_tacz_events_do_not_trigger_vanilla_use_at_rest_or_during_sleep(self):
+        item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
+        clips = {name: {} for name in ['tac:hold:rifle', 'tac:fire:rifle', 'tac:reload:rifle',
+                                       'use_mainhand$tacz:modern_kinetic_gun']}
+        states = [{}, {'fire_cooldown_ms': 90}, {'fire_cooldown_ms': 25},
+                  {'fire_cooldown_ms': 90}, {'reloading': True}, {'reloading': True}]
+        frames = [dict(time=i * .03, items=[item], tacz_state=dict(type='rifle', **state))
+                  for i, state in enumerate(states)]
+        frames[-1]['sleeping'] = True
+        frames[1]['using_hand'] = frames[2]['using_hand'] = frames[3]['using_hand'] = 0
+        output = self.run_frames(clips, frames)
+        use = [[(l['name'], l['restart']) for l in f['layers'] if l['owner'] == 'hand.use'] for f in output]
+        self.assertEqual(use, [[], [('tac:fire:rifle', True)], [('tac:fire:rifle', False)],
+                               [('tac:fire:rifle', True)], [('tac:reload:rifle', True)], []])
+
+    def test_tacz_aim_under_native_use_and_partial_model_fallbacks(self):
+        item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
+        gun = {'gun_id': 'tacz:ak47', 'type': 'rifle', 'aim': 1, 'fire_cooldown_ms': 80}
+        frame = dict(time=0, items=[item], tacz_state=gun, using_hand=0)
+        clips = {name: {} for name in ('tac:hold$tacz:ak47', 'tac:aim:rifle', 'tac:fire:rifle')}
+        def names(f):
+            return [l['name'] for l in self.run_frames(clips, [f])[0]['layers']]
+        self.assertEqual(names(frame), ['tac:aim:rifle', 'tac:fire:rifle'])
+        del clips['tac:aim:rifle']
+        self.assertEqual(names(dict(frame, using_hand=-1)), ['tac:hold$tacz:ak47', 'tac:fire:rifle'])
+        self.assertEqual(names(dict(frame, items=[{'id': 'example:custom'}], using_hand=-1)), [])
+
     def run_frames(self, clips, frames, origin='', fallbacks=()):
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / 'hands.json'

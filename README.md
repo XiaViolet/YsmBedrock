@@ -40,6 +40,8 @@ Version **0.29.47** improves performance with complex models and maps YSM arms t
 3. Enter a world, press `Alt+Y` to open the model library, and select **Equip Model** after choosing a model.
 4. Press `Z` to open the emote wheel.
 
+In the December 4 test build, **Local Settings → Controls & Compatibility** lets you rebind both shortcuts and shows which TaCZ interface is available. TaCZ 1.2.0-beta.1 provides native third-person arm poses. Playing a model’s authored aim, fire and reload clips also requires a TaCZ build with the v1 animation interface and a model containing the corresponding clips.
+
 ### Build
 
 Install [xmake](https://xmake.io/), Visual Studio 2022 Build Tools with C++ and the Windows SDK, and LLVM (`clang-cl`). Run this command from the project root in an x64 developer terminal.
@@ -98,6 +100,8 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 
 3. 进入世界后按 `Alt+Y` 打开模型库，选中模型后点「穿戴此模型」。
 4. 按 `Z` 打开动作转盘。
+
+12 月 4 日测试版可以在「本地设置 → 按键与兼容」里修改这两个快捷键，并查看 TaCZ 的接口状态。TaCZ 1.2.0-beta.1 提供第三人称原生手臂姿态。要播放模型作者制作的瞄准、开火和换弹动作，还需要提供 v1 动作接口的 TaCZ，以及包含对应动作的模型。
 
 ### 从源码构建
 

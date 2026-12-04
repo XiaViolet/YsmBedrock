@@ -548,7 +548,7 @@ static ysm::HandInput handInput(ysm::Json const& frame) {
     auto readItem = [](ysm::Json const& source) {
         ysm::HandItem item{source.value("id", ""), source.value("category", ""), source.value("use_action", ""),
             source.value("tags", std::vector<std::string>{}), source.value("identity", ""),
-            source.value("charged", false), source.value("fishing", false), false,
+            source.value("charged", false), source.value("fishing", false), source.value("tacz_gun", false),
             std::max(0, source.value("max_durability", 0)), 0, {}};
         item.damage = std::clamp(source.value("damage", 0), 0, item.maxDurability);
         auto enchantments = source.value("enchantments", ysm::Json::object());
@@ -584,6 +584,13 @@ static ysm::HandInput handInput(ysm::Json const& frame) {
     state.shieldBlockCooldown = frame.value("shield_block_cooldown", false);
     state.sleeping = frame.value("sleeping", false);
     state.enabled = frame.value("enabled", true);
+    state.sprinting = frame.value("sprinting", false);
+    state.climbing = frame.value("climbing", false);
+    if (frame.contains("tacz_state")) {
+        auto const& gun = frame.at("tacz_state");
+        state.gun = ysm::tacz::GunState{gun.value("type", ""), gun.value("gun_id", ""),
+            gun.value("aim", 0.f), gun.value("reloading", false), gun.value("fire_cooldown_ms", 0)};
+    }
     if (frame.value("native_bedrock", false)) {
         for (auto& item : state.items) ysm::adaptBedrockHandItem(item);
         for (auto& [slot, item] : state.armor) ysm::adaptBedrockHandItem(item);
@@ -1508,7 +1515,13 @@ int wmain(int argc, wchar_t** argv) {
             auto result = ysm::Json::array();
             for (auto const& event : ysm::Json::parse(utf8(argv[2]))) {
                 auto action = ysm::KeyAction::None;
-                if (event.value("reset", false)) bindings.reset();
+                if (event.contains("bind")) {
+                    auto chord = ysm::KeyChord::parse(event.at("chord").get<std::string>());
+                    auto name = event.at("bind").get<std::string>();
+                    if (!chord || (name != "model_menu" && name != "roulette"))
+                        throw std::runtime_error("Invalid input binding");
+                    bindings.bind(name == "model_menu" ? ysm::KeyAction::ModelMenu : ysm::KeyAction::Roulette, *chord);
+                } else if (event.value("reset", false)) bindings.reset();
                 else action = bindings.feed(event.at("key").get<int>(), event.at("down").get<bool>());
                 static constexpr char const* names[]{"none", "model_menu", "roulette"};
                 if (trace) result.push_back({{"action", names[static_cast<int>(action)]}, {"keys", bindings.glfwKeys()}});

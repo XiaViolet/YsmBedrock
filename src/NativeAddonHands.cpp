@@ -4,7 +4,6 @@
 #include "NativePoseLayout.h"
 #include "NativeEquipmentEvaluation.h"
 #include "ModelResourceLimits.h"
-#include "TaczCompat.h"
 #include "ll/api/service/Bedrock.h"
 #include "ll/api/mod/NativeMod.h"
 #include "mc/client/game/ClientInstance.h"
@@ -557,16 +556,13 @@ std::optional<AddonEquipmentPose> addonEquipmentPose(RenderParams& params,
     // TaCZ renders its guns as held items and rotates the native arm bones in
     // its own pass. Those rotations never reach a replaced YSM model on their
     // own, so carry them over when the model ships no tac:* poses of its own.
-    if (mainhand && taczArmPose && tacz::armPoseEnabled() && params.mActor) {
-        if (auto gun = tacz::gunId(params.mActor->getCarriedItem())) {
-            for (unsigned i = 0; i < 2; ++i) {
-                result.shoulders[i] = readLimb(playerBones, i ? "leftarm" : "rightarm");
-                // The native arms keep the hand frame; only the pose is mirrored.
-                result.shoulders[i].position = {};
-            }
-            result.driveArms = result.shoulders[0].driven || result.shoulders[1].driven;
-            if (result.driveArms) return result;
+    if (mainhand && taczArmPose) {
+        for (unsigned i = 0; i < 2; ++i) {
+            result.shoulders[i] = readLimb(playerBones, i ? "leftarm" : "rightarm");
+            result.shoulders[i].position = {};
         }
+        result.driveArms = result.shoulders[0].driven || result.shoulders[1].driven;
+        if (result.driveArms) return result;
     }
     auto attached = [&](AttachableSlotIndex slot) {
         auto index = static_cast<std::size_t>(slot);

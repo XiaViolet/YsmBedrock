@@ -64,9 +64,10 @@ class HandAnimationController {
     bool authoredHandLoop = true;
     bool nativeSpearPose = false;
     bool taczWasReloading = false;
-    bool taczFiring = false;
-    std::string select(std::string const& prefix, HandItem const& item, bool holding, HandInput const& input) const;
-    std::string taczSwap(std::string const& prefix, HandInput const& input) const;
+    int previousGunCooldown = 0;
+    bool hasGunClips = false;
+    std::string select(std::string const& prefix, HandItem const& item, bool holding) const;
+    std::string firstGunClip(std::vector<std::string> const& candidates) const;
     void choose(Playback& playback, std::string name, std::string identity, bool reload = false);
 public:
     explicit HandAnimationController(Json const& animations);

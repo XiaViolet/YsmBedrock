@@ -44,6 +44,15 @@ class KeyBindingTests(unittest.TestCase):
                         expected.extend([action, 'none'])
                     self.assertEqual(self.events(events), expected)
 
+    def test_explicit_shift_binding_wins_while_sneaking_still_works(self):
+        for plain, shifted in [('model_menu', 'roulette'), ('roulette', 'model_menu')]:
+            with self.subTest(shifted=shifted):
+                events = [{'bind': plain, 'chord': 'z'}, {'bind': shifted, 'chord': 'shift+z'},
+                          self.down(90), self.up(90), self.down(160), self.down(90), self.down(90),
+                          self.up(90), self.up(160), self.down(90)]
+                self.assertEqual(self.events(events), ['none', 'none', plain, 'none', 'none',
+                                                      shifted, 'none', 'none', 'none', plain])
+
     def test_held_shortcuts_do_not_reopen_ui_on_key_repeat(self):
         for chord, key, action in [([], 90, 'roulette'), ([18], 89, 'model_menu')]:
             with self.subTest(action=action):

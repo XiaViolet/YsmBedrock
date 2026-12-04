@@ -42,7 +42,6 @@ inline void appendTyped(std::vector<std::string>& out, std::string_view prefix, 
 }
 inline std::vector<std::string> holdClips(GunState const& state, bool sprinting, bool climbing) {
     std::vector<std::string> result;
-    if (!state.gunId.empty()) result.emplace_back("tac:hold$" + state.gunId);
     if (climbing) {
         // The shipped model packs spell the two climbing poses in this order:
         // a moving crawl uses tac:climb:<type>, a still one tac:climbing:<type>.
@@ -52,10 +51,9 @@ inline std::vector<std::string> holdClips(GunState const& state, bool sprinting,
         appendTyped(result, "tac:aim", state);
     } else if (sprinting) {
         appendTyped(result, "tac:run", state);
-        appendTyped(result, "tac:hold", state);
-    } else {
-        appendTyped(result, "tac:hold", state);
     }
+    if (!state.gunId.empty()) result.emplace_back("tac:hold$" + state.gunId);
+    appendTyped(result, "tac:hold", state);
     return result;
 }
 inline std::vector<std::string> useClips(GunState const& state, bool climbing) {
@@ -69,17 +67,14 @@ inline std::vector<std::string> useClips(GunState const& state, bool climbing) {
     if (!state.gunId.empty()) result.emplace_back("tac:fire$" + state.gunId);
     if (climbing) {
         appendTyped(result, "tac:climbing:fire", state);
-        return result;
-    }
-    // Current YSM names the shot variants after the pose; older model packs
-    // (including the ones shipped for this port) use tac:fire:<type>.
-    if (state.aim > 0.f) {
+    } else if (state.aim > 0.f) {
         appendTyped(result, "tac:aim:fire", state);
         appendTyped(result, "tac:fire:aim", state);
     } else {
         appendTyped(result, "tac:hold:fire", state);
-        appendTyped(result, "tac:fire", state);
     }
+    // Older models only provide the common shot animation for every stance.
+    appendTyped(result, "tac:fire", state);
     return result;
 }
 }

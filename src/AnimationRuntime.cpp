@@ -459,7 +459,6 @@ static HandItem handItem(ItemStack const& stack, int slot) {
     default: break;
     }
     adaptBedrockHandItem(result);
-    tacz::describe(result, stack);
     result.charged = result.category == "crossbow" && stack.mChargedItem && !stack.mChargedItem->isNull();
     return result;
 }
@@ -483,13 +482,14 @@ static HandInput handInput(Player const& player, bool enabled) {
     };
     result.vehicle = mount(player.getVehicle());
     result.passenger = mount(player.getFirstPassenger());
-    result.items[0] = handItem(player.getSelectedItem(), player.getSelectedItemSlot());
+    auto const& main = player.getSelectedItem();
+    result.items[0] = handItem(main, player.getSelectedItemSlot());
     result.items[1] = handItem(player.getOffhandSlot(), -1);
     result.sprinting = player.isSprinting();
     // The Java original treats a swimming pose without real swimming input as
     // climbing a ledge, which is exactly what crawling looks like in Bedrock.
     result.climbing = player.isCrawling();
-    if (result.items[0].taczGun) result.gun = tacz::state(player);
+    if (enabled) tacz::readMainhand(result, main, player);
     result.items[0].fishing = player.getLevel().fetchEntity(*player.mFishingHookID, false) != nullptr;
     for (auto const& [name, slot] : std::array<std::pair<char const*, SharedTypes::Legacy::ArmorSlot>, 4>{{
         {"head", SharedTypes::Legacy::ArmorSlot::Head}, {"chest", SharedTypes::Legacy::ArmorSlot::Torso},
@@ -929,8 +929,9 @@ public:
         // Ownership: whichever side can actually pose a held gun. The model's
         // tac:* clips when they exist and are enabled, otherwise the native arm
         // rotation the gun mod writes. Both off would leave the arms static.
-        bool taczArmFallback = !tacz::clipsEnabled() || !data->sampler.hasClipPrefix("tac:")
-            || !tacz::stateAvailable();
+        auto const& hands = data->handInput;
+        bool taczArmFallback = hands.items[0].taczGun && tacz::armPoseEnabled()
+            && (!hands.gun || !tacz::clipsEnabled() || !data->sampler.hasClipPrefix("tac:"));
         auto equipment = !firstPerson && !inventory && (customMain || customOff)
             ? addonEquipmentPose(params, firstMatching->second, customMain, customOff, taczArmFallback) : std::nullopt;
         bool nativeEquipment = equipment && (equipment->nativeFrames[0] || equipment->nativeFrames[1]);
@@ -1035,7 +1036,8 @@ public:
                     if (limb.driven && binding.equipmentJoint != Joint::RigidChild) {
                         auto const& p = limb.position;
                         auto const& r = limb.rotation;
-                        *value[0] = *baseline[0] + Vec3(p.x, p.y, p.z);
+                        if (!equipment->driveArms)
+                            *value[0] = *baseline[0] + Vec3(p.x, p.y, p.z);
                         *value[1] = *baseline[1] + Vec3(r.x, r.y, r.z);
                     } else if (limb.driven) {
                         // The native arm is rigid. Its shoulder already carries the action.
@@ -1052,7 +1054,7 @@ public:
                         if (limb.driven) *value[1] = *baseline[1] + Vec3(limb.rotation.x, limb.rotation.y, limb.rotation.z);
                     }
                 }
-                if (binding.scaleRoot) {                     
+                if (binding.scaleRoot) {
                      
                     value[0]->y += static_cast<float>(sourceYOffset * 16.0);
                     if (seat) {
@@ -1232,6 +1234,8 @@ public:
                 {"arm_evaluation_diagnostics", data->armEvaluation.expressions.diagnostics},
                 {"arm_expression_failures", data->armEvaluation.expressions.failures},
                 {"hands", {{"main_item", data->handInput.items[0].id}, {"offhand_item", data->handInput.items[1].id},
+                    {"tacz_gun", hands.items[0].taczGun}, {"tacz_state_available", hands.gun.has_value()},
+                    {"tacz_native_arms", equipment && equipment->driveArms},
                     {"main_tags", data->handInput.items[0].tags}, {"offhand_tags", data->handInput.items[1].tags},
                     {"main_category", data->handInput.items[0].category}, {"main_use_action", data->handInput.items[0].useAction},
                     {"main_charged", data->handInput.items[0].charged}, {"offhand_charged", data->handInput.items[1].charged},

@@ -1,6 +1,7 @@
 #include "TaczCompat.h"
 #include <windows.h>
-#include <cstring>
+#include <algorithm>
+#include <cmath>
 #include "mc/deps/nbt/CompoundTag.h"
 #include "mc/deps/nbt/StringTag.h"
 #include "mc/world/actor/Actor.h"
@@ -16,37 +17,20 @@ constexpr std::size_t maxGunIdLength = 128;
 
 // Version 1 of the C surface declared in tacz's client/compat/YsmBridge.cpp.
 using GunStateFn = int (*)(void*, char*, int, float*, int*, int*);
-GunStateFn gunStateFn() {
-    static std::atomic<GunStateFn> cached{nullptr};
-    static std::atomic<bool> resolved{false};
-    if (resolved.load(std::memory_order_acquire)) return cached.load(std::memory_order_acquire);
-    GunStateFn found = nullptr;
-    if (auto module = GetModuleHandleW(L"tacz.dll")) {
+struct Bridge {
+    HMODULE module = nullptr;
+    GunStateFn query = nullptr;
+    Bridge() {
+        // Keep the provider loaded through the call. A later probe can see a newly enabled DLL.
+        if (!GetModuleHandleExW(0, L"tacz.dll", &module)) return;
         auto version = reinterpret_cast<int (*)()>(GetProcAddress(module, "tacz_bedrock_api_version"));
         if (version && version() == 1)
-            found = reinterpret_cast<GunStateFn>(GetProcAddress(module, "tacz_bedrock_gun_state"));
+            query = reinterpret_cast<GunStateFn>(GetProcAddress(module, "tacz_bedrock_gun_state"));
     }
-    cached.store(found, std::memory_order_release);
-    resolved.store(true, std::memory_order_release);
-    return found;
-}
-}
-
-bool installed() {
-    // A positive probe is permanent. A negative one is rechecked because a
-    // loader may enable TaCZ after this client mod.
-    static std::atomic<bool> found{false};
-    if (found.load(std::memory_order_relaxed)) return true;
-    if (!GetModuleHandleW(L"tacz.dll")) return false;
-    found.store(true, std::memory_order_relaxed);
-    return true;
-}
-
-void configure(bool enabled, bool clipSupport, bool armPose) {
-    gBridge.store(enabled, std::memory_order_relaxed);
-    gClips.store(enabled && clipSupport, std::memory_order_relaxed);
-    gArms.store(enabled && armPose, std::memory_order_relaxed);
-}
+    ~Bridge() { if (module) FreeLibrary(module); }
+    Bridge(Bridge const&) = delete;
+    Bridge& operator=(Bridge const&) = delete;
+};
 
 std::optional<std::string> gunId(ItemStack const& item) {
     if (!item.mItem) return std::nullopt;
@@ -55,37 +39,41 @@ std::optional<std::string> gunId(ItemStack const& item) {
     if (item.mItem->mFullName->getString() != gunItem) return std::nullopt;
     auto const& data = item.mUserData;
     if (!data || !data->contains(gunKey, Tag::String)) return std::nullopt;
-    std::string value = static_cast<std::string const&>((*data)[gunKey]);
+    auto const& value = static_cast<std::string const&>((*data)[gunKey]);
     if (value.empty() || value.size() > maxGunIdLength) return std::nullopt;
     return value;
 }
 
-void describe(HandItem& item, ItemStack const& stack) {
-    if (!enabled()) return;
-    if (!gunId(stack)) return;
-    // The clips come from the tac:* namespace, so no category or tag routing is
-    // involved. The flag only tells the controller that a gun is held, which is
-    // also what ctrl.tac_hold_gun reports to the model's controllers.
-    item.taczGun = true;
 }
 
-bool stateAvailable() { return gunStateFn() != nullptr; }
+Support support() {
+    Bridge bridge;
+    if (bridge.query) return Support::StateV1;
+    return bridge.module ? Support::NativePose : Support::Missing;
+}
 
-std::optional<GunState> state(Actor const& actor) {
-    if (!enabled()) return std::nullopt;
-    auto query = gunStateFn();
-    if (!query) return std::nullopt;
-    GunState result;
+void configure(bool enabled, bool clipSupport, bool armPose) {
+    gBridge.store(enabled, std::memory_order_relaxed);
+    gClips.store(enabled && clipSupport, std::memory_order_relaxed);
+    gArms.store(enabled && armPose, std::memory_order_relaxed);
+}
+
+void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor) {
+    if (!enabled()) return;
+    auto id = gunId(stack);
+    if (!id) return;
+    Bridge bridge;
+    if (!bridge.module) return;
+    auto& item = input.items[0];
+    item.taczGun = true;
+    item.identity += "$" + *id;
+    if (!clipsEnabled() || !bridge.query) return;
     char type[64]{};
     float aim = 0.f;
     int reloading = 0, fireCooldownMs = 0;
-    if (!query(const_cast<Actor*>(&actor), type, static_cast<int>(sizeof(type)), &aim, &reloading, &fireCooldownMs))
-        return std::nullopt;
-    result.aim = aim;
-    result.reloading = reloading != 0;
-    result.fireCooldownMs = fireCooldownMs;
-    result.type = type;
-    if (auto id = gunId(actor.getCarriedItem())) result.gunId = *id;
-    return result;
+    if (!bridge.query(const_cast<Actor*>(&actor), type, static_cast<int>(sizeof(type)), &aim, &reloading, &fireCooldownMs)) return;
+    auto end = std::find(std::begin(type), std::end(type), '\0');
+    input.gun = GunState{std::string(type, end), std::move(*id),
+        std::isfinite(aim) ? std::clamp(aim, 0.f, 1.f) : 0.f, reloading != 0, std::max(0, fireCooldownMs)};
 }
 }

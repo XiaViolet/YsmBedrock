@@ -150,7 +150,7 @@ void YsmUi::update(UiSnapshot value) {
         value.language==data.language && value.catalog==data.catalog && value.settings==data.settings &&
         value.textures==data.textures && value.clips==data.clips && value.browsing==data.browsing &&
         value.browseLoading==data.browseLoading && value.enabled==data.enabled && value.loading==data.loading &&
-        value.debugOverlay==data.debugOverlay && value.tacz==data.tacz) {
+        value.debugOverlay==data.debugOverlay && value.tacz==data.tacz && value.taczState==data.taczState) {
         data.players=std::move(value.players);data.room=std::move(value.room);data.values=std::move(value.values);return;
     }
     sceneDirty = true;

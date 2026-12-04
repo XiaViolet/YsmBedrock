@@ -51,7 +51,7 @@ struct UiSnapshot {
     std::vector<std::string> textures, clips;
     std::shared_ptr<LibraryPreview const> browsing;
     std::string browseLoading;
-    bool enabled = false, loading = false, debugOverlay = false, tacz = false;
+    bool enabled = false, loading = false, debugOverlay = false, tacz = false, taczState = false;
     bool operator==(UiSnapshot const&) const = default;
 };
 struct UiScene {

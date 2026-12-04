@@ -106,7 +106,7 @@ class AnimationSampler {
         std::vector<std::pair<double, std::string>> sounds;
         std::optional<MolangProgram> weight;
     };
-    std::map<std::string, Clip> clips;
+    std::map<std::string, Clip, std::less<>> clips;
     ConditionalClips conditions;
     std::set<std::string> headBones;
     std::map<std::string, Triple> initialRotations;
@@ -146,11 +146,8 @@ public:
     void resetUndriven(Pose& pose, double time, BonePoseHistory& history, double resetSeconds = 3.0 / 20.0) const;
     std::optional<AnimationClipInfo> clipInfo(std::string const& name, AnimationLoop loop = AnimationLoop::Authored) const;
     bool hasClip(std::string const& name) const { return clips.contains(name); }
-    // Cheap scan for a whole clip family, used to detect third-party packs that
-    // ship their own gun poses instead of relying on the item routes.
     bool hasClipPrefix(std::string_view prefix) const {
-        auto found = std::lower_bound(clips.begin(), clips.end(), prefix,
-            [](auto const& entry, std::string_view value) { return entry.first < value; });
+        auto found = clips.lower_bound(prefix);
         return found != clips.end() && found->first.starts_with(prefix);
     }
     bool hasNonemptyClip(std::string const& name) const;

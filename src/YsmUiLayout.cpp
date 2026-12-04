@@ -584,7 +584,10 @@ UiScene YsmUi::buildScene(float width,float height, float hotbarTop) {
             settingRow(top+164,cw,tr("枪械模组兼容", "Gun mod bridge"),tr("检测 TaCZ 枪械并读取其动作状态", "Detect TaCZ guns and read their animation state"),"tacz_compat",42);
             settingRow(top+210,cw,tr("模型枪械动作", "Model gun clips"),tr("按瞄准、奔跑和攀爬状态播放 tac:* 片段", "Play tac:* clips for aim, run, climb, fire and reload"),"tacz_clips",42);
             settingRow(top+256,cw,tr("第三人称持枪手臂", "Third-person arm pose"),tr("模型没有 tac:* 动作时，让手臂跟随枪械模组", "Fall back to the gun mod's arm rotation when the model has no tac:* clips"),"tacz_arm_pose",42);
-            p.text(cx,top+340,cw,data.tacz?tr("已检测到 TaCZ。", "TaCZ detected."):tr("未检测到 TaCZ，以上三项不生效。", "TaCZ is not installed; all three options stay inactive."),muted,.82f);
+            auto status = !data.tacz ? tr("未检测到 TaCZ。", "TaCZ is not loaded.")
+                : data.taczState ? tr("已连接 TaCZ 动作接口。", "TaCZ animation interface connected.")
+                : tr("当前 TaCZ 提供原生手臂姿态，未提供动作接口。", "This TaCZ build provides native arm poses only.");
+            p.text(cx,top+340,cw,status,muted,.82f);
             button({cx,top+360,130,26},tr("返回设置", "Back to Settings"),"back");
         } else if(page==Page::Info) {
             std::vector<std::pair<std::string,std::string>> lines;

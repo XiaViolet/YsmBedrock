@@ -956,7 +956,7 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     auto hand = [&](char const* name, char const* owner, int slot = -1) {
         std::vector<AnimationLayer> fallback;
         for (auto const& layer : handLayers) if (layer.timelineId == owner) fallback.push_back(layer);
-        stage(name, fallback, slot >= 0 && (input.usingHand == slot || input.swingingHand == slot));
+        stage(name, fallback, fallback.empty() && slot >= 0 && (input.usingHand == slot || input.swingingHand == slot));
     };
     multi(Groups::PreParallel);
     auto vehicle = mountRequest(sampler, input.vehicle ? &*input.vehicle : nullptr, "vehicle", input.enabled);
