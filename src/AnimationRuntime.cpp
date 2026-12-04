@@ -16,6 +16,7 @@
 #include "MolangPhysics.h"
 #include "NativeRenderBindings.h"
 #include "NativeAddonHands.h"
+#include "TaczCompat.h"
 #include "ll/api/memory/Symbol.h"
 #include "NativeBoneVisual.h"
 #include "RenderSpace.h"
@@ -458,6 +459,7 @@ static HandItem handItem(ItemStack const& stack, int slot) {
     default: break;
     }
     adaptBedrockHandItem(result);
+    tacz::describe(result, stack);
     result.charged = result.category == "crossbow" && stack.mChargedItem && !stack.mChargedItem->isNull();
     return result;
 }
@@ -483,6 +485,11 @@ static HandInput handInput(Player const& player, bool enabled) {
     result.passenger = mount(player.getFirstPassenger());
     result.items[0] = handItem(player.getSelectedItem(), player.getSelectedItemSlot());
     result.items[1] = handItem(player.getOffhandSlot(), -1);
+    result.sprinting = player.isSprinting();
+    // The Java original treats a swimming pose without real swimming input as
+    // climbing a ledge, which is exactly what crawling looks like in Bedrock.
+    result.climbing = player.isCrawling();
+    if (result.items[0].taczGun) result.gun = tacz::state(player);
     result.items[0].fishing = player.getLevel().fetchEntity(*player.mFishingHookID, false) != nullptr;
     for (auto const& [name, slot] : std::array<std::pair<char const*, SharedTypes::Legacy::ArmorSlot>, 4>{{
         {"head", SharedTypes::Legacy::ArmorSlot::Head}, {"chest", SharedTypes::Legacy::ArmorSlot::Torso},
@@ -919,8 +926,13 @@ public:
         auto const& mainItem = data->handInput.items[0].id;
         auto isAddon = [](std::string const& id) { return !id.empty() && !id.starts_with("minecraft:"); };
         bool customMain = isAddon(mainItem), customOff = isAddon(data->handInput.items[1].id);
+        // Ownership: whichever side can actually pose a held gun. The model's
+        // tac:* clips when they exist and are enabled, otherwise the native arm
+        // rotation the gun mod writes. Both off would leave the arms static.
+        bool taczArmFallback = !tacz::clipsEnabled() || !data->sampler.hasClipPrefix("tac:")
+            || !tacz::stateAvailable();
         auto equipment = !firstPerson && !inventory && (customMain || customOff)
-            ? addonEquipmentPose(params, firstMatching->second, customMain, customOff) : std::nullopt;
+            ? addonEquipmentPose(params, firstMatching->second, customMain, customOff, taczArmFallback) : std::nullopt;
         bool nativeEquipment = equipment && (equipment->nativeFrames[0] || equipment->nativeFrames[1]);
         if (!firstPerson && !inventory) {
             auto const& input = data->handInput;
@@ -1030,8 +1042,17 @@ public:
                         *value[1] = *baseline[1];
                     }
                 }
-                if (binding.scaleRoot) {
-                     
+                // A third-party gun mod aims the native arms in third person. The
+                // authored arm clips cannot follow that, so they yield while a gun
+                // is held and the upper arm takes the native rotation.
+                if (equipment && equipment->driveArms && binding.arm && binding.source) {
+                    auto const& joint = *binding.source;
+                    if (joint == "RightArm" || joint == "LeftArm") {
+                        auto const& limb = equipment->shoulders[joint == "LeftArm" ? 1 : 0];
+                        if (limb.driven) *value[1] = *baseline[1] + Vec3(limb.rotation.x, limb.rotation.y, limb.rotation.z);
+                    }
+                }
+                if (binding.scaleRoot) {                     
                      
                     value[0]->y += static_cast<float>(sourceYOffset * 16.0);
                     if (seat) {

@@ -35,9 +35,13 @@ struct AddonLimbPose {
 struct AddonEquipmentPose {
     std::array<AddonLimbPose, 2> shoulders{}, wrists{};
     std::array<bool, 2> nativeFrames{};
+    // A third-party gun mod poses the native arm bones and expects the player
+    // model to follow. Mirror those rotations onto the YSM arms instead of
+    // hiding them the way an add-on gun's own arms are handled.
+    bool driveArms = false;
 };
 std::optional<AddonEquipmentPose> addonEquipmentPose(RenderParams& params,
-    std::vector<BoneOrientation> const& playerBones, bool mainhand, bool offhand);
+    std::vector<BoneOrientation> const& playerBones, bool mainhand, bool offhand, bool taczArmPose);
 void alignAddonEquipmentLocators(RenderParams& params, std::vector<BoneOrientation> const& playerBones,
     std::array<bool, 2> const& nativeFrames);
 class AddonFirstPersonHands {

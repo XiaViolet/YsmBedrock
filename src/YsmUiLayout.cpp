@@ -1,6 +1,7 @@
 #include "ModelLocalization.h"
 #include "WheelGeometry.h"
 #include "YsmUi.h"
+#include "KeyBindings.h"
 #include "UiTheme.h"
 #include <algorithm>
 #include <array>
@@ -151,7 +152,7 @@ UiScene YsmUi::buildScene(float width,float height, float hotbarTop) {
     p.box({-ox/scale,-oy/scale,width/scale,height/scale},0x850d241c);
     auto metadata=data.descriptor.value("metadata",Json::object());
     auto modelName=candidate ? localizedModelText(language,data.locale,"metadata.name",candidate->name) : local("metadata.name",str(metadata,"name",data.source.empty()?tr("尚未选择模型", "No model selected"):data.source));
-    std::string title=page==Page::Models?tr("模型库", "Model Library"):page==Page::Textures?tr("模型贴图", "Model Textures"):page==Page::Preview?tr("动作预览", "Emote Preview"):page==Page::Info?tr("模型信息", "Model Info"):page==Page::Appearance?tr("外观与性能", "Appearance & Performance"):page==Page::Settings?tr("本地设置", "Local Settings"):page==Page::Forms?tr("模型设置", "Model Settings"):page==Page::Players?tr("联机玩家", "Players"):page==Page::Import?tr("导入模型", "Import Model"):tr("动作转盘", "Emote Wheel");
+    std::string title=page==Page::Models?tr("模型库", "Model Library"):page==Page::Textures?tr("模型贴图", "Model Textures"):page==Page::Preview?tr("动作预览", "Emote Preview"):page==Page::Info?tr("模型信息", "Model Info"):page==Page::Appearance?tr("外观与性能", "Appearance & Performance"):page==Page::Controls?tr("按键与兼容", "Controls & Compatibility"):page==Page::Settings?tr("本地设置", "Local Settings"):page==Page::Forms?tr("模型设置", "Model Settings"):page==Page::Players?tr("联机玩家", "Players"):page==Page::Import?tr("导入模型", "Import Model"):tr("动作转盘", "Emote Wheel");
     if (isWheel()) {
         p.text(210,11,500,tr("动作转盘", "Emote Wheel"),0xfffdfdfd,1.9f,true);
         auto control=[&](UiRect r,std::string label,std::string id,bool active=false) {
@@ -329,7 +330,7 @@ UiScene YsmUi::buildScene(float width,float height, float hotbarTop) {
         p.box({20,25,29,29},teal,8);p.icon("model",25,30,19,onAccent);p.text(59,29,70,"YSM",ink,1.75f);p.text(22,67,100,tr("模型工坊", "Model Workshop"),muted,.9f);
         float navY=112;
         auto nav=[&](std::string label,std::string id,std::string icon,Page target) {
-            UiRect r{12,navY,119,37};bool active=page==target||(target==Page::Settings&&page==Page::Appearance),hover=r.contains(mx,my);focus(r,id);if(active||hover)p.box(r,active?wash:0xffe7eddf,7);
+            UiRect r{12,navY,119,37};bool active=page==target||(target==Page::Settings&&(page==Page::Appearance||page==Page::Controls)),hover=r.contains(mx,my);focus(r,id);if(active||hover)p.box(r,active?wash:0xffe7eddf,7);
             if(active)p.box({12,navY+10,3,17},teal,1.5f);p.icon(icon,24,navY+9,19,active?teal:muted);p.text(52,navY+11,76,label,active?teal:ink,1);
             hit(r,std::move(id));navY+=45;
         };
@@ -337,7 +338,7 @@ UiScene YsmUi::buildScene(float width,float height, float hotbarTop) {
         nav(tr("联机玩家", "Players"),"players","model",Page::Players);
         p.box({20,424,103,1},edge);p.circle(27,447,3,data.enabled?teal:muted);p.text(38,443,85,data.enabled?tr("模型已启用", "Model enabled"):tr("原版外观", "Vanilla appearance"),muted,.8f);
         button({19,474,105,30},data.enabled?tr("恢复原版", "Use Vanilla"):tr("启用模型", "Enable Model"),"toggle",false,false);
-        p.text(169,29,610,title,ink,1.85f);p.text(170,60,page==Page::Settings?530.f:600.f,page==Page::Import?tr("选择本机的模型包或源文件夹。", "Choose a local model pack or source folder."):page==Page::Models?tr("点选模型即可预览。", "Select a model to preview it."):page==Page::Textures?tr("换一张贴图，换一种心情。", "Choose a new texture for your model."):page==Page::Preview?tr("查看模型自带的动作与外观设置。", "Preview the model's animations and appearance settings."):page==Page::Info?tr("每一个模型，都有创作者的故事。", "Learn about the model and its creators."):page==Page::Appearance?tr("自定义主题和预览性能。", "Customize the theme and preview performance."):page==Page::Settings?tr("调整自己的观看与操作体验。", "Customize your controls and visuals."):tr("由模型作者提供的外观与动作选项。", "Appearance and animation options provided by the author."),muted,.9f);
+        p.text(169,29,610,title,ink,1.85f);p.text(170,60,page==Page::Settings?530.f:600.f,page==Page::Import?tr("选择本机的模型包或源文件夹。", "Choose a local model pack or source folder."):page==Page::Models?tr("点选模型即可预览。", "Select a model to preview it."):page==Page::Textures?tr("换一张贴图，换一种心情。", "Choose a new texture for your model."):page==Page::Preview?tr("查看模型自带的动作与外观设置。", "Preview the model's animations and appearance settings."):page==Page::Info?tr("每一个模型，都有创作者的故事。", "Learn about the model and its creators."):page==Page::Appearance?tr("自定义主题和预览性能。", "Customize the theme and preview performance."):page==Page::Controls?tr("修改按键绑定，并调整第三方枪械模组兼容。", "Change key bindings and third-party gun mod compatibility."):page==Page::Settings?tr("调整自己的观看与操作体验。", "Customize your controls and visuals."):tr("由模型作者提供的外观与动作选项。", "Appearance and animation options provided by the author."),muted,.9f);
         iconButton({866,24,30,30},"close","close");
         p.box({169,490,727,1},edge);hint(171,507,"Tab",tr("切换焦点", "Change focus"),29);hint(320,507,"Enter",tr("选择", "Select"),39);hint(451,507,"Esc",tr("返回", "Back"),28);
         if(data.loading || !data.browseLoading.empty())chip(726,507,tr("正在加载…", "Loading…"),wash,teal,167);
@@ -529,6 +530,7 @@ UiScene YsmUi::buildScene(float width,float height, float hotbarTop) {
             p.text(cx+14,top+292,680,tr("只限制菜单预览，不限制游戏帧率。", "Limits the preview only, not Minecraft's frame rate."),muted,.85f);
             button({cx,439,130,29},tr("返回设置", "Back to Settings"),"back");
         } else if(page==Page::Settings) {
+            button({560,54,143,29},tr("按键与兼容", "Controls"),"controls",false,true);
             button({712,54,143,29},tr("外观与性能", "Appearance"),"appearance",false,true);
             struct Setting {char const* label;char const* description;char const* key;};
             Setting controls[]={{tr("使用原版外观", "Vanilla Appearance"),tr("关闭自己的 YSM 模型替换", "Disable your own YSM model"),"disable_self_model"},{tr("使用原版手臂", "Vanilla Hands"),tr("仅恢复第一人称手臂", "Restore first-person arms only"),"disable_self_hands"},{tr("屏蔽投射物模型", "Vanilla Projectiles"),tr("恢复箭等投射物的原版外观", "Restore vanilla arrows and other projectiles"),"disable_projectile_model"},{tr("屏蔽载具模型", "Vanilla Vehicles"),tr("恢复船与矿车的原版外观", "Restore vanilla boats and minecarts"),"disable_vehicle_model"},{tr("动作提示", "Emote Notifications"),tr("显示转盘动作名称", "Show the selected emote name"),"print_animation_roulette_msg"},{tr("移动时保留动作", "Keep Emote While Moving"),tr("关闭后，走动、跳跃或潜行会停止额外动作", "Off: walking, jumping or sneaking stops emotes"),"movement_lock"},{tr("屏蔽其他玩家", "Hide Other Models"),tr("恢复其他玩家的原版外观", "Restore other players' vanilla appearance"),"disable_other_models"},{tr("角色小窗", "HUD Avatar"),tr("在游戏画面显示自己的动作", "Show your model on the game HUD"),"show_hud_avatar"}};
@@ -551,6 +553,39 @@ UiScene YsmUi::buildScene(float width,float height, float hotbarTop) {
                 p.text(cx+16,top+314,95,tr("小窗大小", "Avatar Size"),ink,.92f);slider({cx+113,top+305,219,26},"hud_size",0,100,1,true);
                 p.text(cx+385,top+314,95,tr("小窗角度", "Avatar Angle"),ink,.92f);slider({cx+482,top+305,210,26},"hud_yaw",0,100,1,true);
             }
+        } else if(page==Page::Controls) {
+            auto settingRow=[&](float y,float w,std::string const& label,std::string const& description,char const* key,float height=42) {
+                UiRect r{cx,y,w,height};p.border(r,edge,white,9);
+                p.text(r.x+16,r.y+5,w-70,label,ink,1.02f);
+                p.text(r.x+16,r.y+22,w-70,description,muted,.78f);
+                toggle({r.x+r.w-56,r.y+height/2-10,40,21},"setting:"+std::string(key),data.settings.value(key,true),r);
+            };
+            p.text(cx,top,420,tr("按键绑定", "Key Bindings"),ink,1.25f);
+            p.text(cx+150,top+4,cw-150,tr("点一下方框再按新按键；Esc 取消，重置恢复默认。", "Click a field, then press a key. Esc cancels, Reset restores the default."),muted,.82f);
+            struct Binding {std::string label,note,route;};
+            Binding bindings[]={
+                {tr("模型菜单", "Model Menu"),tr("打开模型库", "Open the model library"),"key_model_menu"},
+                {tr("动作转盘", "Emote Wheel"),tr("打开动作转盘", "Open the emote wheel"),"key_roulette"}};
+            for(std::size_t i=0;i<std::size(bindings);++i) {
+                auto const& b=bindings[i];
+                float y=top+30+i*44;
+                p.border({cx,y,cw,40},edge,white,9);
+                p.text(cx+16,y+5,150,b.label,ink,1.02f);
+                p.text(cx+16,y+22,180,b.note,muted,.78f);
+                bool listening=bindingRoute==b.route;
+                auto chord=KeyChord::parse(data.settings.value(b.route,std::string{}));
+                auto label=listening?tr("按下新按键…", "Press a key…"):chord?chord->label():tr("未绑定", "Unbound");
+                button({cx+230,y+6,250,28},label,std::string("bind:")+b.route,listening,false,"settings");
+                button({cx+490,y+6,120,28},tr("重置", "Reset"),std::string("bindreset:")+b.route);
+            }
+            p.text(cx,top+122,420,tr("第三方模组兼容", "Third-party Compatibility"),ink,1.22f);
+            p.text(cx,top+144,cw,tr("模型自带 TaCZ 的 tac:* 枪械动作；下方开关决定由谁驱动这些姿态。",
+                "Models that ship TaCZ tac:* clips are played as authored; these switches decide who drives them."),muted,.82f);
+            settingRow(top+164,cw,tr("枪械模组兼容", "Gun mod bridge"),tr("检测 TaCZ 枪械并读取其动作状态", "Detect TaCZ guns and read their animation state"),"tacz_compat",42);
+            settingRow(top+210,cw,tr("模型枪械动作", "Model gun clips"),tr("按瞄准、奔跑和攀爬状态播放 tac:* 片段", "Play tac:* clips for aim, run, climb, fire and reload"),"tacz_clips",42);
+            settingRow(top+256,cw,tr("第三人称持枪手臂", "Third-person arm pose"),tr("模型没有 tac:* 动作时，让手臂跟随枪械模组", "Fall back to the gun mod's arm rotation when the model has no tac:* clips"),"tacz_arm_pose",42);
+            p.text(cx,top+340,cw,data.tacz?tr("已检测到 TaCZ。", "TaCZ detected."):tr("未检测到 TaCZ，以上三项不生效。", "TaCZ is not installed; all three options stay inactive."),muted,.82f);
+            button({cx,top+360,130,26},tr("返回设置", "Back to Settings"),"back");
         } else if(page==Page::Info) {
             std::vector<std::pair<std::string,std::string>> lines;
             auto add=[&](std::string const& text){for(auto const& row:wrap(text,665,.96f))lines.emplace_back(row,"");};

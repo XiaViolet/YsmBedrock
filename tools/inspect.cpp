@@ -548,7 +548,8 @@ static ysm::HandInput handInput(ysm::Json const& frame) {
     auto readItem = [](ysm::Json const& source) {
         ysm::HandItem item{source.value("id", ""), source.value("category", ""), source.value("use_action", ""),
             source.value("tags", std::vector<std::string>{}), source.value("identity", ""),
-            source.value("charged", false), source.value("fishing", false), std::max(0, source.value("max_durability", 0)), 0, {}};
+            source.value("charged", false), source.value("fishing", false), false,
+            std::max(0, source.value("max_durability", 0)), 0, {}};
         item.damage = std::clamp(source.value("damage", 0), 0, item.maxDurability);
         auto enchantments = source.value("enchantments", ysm::Json::object());
         if (!enchantments.is_object()) throw std::runtime_error("Invalid enchantment map");

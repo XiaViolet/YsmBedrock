@@ -2,10 +2,12 @@
 #include "ModelPack.h"
 #include "ConditionalClips.h"
 #include "Molang.h"
+#include <algorithm>
 #include <array>
 #include <map>
 #include <optional>
 #include <cstdint>
+#include <string_view>
 
 namespace ysm {
 using Triple = std::array<double, 3>;
@@ -144,6 +146,13 @@ public:
     void resetUndriven(Pose& pose, double time, BonePoseHistory& history, double resetSeconds = 3.0 / 20.0) const;
     std::optional<AnimationClipInfo> clipInfo(std::string const& name, AnimationLoop loop = AnimationLoop::Authored) const;
     bool hasClip(std::string const& name) const { return clips.contains(name); }
+    // Cheap scan for a whole clip family, used to detect third-party packs that
+    // ship their own gun poses instead of relying on the item routes.
+    bool hasClipPrefix(std::string_view prefix) const {
+        auto found = std::lower_bound(clips.begin(), clips.end(), prefix,
+            [](auto const& entry, std::string_view value) { return entry.first < value; });
+        return found != clips.end() && found->first.starts_with(prefix);
+    }
     bool hasNonemptyClip(std::string const& name) const;
     std::size_t unsupportedChannels() const { return unsupported; }
     std::vector<std::string> const& compileDiagnostics() const { return diagnostics; }

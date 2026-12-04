@@ -1,5 +1,6 @@
 #include "HandAnimationController.h"
 #include "JavaVanillaInputs.h"
+#include "TaczCompat.h"
 #include <algorithm>
 #include <cmath>
 #include <charconv>
@@ -74,8 +75,23 @@ HandAnimationController::HandAnimationController(Json const& animations) {
         conditions.add(name);
     }
 }
-std::string HandAnimationController::select(std::string const& prefix, HandItem const& item, bool holding) const {
+std::string HandAnimationController::taczSwap(std::string const& prefix, HandInput const& input) const {
+    if (!input.gun || !tacz::clipsEnabled()) return {};
+    std::vector<std::string> candidates;
+    if (prefix == "hold_mainhand") candidates = tacz::holdClips(*input.gun, input.sprinting, input.climbing);
+    else if (prefix == "use_mainhand") candidates = tacz::useClips(*input.gun, input.climbing);
+    else return {};
+    for (auto const& name : candidates)
+        if (clips.contains(name)) return name;
+    return {};
+}
+std::string HandAnimationController::select(std::string const& prefix, HandItem const& item, bool holding,
+    HandInput const& input) const {
     auto present = [&](std::string const& name) { return clips.contains(name) ? name : std::string(); };
+    // A model that ships tac:* clips owns every pose of a held gun, so they win
+    // over the generic item routes below. The use prefix also serves the fire and
+    // reload reactions, which are selected without a held-use animation.
+    if (item.taczGun) if (auto gunned = taczSwap(prefix, input); !gunned.empty()) return gunned;
     if (item.id.empty()) return holding ? present(prefix + ":empty") : "";
     if (holding && item.charged) if (auto name = present(prefix + ":charged_crossbow"); !name.empty()) return name;
     if (holding && item.fishing) if (auto name = present(prefix + ":fishing"); !name.empty()) return name;
@@ -103,12 +119,14 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
     // A rewind is a new entity timeline, including its discrete input history.
     if (lastTime >= 0 && time < lastTime) {
         holds = {}; use = {}; swing = {}; previousSwingHand = -1; swingOwner = -1;
+        taczWasReloading = false; taczFiring = false;
     }
     double delta = lastTime < 0 || time < lastTime ? 0 : time - lastTime;
     lastTime = time;
     nativeSpearPose = false;
     if (!input.enabled) {
         holds = {}; use = {}; swing = {}; previousSwingHand = -1; swingOwner = -1;
+        taczWasReloading = false; taczFiring = false;
         return {};
     }
     auto identity = [](HandItem const& item) { return item.identity.empty() ? item.id : item.identity; };
@@ -118,16 +136,33 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
         // item resumes the elapsed clock; only a real selection reloads it.
         playback.time += delta;
         if (input.usingHand == hand || input.swingingHand == hand) continue;
-        choose(playback, select(hand == 0 ? "hold_mainhand" : "hold_offhand", input.items[hand], true), identity(input.items[hand]));
+        choose(playback, select(hand == 0 ? "hold_mainhand" : "hold_offhand", input.items[hand], true, input), identity(input.items[hand]));
     }
     use.time += delta;
     if (input.usingHand >= 0 && !input.sleeping) {
         auto const& item = input.items[input.usingHand];
         std::string prefix = input.usingHand == 0 ? "use_mainhand" : "use_offhand";
-        auto selected = select(prefix, item, false);
+        auto selected = select(prefix, item, false, input);
         if (selected.empty() && !(input.usingHand == 0 && item.isLance()) && clips.contains(prefix)) selected = prefix;
         choose(use, selected, std::to_string(input.usingHand) + ":" + identity(item));
-    } else choose(use, "", "");
+        taczWasReloading = false;
+        taczFiring = false;
+    } else if (input.gun && tacz::clipsEnabled()) {
+        // The gun mod's fire and reload clips are one-shot reactions without a
+        // held-item use state, so they replay when the shot or reload starts.
+        auto selected = select("use_mainhand", input.items[0], false, input);
+        if (selected.empty()) choose(use, "", "");
+        else {
+            bool restart = input.gun->reloading ? !taczWasReloading : input.gun->fireCooldownMs > 0 && !taczFiring;
+            choose(use, selected, "tac:" + identity(input.items[0]), restart);
+        }
+        taczWasReloading = input.gun->reloading;
+        taczFiring = input.gun->fireCooldownMs > 0;
+    } else {
+        choose(use, "", "");
+        taczWasReloading = false;
+        taczFiring = false;
+    }
     // Equipment changes retire the old item's swing. Otherwise a held final
     // frame can keep its authored weapon visible after the item was put away.
     if (swingOwner >= 0 && swing.identity != std::to_string(swingOwner) + ":" + identity(input.items[swingOwner])) {
@@ -142,7 +177,7 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
     } else if (input.swingingHand >= 0 && !input.sleeping) {
         auto const& item = input.items[input.swingingHand];
         std::string prefix = input.swingingHand == 0 ? "swing" : "swing_offhand";
-        auto selected = select(prefix, item, false);
+        auto selected = select(prefix, item, false, input);
         auto fallback = input.swingingHand == 0 ? "swing_hand" : "swing_offhand";
         if (selected.empty() && !(input.swingingHand == 0 && item.isLance()) && clips.contains(fallback)) selected = fallback;
         bool started = previousSwingHand != input.swingingHand || input.swingProgress + 1e-6 < previousSwingProgress;

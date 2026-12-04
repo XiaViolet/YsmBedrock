@@ -1,4 +1,5 @@
 #include "AnimationControllers.h"
+#include "TaczCompat.h"
 #include "HandAnimationController.h"
 #include "JavaVanillaInputs.h"
 #include "CodedAnimationPlayer.h"
@@ -188,6 +189,11 @@ void bindEquipmentQueries(MolangContext& context, HandInput const& input, bool f
     context.queries["ysm.swinging"] = swinging ? 1.0 : 0.0;
     context.queries["ysm.swinging_arm"] = swinging ? static_cast<double>(input.swingingHand) : 0.0;
     context.queries["ysm.swing_time"] = swinging ? input.swingProgress : 0.0;
+    // Third-party anchors the shipped model packs rely on. TaCZ models gate
+    // their whole locomotion set on ctrl.tac_hold_gun, and ParCool is not
+    // ported, so the state it compares against is the empty string.
+    context.queries["ctrl.tac_hold_gun"] = input.items[0].taczGun ? 1.0 : 0.0;
+    context.queries["ctrl.parcool_state"] = std::string();
     context.queries["query.is_using_item"] = input.usingHand >= 0 && !input.sleeping ? 1.0 : 0.0;
     if (firstPerson) {
         context.queries["query.is_first_person"] = 1.0;
@@ -956,7 +962,15 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     auto vehicle = mountRequest(sampler, input.vehicle ? &*input.vehicle : nullptr, "vehicle", input.enabled);
     stage("player.vehicle", vehicle ? std::span<AnimationLayer const>(&*vehicle, 1) : std::span<AnimationLayer const>{});
     multi(Groups::PreMain);
-    AnimationLayer main{base, baseTime, false, {}, false};
+    // A model without its own controllers cannot gate the locomotion on the gun
+    // itself, so the core picks the tac: variant of the main state while a gun
+    // is held (stage names stay unprefixed for the ctrl.<state> queries).
+    std::string mainState = base;
+    if (mainEnabled && input.items[0].taczGun && tacz::clipsEnabled() && impl->definitions.empty()) {
+        auto gunned = "tac:" + base;
+        if (sampler.hasClip(gunned)) mainState = std::move(gunned);
+    }
+    AnimationLayer main{mainState, baseTime, false, {}, false};
     main.loop = base == "death" || base == "attacked" ? AnimationLoop::Once : AnimationLoop::Loop;
     main.restart = baseTime < impl->lastBaseTime;
     impl->lastBaseTime = baseTime;

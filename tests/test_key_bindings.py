@@ -23,10 +23,12 @@ class KeyBindingTests(unittest.TestCase):
 
     def test_full_keyboard_has_only_two_global_shortcuts(self):
         # Release each key before the next one, including the modifier keys.
-        modifiers = ((), (18,), (164,), (165,), (17,), (16,), (91,), (92,),
-                     (17, 18), (16, 18), (91, 18), (92, 18))
+        modifiers = ((), (18,), (164,), (165,), (17,), (16,), (160,), (161,), (91,), (92,),
+                     (17, 18), (16, 18), (160, 164), (161, 165), (91, 18), (92, 18))
         for chord in modifiers:
             with self.subTest(chord=chord):
+                # The default shortcuts also work while Shift is held to sneak.
+                required = tuple(modifier for modifier in chord if modifier not in (16, 160, 161))
                 keys = [key for key in range(256) if key not in chord]
                 # Keep command lines below the Windows argument-size limit.
                 for start in range(0, len(keys), 64):
@@ -35,9 +37,9 @@ class KeyBindingTests(unittest.TestCase):
                     for key in keys[start:start + 64]:
                         events.extend([self.down(key), self.up(key)])
                         action = 'none'
-                        if key == ord('Z') and not chord:
+                        if key == ord('Z') and not required:
                             action = 'roulette'
-                        if key == ord('Y') and chord in ((18,), (164,), (165,)):
+                        if key == ord('Y') and required in ((18,), (164,), (165,)):
                             action = 'model_menu'
                         expected.extend([action, 'none'])
                     self.assertEqual(self.events(events), expected)

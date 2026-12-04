@@ -57,7 +57,7 @@ target("YsmBedrock")
     configure_shared_sources()
     add_syslinks("shell32", "ole32", "uuid", "psapi")
     add_files("src/Native*.cpp", "src/AnimationRuntime.cpp", "src/SkinRuntime.cpp",
-        "src/MemoryOperators.cpp", "src/Mod.cpp")
+        "src/TaczCompat.cpp", "src/MemoryOperators.cpp", "src/Mod.cpp")
 
 target("ysm-inspect")
     set_kind("binary")
