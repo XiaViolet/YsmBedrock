@@ -54,6 +54,18 @@ class RelayDeliveryTests(unittest.TestCase):
         return self.room.update(user, dict(protocol=1, xuid=user, serial=self.serials[user],
                                            model=self.model, session=self.session, **fields))
 
+    def test_gun_snapshot_reaches_observer_and_disappears_on_unequip(self):
+        gun = ['tacz:ak47', 'rifle', 9, 2, 35, 255, False]
+        self.update(self.sender, tacz=gun)
+        self.assertEqual(self.update(self.reader)['players'][0]['tacz'], gun)
+        self.update(self.sender, tacz=gun, tacz_equip_shot_base=6)
+        self.assertEqual(self.update(self.reader)['players'][0]['tacz_equip_shot_base'], 6)
+        for invalid in (-1, 0x100000000, True):
+            with self.assertRaises(ValueError):
+                self.update(self.sender, tacz=gun, tacz_equip_shot_base=invalid)
+        self.update(self.sender)
+        self.assertNotIn('tacz', self.update(self.reader)['players'][0])
+
     def test_owner_locomotion_preserves_signed_axes_and_resets_on_legacy_sample(self):
         motion = [True, True, 5.5, 0.4, -1, 0]
         self.update(self.sender, motion=motion)

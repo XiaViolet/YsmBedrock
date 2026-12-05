@@ -141,6 +141,7 @@ struct MolangContext {
     void drainDeferred() noexcept;
     void finishFrame();
     void dispatchSync(std::span<MolangValue const> arguments);
+    void copyHostInputsFrom(MolangContext const& owner);
     MolangContext forObservation() const;
     static bool isAction(std::string const& name);
     static std::string canonical(std::string name);

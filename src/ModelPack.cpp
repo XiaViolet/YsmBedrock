@@ -598,6 +598,9 @@ static bool restoreExportedArrowTexture(Json& descriptor) {
 ModelPack ModelPack::load(std::filesystem::path const& source) {
     return loadImpl(source, false, nullptr);
 }
+void ModelPack::relocatedTo(std::filesystem::path const& source) {
+    if (voiceSource) *voiceSource = std::filesystem::absolute(source);
+}
 
 ModelPack ModelPack::loadRoom(std::filesystem::path const& source,
     std::map<std::string, std::filesystem::path>* directoryMembers) {
@@ -737,6 +740,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
             if (!matches.is_array() || matches.size() > 4096) throw std::runtime_error("Invalid replaced model match list");
             ReplacedModelTarget target;
             target.kind = kind;
+            target.packedV3Geometry = input.packedV3();
             target.id = std::string(replacedModelKindName(kind)) + "/" + std::to_string(10000 + offset + i).substr(1);
             for (auto const& match : matches) {
                 if (!match.is_string()) throw std::runtime_error("Invalid replaced model match");
@@ -842,15 +846,32 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
             try { info = inspectAudio(bytes); }
             catch (std::runtime_error const& error) { throw std::runtime_error("Invalid raw sound " + path + ": " + error.what()); }
             if (!info) { result.warnings.push_back("Unknown audio: " + path); continue; }
-            auto audio = std::make_shared<ModelAudio>(ModelAudio{*info, std::move(bytes), {}});
-            if (info->opus) {
-                audio->wave = decodeOpusWave(*audio, MaxTotal - decodedSoundBytes);
-                decodedSoundBytes += audio->wave.size();
+            auto audio = std::make_shared<ModelAudio>();
+            audio->info = *info;
+            audio->encodedSize = bytes.size();
+            if (info->opus) (void)opusWaveSize(*info, MaxTotal);
+            if (info->frames >= 5ull * info->rate) {
+                // Room transfers and protected packages use the same validated reader as import.
+                // Retain only the identity of the member after the initial integrity pass.
+                if (!result.voiceSource) result.voiceSource = std::make_shared<std::filesystem::path>(std::filesystem::absolute(source));
+                audio->readEncoded = [origin = result.voiceSource, path, digest, roomInput] {
+                    Source reader(*origin, roomInput);
+                    auto data = reader.read(path);
+                    if (reader.digestOf(path) != digest) throw std::runtime_error("Model voice changed after import");
+                    return data;
+                };
+            } else {
+                audio->encoded = std::move(bytes);
+                if (info->opus) {
+                    audio->wave = decodeOpusWave(*audio, MaxTotal - decodedSoundBytes);
+                    decodedSoundBytes += audio->wave.size();
+                }
             }
             clip = std::move(audio);
         }
         auto name = path.substr(folder.empty() ? 0 : folder.size()+1);
-        if (auto dot = name.rfind('.'); dot != name.npos) name.resize(dot);
+        auto dot = name.find_last_of("/.");
+        if (dot != name.npos && name[dot] == '.') name.resize(dot);
         if (!result.sounds.emplace(name, clip).second) throw std::runtime_error("Duplicate raw sound name: " + name);
     }
     result.localContentKey = input.localContentKey();
@@ -993,7 +1014,8 @@ Json ModelPack::summary() const {
         auto const& info = clip->info;
         audio[name] = {{"codec", info.opus ? "opus" : "vorbis"}, {"channels", info.channels},
             {"sample_rate", info.rate}, {"frames", info.frames}, {"pre_skip", info.preSkip},
-            {"output_gain", info.gain}, {"encoded_bytes", clip->encoded.size()}, {"decoded_wave_bytes", clip->wave.size()}};
+            {"output_gain", info.gain}, {"encoded_bytes", clip->encodedSize}, {"resident_encoded_bytes", clip->encoded.size()},
+            {"decoded_wave_bytes", clip->wave.size()}, {"deferred", bool(clip->readEncoded)}};
     }
     auto replacements = Json::array();
     for (auto const& target : targets) replacements.push_back(target.summary());

@@ -98,6 +98,7 @@ struct Participant{
     }
     void publish(std::string const& who){
         RelayPose p;p.contentKey=key;p.texture=texture;p.action="pose_"+who;p.actionTime=.75;p.actionSerial=1;
+        p.gun = tacz::GunPose{"tacz:ak47","rifle",static_cast<std::uint32_t>(who.size()),2,40,128,who=="Alice"};
         p.roaming["outfit"]=static_cast<float>(who.size());sync.update(sourceFile,"Same model name",std::move(p),{"Host","Alice","Bea"},observations);
     }
 };
@@ -166,6 +167,8 @@ void run(fs::path const& root){
             check(imported.descriptor.at("spec").get<unsigned>()==announced.sourceSpec &&
                 imported.binaryOriginVersion()==announced.originVersion,"negotiated source format does not match original bytes");
             auto const& p=v->frame.players.at(ids[k]);check(p.action=="pose_"+ids[k] && p.roaming.at("outfit")==ids[k].size(),"mixed wearer state");
+            check(p.gun && p.gun->id=="tacz:ak47" && p.gun->shot==ids[k].size()
+                && p.gun->reloading==(ids[k]=="Alice"),"native worker lost or mixed TaCZ states");
         }
     }
     auto& a=nodes[1];

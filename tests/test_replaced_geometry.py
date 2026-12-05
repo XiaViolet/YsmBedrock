@@ -1,5 +1,8 @@
 """Native replacement geometry must retain authored data without humanoid carriers."""
 import json
+import os
+import subprocess
+from inspector import EXE
 import unittest
 import test_replaced_targets as fixtures
 
@@ -7,6 +10,34 @@ import test_replaced_targets as fixtures
 class ReplacedGeometryTests(unittest.TestCase):
     invoke = fixtures.ReplacedTargetTests.invoke
     entry = staticmethod(fixtures.ReplacedTargetTests.entry)
+
+    @unittest.skipUnless(os.environ.get('YSM_TEST_ALICE_PACKED'), 'requires the original Alice .ysm')
+    def test_packed_alice_projectile_shells(self):
+        def load(entity):
+            query = json.dumps({'kind': 'projectile', 'entity_type': entity})
+            return json.loads(subprocess.check_output([
+                str(EXE), '--target-client-geometry', os.environ['YSM_TEST_ALICE_PACKED'], query]))
+
+        trident = load('minecraft:trident')
+        bones = {b['name']: b for b in trident['geometry']['minecraft:geometry'][0]['bones']}
+        shells = {trident['body_bones'][trident['opacity_parts'].get(n, n)]: bones[n]
+                  for n in trident['one_sided_parts']}
+        self.assertEqual(set(shells), {'ysmGlowFUCC14', 'ysmGlowFUCC16', 'ysmGlowFUCC8',
+                                       'ysmGlowFUCC3', 'ysmGlowFUCC4'})
+        for bone in shells.values():
+            mesh = bone['poly_mesh']
+            self.assertLess(len(mesh['polys']), 540)
+            drawable = 0
+            for face in mesh['polys']:
+                a, b, c, _ = [mesh['positions'][corner[0]] for corner in face]
+                u = [x-y for x, y in zip(b, a)]
+                v = [x-y for x, y in zip(c, a)]
+                winding = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
+                if any(winding):  # Collapsed sides have no rasterized area.
+                    drawable += 1
+                    self.assertGreater(sum(n*(p-o) for n, p, o in zip(winding, a, bone['pivot'])), 0)
+            self.assertGreaterEqual(drawable, 120)
+        self.assertEqual(len(load('minecraft:arrow')['one_sided_parts']), 89)
 
     def build(self, bones, description=None, visual=False, kind='vehicle'):
         geometry = {'format_version': '1.12.0', 'minecraft:geometry': [{

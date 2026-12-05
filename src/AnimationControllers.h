@@ -3,6 +3,7 @@
 #include <memory>
 
 namespace ysm {
+enum class ExtraPlayback { Local, Live, Snapshot };
 enum class ControllerPolicy { Strict, SourcePackage };
 struct HandInput;
 struct ReplacedAnimationInput {
@@ -30,7 +31,8 @@ public:
         Pose& pose, Pose const& previous, AnimationEvaluation& evaluation);
     Pose samplePlayer(AnimationSampler const& sampler, std::string const& base, double baseTime, double time,
         AnimationEvaluation& evaluation, HandInput const& input, std::span<AnimationLayer const> handLayers,
-        std::string const& extra, double extraTime, bool guiPreview = false);
+        std::string const& extra, double extraTime, bool guiPreview = false,
+        ExtraPlayback playback = ExtraPlayback::Local, std::optional<std::uint64_t> extraSerial = {});
     Pose sampleFirstPerson(AnimationSampler const& sampler, double time, AnimationEvaluation& evaluation,
         HandInput const& input);
     Pose sampleReplaced(AnimationSampler const& sampler, ReplacedModelKind kind, double time,
@@ -41,6 +43,7 @@ public:
     bool hasActiveStageAnimation(std::string const& name) const;
     Json swingStates() const;
     Json report() const;
+    std::size_t compileFailures() const;
     void reset();
 };
 }

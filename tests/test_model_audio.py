@@ -1,6 +1,7 @@
 import json
 import unittest
 import subprocess
+import tempfile
 
 import test_controllers
 import test_model_textures
@@ -39,6 +40,43 @@ class ModelAudioTests(unittest.TestCase):
                 self.assertGreater(clips['voice']['frames'], 0)
                 self.assertEqual(clips['voice']['decoded_wave_bytes'], 44 + clips['voice']['frames'] * clips['voice']['channels'] * 2)
                 self.assertIn('Unknown audio: fx/notes.txt', result['warnings'])
+
+    def test_extensionless_sounds_in_a_dotted_directory_keep_their_names(self):
+        sound = self.asset('22_elf', 'atk1.ogg')
+        files = {'a.png': test_model_textures.png(), 'sounds/fx.v1/left': sound,
+                 'sounds/fx.v1/right': sound, 'sounds/fx.v1/nested/echo.v2.ogg': sound}
+        for folder in (False, True):
+            with self.subTest(folder=folder):
+                report = self.run_pack(['a.png'], files, folder=folder)
+                self.assertEqual(set(report['sounds']), {'fx.v1/left', 'fx.v1/right', 'fx.v1/nested/echo.v2'})
+
+    def test_long_voice_is_decoded_once_for_two_listeners_then_released(self):
+        model = PROJECT / 'vendor/ysm-upstream/src/main/resources/assets/ysm/builtin/wine_fox/14_momo'
+        run = subprocess.run([str(EXE), '--model-voice', str(model), 'owo'],
+                             capture_output=True, encoding='utf-8', timeout=60, check=True)
+        result = json.loads(run.stdout)
+        self.assertEqual(result['at_load'], 0)
+        self.assertEqual(result['resident_encoded'], 0)
+        self.assertEqual(result['sha256'], '7e7a8e933939cac8c3e5c395180e6da00ee0562c040017bb09a1ae04afabe517')
+        self.assertEqual(result['playing'], 16720450)
+        self.assertGreater(result['seconds'], 170)
+        self.assertTrue(result['shared'] and result['released'])
+
+    def test_imported_voice_reads_its_final_library_location(self):
+        model = PROJECT / 'vendor/ysm-upstream/src/main/resources/assets/ysm/builtin/wine_fox/14_momo'
+        with tempfile.TemporaryDirectory() as destination:
+            run = subprocess.run([str(EXE), '--model-voice', str(model), 'owo', destination],
+                                 capture_output=True, encoding='utf-8', timeout=60, check=True)
+        self.assertEqual(json.loads(run.stdout)['sha256'], '7e7a8e933939cac8c3e5c395180e6da00ee0562c040017bb09a1ae04afabe517')
+
+    def test_long_vorbis_passes_original_ogg_to_the_playback_engine_on_demand(self):
+        model = PROJECT / 'vendor/ysm-upstream/src/main/resources/assets/ysm/builtin/wine_fox/01_taisho_maid'
+        run = subprocess.run([str(EXE), '--model-voice', str(model), 'get_down'],
+                             capture_output=True, encoding='utf-8', timeout=60, check=True)
+        result = json.loads(run.stdout)
+        self.assertEqual(result['resident_encoded'], 0)
+        self.assertEqual(result['playing'], result['encoded'])
+        self.assertEqual(result['sha256'], '63dbf11be085953b3232710552f049df9465c1a15327cd083ecaa0f726cba86c')
 
     def test_damaged_recognized_stream_and_duplicate_name(self):
         original = self.asset('22_elf', 'atk1.ogg')

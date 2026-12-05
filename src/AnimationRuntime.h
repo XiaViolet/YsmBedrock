@@ -19,6 +19,7 @@ class SkinnedMesh;
 namespace ysm {
 struct AnimationState;
 struct CompiledPlayerModel;
+struct ClientGeometry;
 class AnimationSampler;
 struct PreviewPose;
 class AnimationRuntime {
@@ -36,6 +37,7 @@ public:
     static std::shared_ptr<AnimationSampler const> preparedBodySampler(Prepared const& prepared);
     static std::string const& preparedSkinGeometry(Prepared const& prepared);
     std::string const* skinGeometry() const;
+    std::shared_ptr<ClientGeometry const> armGeometry() const;
     static std::vector<std::string> preparedDiagnostics(Prepared const& prepared);
     static RoamingPreparation roamingPreparation(Prepared const& prepared);
     static void restoreRoaming(Prepared const& prepared, RoamingPayload const& values);
@@ -57,6 +59,7 @@ public:
     void updateExtraMovement(bool locked, float strafe, float forward, bool jump, bool sneak);
     void relayEnabled(bool enabled);
     RelayPose outgoingPose(Player const& owner, std::uint64_t& eventSequence, bool takeEvents);
+    void observeRoomGun(Player const& owner);
     void applyPeerPose(RelayPose const& peer, std::uint64_t& eventCursor, bool replaceAction, Player const& actor);
     void remoteFrame();
     bool hasWorldBodyPose() const;

@@ -18,6 +18,8 @@
 namespace ysm {
 namespace {
 std::mutex loadedDirectoryMutex;
+std::mutex importPublicationMutex;
+constexpr std::size_t maxModelSources = 1024;
 std::map<std::filesystem::path, std::string> loadedDirectoryKeys;
 std::string utf8(std::filesystem::path const& path) {
     auto value = path.u8string();
@@ -131,7 +133,7 @@ std::vector<ModelLibrary::Entry> ModelLibrary::scan(std::filesystem::path const&
             if (depth > 1 || result.size() != begin) return;
         }
         result.push_back(std::move(entry));
-        if (result.size() > 1024) throw std::runtime_error("Model source budget exceeded (1024)");
+        if (result.size() > maxModelSources) throw std::runtime_error("Model source budget exceeded (1024)");
     };
     for (auto const& item : std::filesystem::directory_iterator(directory)) visit(visit, item, 1);
     std::sort(result.begin(), result.end(), [](Entry const& a, Entry const& b) {
@@ -347,13 +349,26 @@ ModelChoice ModelLibrary::importSource(std::filesystem::path const& input, std::
         }
     } else fs::copy_file(source, copy);
     auto imported = validate(copy);
+    std::scoped_lock publication(importPublicationMutex);
     check();
+    std::vector<std::string> messages;
+    if (scan(root, messages).size() >= maxModelSources)
+        throw std::runtime_error("Model source budget exceeded (1024)");
     auto name = source.filename();
     for (unsigned n = 2;; ++n) {
         auto dest = root / name;
         if (MoveFileExW(copy.c_str(), dest.c_str(), MOVEFILE_WRITE_THROUGH)) {
-            imported.id = utf8(name.stem());
-            return prepare(Preparation::Select, {}, stop, utf8(name), std::move(imported));
+            ModelChoice choice;
+            try {
+                imported.relocatedTo(dest);
+                imported.id = utf8(name.stem());
+                choice = prepare(Preparation::Select, {}, stop, utf8(name), std::move(imported));
+            } catch (...) {
+                fs::rename(dest, copy);
+                throw;
+            }
+            if (!choice.pack || choice.cancelled) fs::rename(dest, copy);
+            return choice;
         }
         auto code = GetLastError();
         if (code != ERROR_ALREADY_EXISTS && code != ERROR_FILE_EXISTS && !fs::exists(dest))

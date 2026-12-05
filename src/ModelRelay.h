@@ -2,6 +2,7 @@
 #include "ModelPack.h"
 #include "PlayerLocomotion.h"
 #include "MolangRoaming.h"
+#include "TaczGunRelay.h"
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -36,6 +37,7 @@ struct RelayPose {
     // Absent on older clients. Zero means both flight modes have ended.
     std::optional<unsigned> flight;
     std::optional<PlayerLocomotion> locomotion;
+    std::optional<tacz::GunPose> gun;
     std::map<std::string, float> formValues;
     std::uint64_t actionSerial{};
     double actionTime{};
@@ -50,6 +52,11 @@ struct RelayPose {
 // Both native rooms and the optional relay carry the same bounded additions.
 inline void writePoseExtras(Json& message, RelayPose const& state) {
     if (state.flight) message["flight"] = *state.flight;
+    if (state.gun) {
+        auto const& g = *state.gun;
+        message["tacz"] = {g.id, g.type, g.shot, g.reload, g.shotAgeMs, g.aim, g.reloading};
+        if (g.equipShotBase) message["tacz_equip_shot_base"] = *g.equipShotBase;
+    }
     if(state.locomotion){
         auto const& m=*state.locomotion;
         message["motion"]={m.onGround,m.sprinting,m.groundSpeed,m.walkSpeed,m.axes[0],m.axes[1]};
@@ -57,6 +64,26 @@ inline void writePoseExtras(Json& message, RelayPose const& state) {
     if (!state.formValues.empty()) message["form_values"] = state.formValues;
 }
 inline void readPoseExtras(Json const& message, RelayPose& state) {
+    if (auto it = message.find("tacz"); it != message.end()) {
+        auto const& g = *it;
+        if (!g.is_array() || g.size() != 7 || !g[0].is_string() || !g[1].is_string() || !g[6].is_boolean())
+            throw std::runtime_error("Invalid TaCZ pose");
+        auto const& id = g[0].get_ref<std::string const&>();
+        auto const& type = g[1].get_ref<std::string const&>();
+        if (id.empty() || id.size() > 128 || type.size() > 63 || !tacz::validGunName(id) || !tacz::validGunName(type))
+            throw std::runtime_error("Invalid TaCZ gun name");
+        constexpr std::uint64_t limits[]{UINT32_MAX, UINT32_MAX, tacz::shotWindowMs, 255};
+        for (unsigned i = 0; i < 4; ++i)
+            if (!g[i+2].is_number_unsigned() || g[i+2].get<std::uint64_t>() > limits[i])
+                throw std::runtime_error("Invalid TaCZ action value");
+        state.gun = tacz::GunPose{id, type, g[2].get<std::uint32_t>(), g[3].get<std::uint32_t>(),
+            g[4].get<unsigned>(), g[5].get<unsigned>(), g[6].get<bool>()};
+        if (auto base = message.find("tacz_equip_shot_base"); base != message.end()) {
+            if (!base->is_number_unsigned() || base->get<std::uint64_t>() > UINT32_MAX)
+                throw std::runtime_error("Invalid TaCZ equip shot counter");
+            state.gun->equipShotBase = base->get<std::uint32_t>();
+        }
+    }
     if (auto f = message.find("flight"); f != message.end()) {
         if (!f->is_number_unsigned() || f->get<std::uint64_t>() > 3) throw std::runtime_error("Invalid flight state");
         state.flight = f->get<unsigned>();

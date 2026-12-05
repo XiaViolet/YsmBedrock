@@ -32,6 +32,7 @@ struct ReplacedModelTarget {
     ModelTexture texture;
     std::size_t boneCount = 0, cubeCount = 0;
     bool individualBoneMaterials = false, boneTransparency = false;
+    bool packedV3Geometry = false;
     bool matchesEntity(std::string_view entityId, std::span<std::string const> registryTypeTags = {}, int boatVariant = -1) const;
     Json summary() const;
 };
@@ -64,6 +65,8 @@ struct ModelPack {
     static ModelPack loadRoom(std::filesystem::path const& source,
         std::map<std::string, std::filesystem::path>* directoryMembers = nullptr);
     static Json uiInfo(std::filesystem::path const& source);
+    // Called by the importer before publishing the pack, after its staging file is moved.
+    void relocatedTo(std::filesystem::path const& source);
     Json catalogLanguages() const;
     Json summary() const;
     Json bodyAnimations() const;
@@ -77,6 +80,7 @@ struct ModelPack {
     bool selectTexture(std::string const& name);
     std::optional<std::uint32_t> binaryOriginVersion() const { return legacyOriginVersion; }
 private:
+    std::shared_ptr<std::filesystem::path> voiceSource;
     static ModelPack loadImpl(std::filesystem::path const& source, bool roomInput,
         std::map<std::string, std::filesystem::path>* directoryMembers);
     std::optional<std::uint32_t> legacyOriginVersion;

@@ -137,6 +137,18 @@ class FirstPersonTests(unittest.TestCase):
         self.assertEqual(frames[-1]['arm_pose']['arm']['rotation'][0], 23)
         self.assertNotIn('variable.init', frames[-1]['arm_variables'])
 
+    def test_hand_reads_the_current_camera_axes_and_biome_when_first_person_resumes(self):
+        probes = ['q.rotation_to_camera(0)', 'q.rotation_to_camera(1)', "q.biome_has_all_tags('minecraft:is_nether')"]
+        clip = {'loop': True, 'animation_length': 10, 'bones': {'arm': {'position': probes}}}
+        frames = self.pair({'animations': {'idle': clip}}, {'animations': {'parallel0': clip}}, [
+            {'time': 0, 'entity': {'camera_rotation': [25, -91], 'biome': 'hell'}},
+            {'time': .25, 'entity': {'camera_rotation': [25, -91], 'biome': 'hell'}},
+            {'time': 1, 'first_person': False, 'entity': {'camera_rotation': [6, 7]}},
+            {'time': 2, 'entity': {'camera_rotation': [-18, 64], 'biome': 'plains'}}])
+        for frame, expected in [(frames[1], [25, -91, 1]), (frames[3], [-18, 64, 0])]:
+            for owner in ('arm_pose', 'body_pose'):
+                self.assertEqual(frame[owner]['arm']['position'], expected)
+
     def test_first_fp_render_begins_at_its_own_zero_lifetime(self):
         frames = self.pair({'animations': {'idle': self.clip(1)}},
             {'animations': {'parallel0': self.clip('q.life_time')}},

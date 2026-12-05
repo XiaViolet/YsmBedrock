@@ -20,7 +20,7 @@ struct EntityQueryInput {
     std::optional<double> verticalTickDisplacement;
     std::optional<std::array<double, 3>> cameraPosition;
     std::array<double, 2> cameraRotation{};
-    std::string hitTargetId, hitTargetType, biomeId;
+    std::string hitTargetId, hitTargetType, biomeId, entityType;
     bool player = true;
     bool living = true;
     std::array<double, 3> velocity{};

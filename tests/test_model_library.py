@@ -396,6 +396,33 @@ class ModelLibraryTests(unittest.TestCase):
         self.preferences({'source': 'a.zip', 'texture': None, 'textures': {'a.zip': 9}})
         self.assertEqual(self.run_library()[0]['model']['selected_texture'], 'red')
 
+    def test_import_at_capacity_leaves_catalog_intact_on_retries(self):
+        external = self.source('new.zip').rename(self.root / 'new.zip')
+        baseline = self.source('base.zip')
+        for i in range(1023):
+            os.link(baseline, self.models / f'source{i}.zip')
+        before = set(self.models.iterdir())
+        for attempt in range(2):
+            with self.subTest(attempt=attempt):
+                failed = self.import_model(external, check=False)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn('source budget', failed.stderr)
+                self.assertEqual(set(self.models.iterdir()), before)
+        catalog = self.run_library([{'action': 'browse', 'source': ''}])[0]['library']['catalog']
+        self.assertEqual(len(catalog), 1024)
+        (self.models / 'source0.zip').unlink()
+        self.assertEqual(self.import_model(external), 'new.zip')
+
+    def test_import_rolls_back_if_final_scan_exceeds_directory_entry_budget(self):
+        external = self.source('new.zip').rename(self.root / 'new.zip')
+        for i in range(4096):
+            (self.models / f'ignored-{i}.txt').touch()
+        failure = self.import_model(external, check=False)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn('directory entry budget', failure.stderr)
+        self.assertFalse((self.models / external.name).exists())
+        self.assertFalse(list(self.root.glob('.ysm-import-*')))
+
     def test_model_count_limit_rejects_an_incomplete_catalog(self):
         for i in range(1025): (self.models / ('%04d.zip' % i)).write_bytes(b'')
         frame = self.run_library()[0]

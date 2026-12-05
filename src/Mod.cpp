@@ -32,6 +32,7 @@
 #include "mc/deps/core/file/Path.h"
 #include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
 #include "ModelPack.h"
+#include "DeferredModelAudio.h"
 #include "ModelLibrary.h"
 #include "SkinRuntime.h"
 #include "NativePbrDrawProbe.h"
@@ -39,6 +40,8 @@
 #include "NativeRenderBindings.h"
 #include "HandSlotBinding.h"
 #include "NativeAddonHands.h"
+#include "NativeGunArms.h"
+#include "NativePoseLayout.h"
 #ifdef YSM_COMPARE_EQUIPMENT
 #include "NativeEquipmentEvaluation.h"
 #endif
@@ -112,6 +115,11 @@ namespace ysm {
 static void installHooks();
 static void prepareMenuScreenQuery(IClientInstance& client);
 static void removeHooks();
+static bool usesAddonGunRig(ItemStack const& item) {
+    if (!item.mItem) return false;
+    auto const& id = item.mItem->mFullName->getString();
+    return !id.starts_with("minecraft:") && !(tacz::enabled() && tacz::usesNativeGunSocket(id));
+}
  
  
 struct ActorDrawScope {
@@ -120,9 +128,6 @@ struct ActorDrawScope {
     ActorRenderData& data;
     std::vector<AddonGunGrip> addonGrips;
     std::array<std::optional<HeldItemBoneScope>, 2> ordinaryGrips;
-    struct ItemPose { Item const* item; OrdinaryHandModel kind; glm::mat4 world; };
-    std::array<std::optional<ItemPose>, 2> itemPoses;
-    static inline thread_local ItemPose const* renderingItem = nullptr;
     explicit ActorDrawScope(ActorRenderData& data) : parent(std::exchange(frame, this)), data(data) {}
     ~ActorDrawScope() { frame = parent; }
 
@@ -135,25 +140,10 @@ struct ActorDrawScope {
         if (!left && slot != AttachableSlotIndex::CarriedItem) return;
         auto& retained = frame->ordinaryGrips[left];
         retained.reset();
-        auto& pose = frame->itemPoses[left];
-        pose.reset();
         if (!mask) return;
         auto const* hand = left ? "leftitem" : "rightitem";
         auto copy = (mask & 1u) ? 0u : 1u + static_cast<unsigned>(std::countr_zero(mask));
         retained.emplace(params, hand, copy, false, item);
-        if (!retained->bound()) return;
-        if (!item.mItem || !params.mBaseActorRenderContext || frame->data.mIsInUI) return;
-        auto kind = ordinaryHandModel(item.mItem->mFullName->getString(), item.mBlock != nullptr);
-        if (kind == OrdinaryHandModel::None) return;
-        for (auto const& [_, bones] : *root->mBoneOrientations) {
-            if (!std::ranges::any_of(bones, [](auto const& b) { return b.mName->getString().starts_with("__ysm_body_"); })) continue;
-            auto grip = std::ranges::find_if(bones, [hand](auto const& b) { return b.mName->getString() == hand; });
-            if (grip == bones.end()) continue;
-            auto& screen = static_cast<ScreenContext&>(params.mBaseActorRenderContext->mScreenContext);
-            auto const& world = *static_cast<mce::Camera&>(screen.camera).worldMatrixStack->top()._m;
-            pose = ItemPose{item.mItem.get(), kind, ordinaryItemAtGrip(world * *grip->mMatrix->_m, kind, left)};
-            break;
-        }
     }
 };
  
@@ -202,8 +192,13 @@ class Mod {
         std::string event;
         std::optional<std::weak_ptr<void const>> source;
         NativeSoundReadback lastUpdate;
+        std::shared_ptr<AudioTicket> decode;
+        std::string soundPath;
+        float pitch = 1;
+        std::chrono::steady_clock::time_point startDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     };
     std::vector<Voice> voices;
+    DeferredModelAudio deferredAudio;
     std::set<std::string> missingSounds;
     std::set<std::string> reportedSounds;
     Json audioHistory = Json::array();
@@ -667,7 +662,10 @@ public:
         std::optional<AddonFirstPersonHands> addonHands;
         if (owner && animation.rendersPlayer(*owner))
             if (auto* component = owner->getAnimationComponent().tryGetClient()) addonHands.emplace(*component);
-        draw();
+        if (owner && tacz::enabled() && animation.rendersPlayer(*owner) && owner->getSelectedItem().mItem
+            && tacz::usesNativeGunSocket(owner->getSelectedItem().mItem->mFullName->getString())) {
+            drawWithGunArms(context.mScreenContext, animation.armGeometry(), runtime.publishedTextures().color, draw);
+        } else draw();
     }
     bool ownsMenuPointer(IClientInstance const& client) const { return ui.ownsMenuPointer(client); }
     bool suppressMenuMouseCapture(IClientInstance const& client) { return ui.suppressMouseCapture(client); }
@@ -709,7 +707,7 @@ public:
             && !firstPersonEquipmentPass(params, FirstPersonRenderScope::isActive()) && params.mActor->isPlayer()
             && (animation.rendersPlayer(*params.mActor) || relay.rendersPlayer(*params.mActor))) {
             auto const& item = params.mActor->getCarriedItem();
-            if (item.mItem && !item.mItem->mFullName->getString().starts_with("minecraft:")) {
+            if (usesAddonGunRig(item)) {
                 auto mask = handDrawMask(*params.mActor, AttachableSlotIndex::CarriedItem, false);
                 if (mask) if (auto grip = addonGunGrip(geometry, controller, params, defaultAttachableGrip(
                     *params.mActor, AttachableSlotIndex::CarriedItem, mask))) {
@@ -743,7 +741,7 @@ public:
         if (actor.isPlayer() && (animation.rendersPlayer(actor) || relay.rendersPlayer(actor))) {
             auto const& item = actor.getCarriedItem();
             // Instancing skips the per-player mesh palette used to seat add-on guns.
-            if (item.mItem && !item.mItem->mFullName->getString().starts_with("minecraft:") && hasActiveAddonGun(actor)) return true;
+            if (usesAddonGunRig(item) && hasActiveAddonGun(actor)) return true;
         }
         return animation.needsIndividualSurfaces(actor) || relay.needsSurfaces(actor) || (targetRenderingEnabled
             && (targetResources.hasActiveTarget(actor) || (actor.isPlayer() && actor.getVehicle()
@@ -758,6 +756,9 @@ public:
         return addon(actor.getCarriedItem()) || addon(actor.getOffhandSlot());
     }
 #endif
+    bool hasPlayerModel(Actor const& actor) const {
+        return actor.isPlayer() && ((runtime.isActive() && animation.rendersPlayer(actor)) || relay.rendersPlayer(actor));
+    }
     unsigned handDrawMask(Actor const& actor, AttachableSlotIndex slot, bool nativeUi) const {
         if (!actor.isPlayer()) return 1;
         if (slot != AttachableSlotIndex::CarriedItem && slot != AttachableSlotIndex::OffhandItem) return 1;
@@ -953,17 +954,19 @@ public:
         for (auto const& voice : voices) {
             Json report{{"handle", voice.handle}, {"owner", voice.owner},
             {"id", voice.id ? Json(*voice.id) : Json()}, {"first_person", voice.firstPerson},
-            {"looping", voice.looping}, {"playing", engine->isPlayingSound(voice.handle)},
+            {"looping", voice.looping}, {"playing", voice.handle != UINT64_MAX && engine->isPlayingSound(voice.handle)},
             {"observed_playing", voice.observedPlaying}, {"event", voice.event},
             {"origin", voice.playback.position}, {"authored_volume", voice.playback.authoredVolume},
             {"volume", voice.playback.volume}};
             if (voice.lastUpdate.position) report["last_sampled_channel_position"] = *voice.lastUpdate.position;
             if (voice.lastUpdate.volume) report["last_sampled_channel_volume"] = *voice.lastUpdate.volume;
-            if (auto attributes = engine->tryGetPlayingSoundAttributes(voice.handle))
-                report["engine"] = {{"spatial", static_cast<bool>(attributes->mIs3D)},
-                    {"pitch", static_cast<float>(attributes->mPitch)}, {"volume", static_cast<float>(attributes->mVolume)},
-                    {"min_distance", static_cast<float>(attributes->mMinDistance)},
-                    {"max_distance", static_cast<float>(attributes->mMaxDistance)}};
+            if (voice.handle != UINT64_MAX) {
+                if (auto attributes = engine->tryGetPlayingSoundAttributes(voice.handle))
+                    report["engine"] = {{"spatial", static_cast<bool>(attributes->mIs3D)},
+                        {"pitch", static_cast<float>(attributes->mPitch)}, {"volume", static_cast<float>(attributes->mVolume)},
+                        {"min_distance", static_cast<float>(attributes->mMinDistance)},
+                        {"max_distance", static_cast<float>(attributes->mMaxDistance)}};
+            }
             active.push_back(std::move(report));
         }
         audioHistory.push_back({{"sound", cue.name}, {"owner", cue.owner}, {"id", cue.id ? Json(*cue.id) : Json()},
@@ -975,7 +978,7 @@ public:
             auto engine = client.getSoundEngine();
             auto stopped = std::erase_if(voices, [&](auto const& voice) {
                 if (!all && voice.source) return false;
-                engine->stop(voice.handle);
+                if (voice.handle != UINT64_MAX) engine->stop(voice.handle);
                 return true;
             });
             if (stopped) {
@@ -986,26 +989,53 @@ public:
         missingSounds.clear();
         reportedSounds.clear();
     }
+    static uint64 playRawSound(SoundSystemBase& system, std::string const& name, std::vector<unsigned char> const& bytes,
+        Vec3 const& origin, float volume, float pitch, bool looping) {
+        Core::Path path(name);
+        if (!system.loadFromMemory(path, reinterpret_cast<char const*>(bytes.data()), bytes.size())) return UINT64_MAX;
+        return system.playAt(path, nullptr, "", system.getNewSoundHandle(), origin.x, origin.y, origin.z,
+            volume, pitch, true, 1.f, 16.f, false, false, std::nullopt, looping ? -1 : 0, 1.f);
+    }
     void updateModelAudio(IClientInstance& client) {
         if (voices.empty()) return;
         auto engine = client.getSoundEngine();
         std::vector<std::pair<SoundCue, char const*>> reports;
         int percent = uiSettings.value("sound_volume", 100);
+        bool startedDecode = false;
         std::erase_if(voices, [&](Voice& voice) {
             auto context = voice.entity.lock();
             auto actor = context.tryUnwrap<Actor>();
             if (!actor || (voice.source && voice.source->expired())) {
-                engine->stop(voice.handle);
+                if (voice.handle != UINT64_MAX) engine->stop(voice.handle);
                 return true;
             }
-            if (!engine->isPlayingSound(voice.handle)) return voice.observedPlaying;
             auto report = [&](char const* result) {
                 SoundCue cue{voice.owner, voice.event, voice.firstPerson};
                 cue.id = voice.id;
                 reports.emplace_back(std::move(cue), result);
             };
-            if (!voice.observedPlaying) { voice.observedPlaying = true; report("started"); }
             auto feet = actor->getFeetPos();
+            if (voice.handle == UINT64_MAX && voice.decode) {
+                auto status = voice.decode->status.load();
+                if (status == AudioTicket::Failed) { report("decode_failed"); return true; }
+                if (status == AudioTicket::Waiting || startedDecode) return false;
+                startedDecode = true;
+                auto gain = PlayingSoundState::scaledVolume(voice.playback.authoredVolume, percent);
+                voice.handle = playRawSound(**engine->mSoundSystem, voice.soundPath, voice.decode->bytes,
+                    feet, gain, voice.pitch, voice.looping);
+                if (voice.handle == UINT64_MAX) { report("rejected"); return true; }
+                voice.startDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                voice.playback.position = {feet.x, feet.y, feet.z};
+                voice.playback.volume = gain;
+            }
+            if (!engine->isPlayingSound(voice.handle)) {
+                if (voice.observedPlaying) return true;
+                if (std::chrono::steady_clock::now() < voice.startDeadline) return false;
+                engine->stop(voice.handle);
+                report("start_timeout");
+                return true;
+            }
+            if (!voice.observedPlaying) { voice.observedPlaying = true; report("started"); }
             voice.playback.follow({feet.x, feet.y, feet.z}, percent, [&](auto* pos, float const* gain) {
                 bool sample = audioHistory.size() < 64 && (gain || !voice.reportedMove);
                 if (!updatePlayingSound(**engine->mSoundSystem, voice.handle, pos, gain, sample ? &voice.lastUpdate : nullptr)) return false;
@@ -1037,9 +1067,9 @@ public:
                 std::erase_if(voices, [&](Voice const& voice) {
                     if (!matchesOwner(voice, cue)) return false;
                     if (cue.stopId && (!cue.id || voice.id != cue.id)) return false;
-                    engine->stop(voice.handle);
+                    if (voice.handle != UINT64_MAX) engine->stop(voice.handle);
                     if (reportedSounds.size() < 16 && reportedSounds.insert("stop:" + voice.owner).second)
-                        self->getLogger().info("Stopped animation sound handle={} playing={}", voice.handle, engine->isPlayingSound(voice.handle));
+                        self->getLogger().info("Stopped animation sound handle={}", voice.handle);
                     return true;
                 });
                 if (voices.size() != previousCount || cue.stopId) recordAudio(client, cue, "stopped");
@@ -1058,35 +1088,40 @@ public:
                     return matchesOwner(voice, cue) && voice.id == cue.id;
                 });
                 if (old != voices.end()) {
-                    if (!cue.force) { recordAudio(client, cue, "duplicate"); continue; }
-                    engine->stop(old->handle);
+                    if (!cue.force && (!old->observedPlaying || engine->isPlayingSound(old->handle))) {
+                        recordAudio(client, cue, "duplicate"); continue;
+                    }
+                    if (old->handle != UINT64_MAX) engine->stop(old->handle);
                     voices.erase(old);
                 }
             }
             if (voices.size() >= 256) { recordAudio(client, cue, "voice_limit"); continue; }
             auto localVolume = PlayingSoundState::scaledVolume(cue.volume, uiSettings.value("sound_volume", 100));
             uint64 handle = UINT64_MAX;
+            std::shared_ptr<AudioTicket> decode;
+            std::string soundPath;
             if (gameSound) {
                 handle = engine->play(PlaySoundOptions{gameSound->name, origin, localVolume,
                     cue.pitch * gameSound->pitchMultiplier, cue.looping ? -1 : 0, std::nullopt,
                     false, std::nullopt, SoundPriority::Default});
             } else {
                 auto const& clip = *found->second;
-                auto const& bytes = clip.wave.empty() ? clip.encoded : clip.wave;
-                auto extension = clip.wave.empty() ? ".ogg" : ".wav";
-                Core::Path path("sounds/ysm_bedrock/" + model.localContentKey + "/" + cue.name + extension);
-                auto& system = **engine->mSoundSystem;
-                if (system.loadFromMemory(path, reinterpret_cast<char const*>(bytes.data()), bytes.size()))
-                    handle = system.playAt(path, nullptr, "", system.getNewSoundHandle(), origin.x, origin.y, origin.z,
-                        localVolume, cue.pitch, true, 1.f, 16.f, false, false, std::nullopt, cue.looping ? -1 : 0, 1.f);
+                soundPath = "sounds/ysm_bedrock/" + model.localContentKey + "/" + cue.name + (clip.info.opus ? ".wav" : ".ogg");
+                if (clip.readEncoded) {
+                    decode = deferredAudio.request(found->second);
+                    if (!decode) { recordAudio(client, cue, "decode_limit"); continue; }
+                } else {
+                    handle = playRawSound(**engine->mSoundSystem, soundPath, clip.info.opus ? clip.wave : clip.encoded,
+                        origin, localVolume, cue.pitch, cue.looping);
+                }
             }
-            bool playing = engine->isPlayingSound(handle);
-            bool pending = gameSound && handle != UINT64_MAX && !playing;
+            bool playing = handle != UINT64_MAX && engine->isPlayingSound(handle);
+            bool pending = decode || (handle != UINT64_MAX && !playing);
             if (playing || pending) voices.push_back({handle, cue.owner, cue.firstPerson,
                 gameSound ? nullptr : found->second, cue.id, cue.looping, playing, entity,
                 {cue.volume, {origin.x, origin.y, origin.z}, localVolume}, false,
                 gameSound ? gameSound->name : cue.name,
-                source ? std::optional(std::weak_ptr(source)) : std::nullopt, {}});
+                source ? std::optional(std::weak_ptr(source)) : std::nullopt, {}, decode, std::move(soundPath), cue.pitch});
             recordAudio(client, cue, playing ? "playing" : pending ? "pending" : "rejected");
             if (reportedSounds.size() < 16 && reportedSounds.insert(cue.name).second)
                 self->getLogger().info("Animation sound {} source={} handle={} playing={}", cue.name,
@@ -1102,7 +1137,6 @@ public:
         animation.detach(player);
     }
     void dispatchAnimationEffects(IClientInstance& client, Player& player) {
-        updateModelAudio(client);
         std::vector<ParticleCue> particles;
         std::size_t remaining = 4096;
         auto appendParticles = [&](std::vector<ParticleCue> cues) {
@@ -1124,6 +1158,7 @@ public:
         };
         appendEffects(relay.takeEffects(player));
         if (targetRenderingEnabled) appendEffects(targetResources.takeEffects());
+        updateModelAudio(client);
         batchCampfireSmoke(particles);
         dispatchModelParticles(client, particles);
         static auto lastParticleReport = std::chrono::steady_clock::time_point{};
@@ -1542,40 +1577,105 @@ LL_TYPE_INSTANCE_HOOK(PlayerGeometryAliasHook, ll::memory::HookPriority::Normal,
     catch (std::exception const& e) { ll::mod::NativeMod::current()->getLogger().debug("Add-on arm mapping: {}", e.what()); }
     return origin(name, fallback);
 }
+static std::optional<glm::mat4> worldHandSocket(BaseActorRenderContext& context, Actor& actor, bool left, unsigned copy) {
+    auto* rig = actor.getAnimationComponent().tryGetClient();
+    if (!rig || !context.mImpl || copy > 8) return {};
+    static constexpr std::string_view names[][9] = {
+        {"__ysm_world_rightitem", {}, "__ysm_rightitem2", "__ysm_rightitem3", "__ysm_rightitem4", "__ysm_rightitem5", "__ysm_rightitem6", "__ysm_rightitem7", "__ysm_rightitem8"},
+        {"__ysm_world_leftitem", {}, "__ysm_leftitem2", "__ysm_leftitem3", "__ysm_leftitem4", "__ysm_leftitem5", "__ysm_leftitem6", "__ysm_leftitem7", "__ysm_leftitem8"}
+    };
+    auto name = names[left][copy];
+    static thread_local std::array<std::array<int, 9>, 2> indices{};
+    auto& cachedIndex = indices[left][copy];
+    for (auto const& [_, bones] : *rig->mBoneOrientations) {
+        auto* grip = namedPoseBone(bones, name, cachedIndex, [](auto const& bone) -> decltype(auto) {
+            return bone.mName->getString();
+        });
+        if (!grip) continue;
+        auto position = actor.getInterpolatedPosition(context.mFrameAlpha);
+        auto camera = *context.mImpl->mCameraPosition;
+        glm::vec3 relative(position.x - camera.x,
+            position.y + (actor.getFeetPos().y - actor.getPosition().y) - camera.y, position.z - camera.z);
+        return handLocatorInWorld(relative, actor.getInterpolatedBodyYaw(context.mFrameAlpha), *grip->mMatrix->_m);
+    }
+    return {};
+}
+struct WorldItemPose {
+    static inline thread_local WorldItemPose* current = nullptr;
+    Item const* item;
+    OrdinaryHandModel kind;
+    glm::mat4 world;
+    bool applied = false;
+};
+
 // The engine chooses the ordinary item layer independently of attachables.
-LL_TYPE_INSTANCE_HOOK(OrdinaryItemHook, ll::memory::HookPriority::Normal, ItemInHandRenderer,
+LL_TYPE_INSTANCE_HOOK(OrdinaryItemHook, ll::memory::HookPriority::Highest, ItemInHandRenderer,
     &ItemInHandRenderer::renderItem, void, BaseActorRenderContext& context, Actor& actor, ItemStack const& item,
     bool fromJson, ItemContextFlags flags, bool asIs, bool mainHand) {
     struct Restore {
-        ActorDrawScope::ItemPose const* previous;
-        ~Restore() { ActorDrawScope::renderingItem = previous; }
-    } restore{std::exchange(ActorDrawScope::renderingItem, nullptr)};
-    std::optional<ActorDrawScope::ItemPose> current;
-    auto* frame = ActorDrawScope::frame;
+        WorldItemPose* previous;
+        ~Restore() { WorldItemPose::current = previous; }
+    } restore{std::exchange(WorldItemPose::current, nullptr)};
+    auto draw = [&] { origin(context, actor, item, fromJson, flags, asIs, mainHand); };
     auto bits = static_cast<unsigned>(flags);
-    constexpr auto inWorldHand = static_cast<unsigned>(ItemContextFlags::WorldPass) | static_cast<unsigned>(ItemContextFlags::InHand);
-    constexpr auto excluded = static_cast<unsigned>(ItemContextFlags::FirstPersonPass) | static_cast<unsigned>(ItemContextFlags::UIPass);
-    if (!fromJson && !asIs && frame && frame->data.mActor == &actor && (bits & inWorldHand) == inWorldHand && !(bits & excluded)) {
-        auto const& pose = frame->itemPoses[mainHand ? 0 : 1];
-        if (pose && pose->item == item.mItem.get()) {
-            // Nested setup can refresh the frame's slot before this draw ends.
-            current = *pose;
-            ActorDrawScope::renderingItem = &*current;
+    auto& mod = Mod::getInstance();
+    if (!(bits & static_cast<unsigned>(ItemContextFlags::InHand)) || (bits & static_cast<unsigned>(ItemContextFlags::FirstPersonPass))
+        || !item.mItem || !mod.hasPlayerModel(actor)) return draw();
+    auto const& id = item.mItem->mFullName->getString();
+    auto slot = mainHand ? AttachableSlotIndex::CarriedItem : AttachableSlotIndex::OffhandItem;
+    if (bits & static_cast<unsigned>(ItemContextFlags::UIPass)) {
+        if (id.starts_with("minecraft:") && !mod.handDrawMask(actor, slot, true)) return;
+        return draw();
+    }
+    if (!(bits & static_cast<unsigned>(ItemContextFlags::WorldPass))) return draw();
+    if (mainHand && tacz::enabled() && tacz::usesNativeGunSocket(id)) {
+        auto mask = mod.handDrawMask(actor, slot, false);
+        if (!mask) return;
+        if (auto grip = worldHandSocket(context, actor, false, defaultAttachableGrip(actor, slot, mask))) {
+            auto& stack = context.mScreenContext.camera.worldMatrixStack.get();
+            struct RestoreStack {
+                MatrixStack& stack;
+                glm::mat4 previous;
+                ~RestoreStack() { *stack.getTop()._m = previous; }
+            } restoreStack{stack, *stack.top()._m};
+            *stack.getTop()._m = taczStackAtGrip(*grip);
+            return draw();
+        }
+        return draw();
+    }
+    if (fromJson || asIs || !id.starts_with("minecraft:")) return draw();
+    auto mask = mod.handDrawMask(actor, slot, false);
+    if (!mask) return; // The model hides the vanilla item, e.g. while displaying its own staff.
+    auto kind = ordinaryHandModel(id, item.mBlock != nullptr, item.mItem->isHandEquipped());
+    if (kind == OrdinaryHandModel::None) return draw();
+    bool drawn = false;
+    for (unsigned visible = mask & 0xffu; visible; visible &= visible - 1) {
+        unsigned bit = static_cast<unsigned>(std::countr_zero(visible));
+        if (auto grip = worldHandSocket(context, actor, !mainHand, bit ? bit + 1 : 0)) {
+            auto pixels = glm::scale(*grip, glm::vec3(1.f / 16.f));
+            WorldItemPose pose{item.mItem.get(), kind, ordinaryItemAtGrip(pixels, kind, !mainHand)};
+            WorldItemPose::current = &pose;
+            draw();
+            WorldItemPose::current = nullptr;
+            // A special renderer may draw without using the stock transform. It already drew once.
+            if (!pose.applied) return;
+            drawn = true;
         }
     }
-    origin(context, actor, item, fromJson, flags, asIs, mainHand);
+    if (!drawn) draw(); // No live rig yet during a skin/renderer transition.
 }
 LL_TYPE_INSTANCE_HOOK(OrdinaryTransformHook, ll::memory::HookPriority::Normal, ItemInHandRenderer,
     &ItemInHandRenderer::_applyDefaultItemTransforms, void, MatrixStack::MatrixStackRef& world,
     ItemStack const& item, bool inHand, BlockType const* block, BlockShape shape, ItemRenderCall const* call,
     float heldScale, bool fromJson) {
     origin(world, item, inHand, block, shape, call, heldScale, fromJson);
-    auto const* pose = ActorDrawScope::renderingItem;
+    auto* pose = WorldItemPose::current;
     if (!pose || pose->item != item.mItem.get() || !inHand || fromJson || heldScale != 1.f) return;
     if (pose->kind == OrdinaryHandModel::Block && (!block || shape != BlockShape::Block)) return;
     *world.mat->_m = pose->world;
+    pose->applied = true;
 }
-LL_TYPE_INSTANCE_HOOK(FirstPersonHook, ll::memory::HookPriority::Normal, ItemInHandRenderer,
+LL_TYPE_INSTANCE_HOOK(FirstPersonHook, ll::memory::HookPriority::Highest, ItemInHandRenderer,
     &ItemInHandRenderer::renderFirstPerson, void, BaseActorRenderContext& context, Matrix const& projection, ItemContextFlags flags) {
     auto bits = static_cast<unsigned>(flags);
     bool handPass = (bits & static_cast<unsigned>(ItemContextFlags::FirstPersonPass)) != 0;
@@ -1915,6 +2015,7 @@ static std::unique_ptr<TargetSpawnHooks> targetSpawnHooks;
 static std::unique_ptr<EntityStorageHooks> entityStorageHooks;
 static std::unique_ptr<ArrowDamageHooks> arrowDamageHooks;
 static void installHooks() {
+    installGunArmHooks();
     hooks = std::make_unique<Hooks>();
 #ifdef YSM_COMPARE_EQUIPMENT
     installEquipmentEvaluation();
@@ -1944,6 +2045,7 @@ static void installHooks() {
     if (supported) surfaceHooks = std::make_unique<SurfaceHooks>();
 }
 static void removeHooks() {
+    removeGunArmHooks();
 #ifdef YSM_COMPARE_EQUIPMENT
     removeEquipmentEvaluation();
 #endif

@@ -15,7 +15,7 @@ YsmBedrock is an unofficial Windows client port of [Yes Steve Model](https://git
 ### Requirements
 
 - Windows x64 and Minecraft Bedrock Edition **1.26.60.05**.
-- Version **0.29.48** is built with LeviLamina Client **26.60.12**. [Get LeviLamina Client](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.12) · [Client compatibility notes (Chinese)](docs/LeviLamina-26.60.12.md)
+- The **0.29.49** packages listed below require LeviLamina Client **26.60.13**. [Get LeviLamina Client](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
 
 ### Features
 
@@ -34,15 +34,15 @@ Version **0.29.47** improves performance with complex models and maps YSM arms t
 
    | Launcher | Package |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.48.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.48-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.49-LL26.60.13.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.49-LL26.60.13-BedrockBoot.zip` |
 
 3. Enter a world, press `Alt+Y` to open the model library, and select **Equip Model** after choosing a model.
 4. Press `Z` to open the emote wheel.
 
-In the December 4 test build, **Local Settings → Controls & Compatibility** lets you rebind both shortcuts and shows which TaCZ interface is available. TaCZ 1.2.0-beta.1 provides native third-person arm poses. Playing a model’s authored aim, fire and reload clips also requires a TaCZ build with the v1 animation interface and a model containing the corresponding clips.
+In 0.29.49, **Local Settings → Controls & Compatibility** lets you rebind both shortcuts and shows which TaCZ interface is available. TaCZ 1.2.0-beta.1 provides native third-person arm poses. Playing a model’s authored aim, fire and reload clips also requires a TaCZ build with the v1 animation interface and a model containing the corresponding clips.
 
-TaCZ also uses `Z` for weapon customization by default. If both menus open, rebind the YSM wheel or TaCZ’s customization key. The v1 interface exposes remote aiming, while fire and reload state are available for the local player.
+TaCZ also uses `Z` for weapon customization by default. If both menus open, rebind the YSM wheel or TaCZ’s customization key. With 0.29.49 on both clients, YSM sends the shooter's v1 fire and reload state through the room. Observers play the matching clips for the equipped gun. Joining a room during a reload skips the old one-shot.
 
 For each pose or action, the adapter first looks for the model’s clip for that gun, then its weapon category. Recoil and reload use a separate one-shot channel so later keyframes can play after a shot. Models can override this channel with `player.fire`. [Java YSM’s TaCZ adapter](https://github.com/YesSteveModel/YesSteveModel/blob/3ec7068136f9a6a07d0eb227d69b20b8bcc00d85/src/main/java/com/elfmcys/ysm/client/compat/tacz/TacCompatInner.java)
 
@@ -80,7 +80,7 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 ### 环境要求
 
 - Windows x64 和 Minecraft 基岩版 **1.26.60.05**。
-- **0.29.48** 使用 LeviLamina 客户端 **26.60.12** 构建。[获取 LeviLamina 客户端](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.12) · [客户端接口适配记录](docs/LeviLamina-26.60.12.md)
+- 下表中的 **0.29.49** 安装包需要 LeviLamina 客户端 **26.60.13**。[获取 LeviLamina 客户端](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
 
 ### 主要功能
 
@@ -99,15 +99,15 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 
    | 启动器 | 安装包 |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.48.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.48-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.49-LL26.60.13.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.49-LL26.60.13-BedrockBoot.zip` |
 
 3. 进入世界后按 `Alt+Y` 打开模型库，选中模型后点「穿戴此模型」。
 4. 按 `Z` 打开动作转盘。
 
-12 月 4 日测试版可以在「本地设置 → 按键与兼容」里修改这两个快捷键，并查看 TaCZ 的接口状态。TaCZ 1.2.0-beta.1 提供第三人称原生手臂姿态。要播放模型作者制作的瞄准、开火和换弹动作，还需要提供 v1 动作接口的 TaCZ，以及包含对应动作的模型。
+0.29.49 可以在「本地设置 → 按键与兼容」里修改这两个快捷键，并查看 TaCZ 的接口状态。TaCZ 1.2.0-beta.1 提供第三人称原生手臂姿态。要播放模型作者制作的瞄准、开火和换弹动作，还需要提供 v1 动作接口的 TaCZ，以及包含对应动作的模型。
 
-TaCZ 的枪械改装默认也用 `Z`。如果两个菜单一起打开，可以给 YSM 转盘或 TaCZ 改装换一个按键。v1 接口提供远端玩家的瞄准状态，开火和换弹状态则仅对本机玩家开放。
+TaCZ 的枪械改装默认也用 `Z`。如果两个菜单一起打开，可以给 YSM 转盘或 TaCZ 改装换一个按键。双方使用 0.29.49 时，YSM 会把射手本机 v1 接口读到的开火和换弹状态通过房间同步。旁观者按射手当前装备的枪播放对应动作。换弹途中进房会跳过这次已经开始的动作。
 
 每次选择姿势或动作时，适配层先找模型为这把枪制作的动画，再找同类枪械的通用动画。后坐和换弹在独立通道播放，射击冷却结束后仍能播到末尾。模型作者可以用 `player.fire` 自定义这个通道。[Java YSM 的 TaCZ 适配源码](https://github.com/YesSteveModel/YesSteveModel/blob/3ec7068136f9a6a07d0eb227d69b20b8bcc00d85/src/main/java/com/elfmcys/ysm/client/compat/tacz/TacCompatInner.java)
 
@@ -135,6 +135,12 @@ TaCZ 的枪械改装默认也用 `Z`。如果两个菜单一起打开，可以�
 - [历史版本](https://github.com/XiaViolet/YsmBedrock/releases) · [提交问题](https://github.com/XiaViolet/YsmBedrock/issues)
 
 反馈问题时，请附上 Minecraft、LeviLamina 和 YsmBedrock 的版本，以及复现步骤。
+
+### 0.29.49
+
+Alice’s bow and trident impacts now show the dark core inside the glowing rim. Blocking a hit with a shield triggers the model’s shield reaction.
+
+临战爱丽丝的弓箭和三叉戟命中后能看到光环内的暗色核心。用盾牌成功挡住攻击时，会播放模型的「盾击」动作。
 
 ### 0.29.48
 LeviMC auto-install requires LeviLamina Client 26.60.10 or newer. This is an installation rule, not a guarantee for untested game or loader versions. Game binaries are unchanged from 0.29.47; runtime testing was on Minecraft 1.26.60.05 with LeviLamina Client 26.60.12.

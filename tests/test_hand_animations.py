@@ -8,6 +8,23 @@ from test_import import EXE, SAMPLE
 
 
 class HandAnimationTests(unittest.TestCase):
+    def test_equipment_arm_owner_after_pickup_and_switching_addons(self):
+        gun = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
+        addon = {'id': 'example:wrench'}
+        rifle = {'type': 'rifle', 'gun_id': 'tacz:ak47'}
+        clips = {'tac:hold:rifle': {}}
+        def held(main, off=None, **state):
+            return dict(items=[main, off or {}], **state)
+        frames = [held(gun, addon, tacz_state=rifle), held({}), held({}, addon),
+                  held(gun, addon), held(gun, addon, tacz_state=rifle),
+                  held(gun, addon, tacz_state=rifle, native_tacz_arms=False),
+                  held(gun, addon, tacz_state={'type': 'pistol'}, native_tacz_arms=False),
+                  held(addon), held({'id': 'minecraft:wooden_sword'})]
+        rows = self.run_frames(clips, [dict(frame, time=i / 10) for i, frame in enumerate(frames)])
+        self.assertEqual([r['equipment_arm_source'] for r in rows],
+                         ['model', 'model', 'addon', 'tacz_native', 'model', 'model', 'model', 'addon', 'model'])
+        self.assertTrue(rows[4]['authored_gun_pose'])
+
     def test_java_tacz_specific_clip_matches_the_current_pose_and_crawl_speed(self):
         item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
         gun = {'gun_id': 'tacz:ak47', 'type': 'smg', 'aim': 1, 'fire_cooldown_ms': 80}
@@ -66,6 +83,27 @@ class HandAnimationTests(unittest.TestCase):
         del clips['tac:aim:rifle']
         self.assertEqual(names(dict(frame, using_hand=-1)), ['tac:hold$tacz:ak47', 'tac:fire:rifle'])
         self.assertEqual(names(dict(frame, items=[{'id': 'example:custom'}], using_hand=-1)), [])
+
+    def test_partial_gun_clips_only_own_an_arm_pose_they_can_play(self):
+        item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
+        clips = {'tac:hold:pistol': {}, 'tac:reload:rifle': {'animation_length': .3}}
+        def frame(t, family, **state):
+            return dict(time=t, items=[item], tacz_state=dict(type=family, **state))
+        rows = self.run_frames(clips, [frame(0, 'rifle'), frame(.1, 'rifle', reloading=True),
+                                      frame(.6, 'rifle'), frame(.7, 'rifle'), frame(1, 'pistol')])
+        self.assertEqual([row['authored_gun_pose'] for row in rows], [False, True, True, False, True])
+
+    def test_author_gun_actions_take_precedence_over_merged_defaults(self):
+        item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
+        defaults = ['tac:hold:rifle', 'tac:reload:rifle']
+        clips = dict.fromkeys(defaults, {})
+        clips['tac:reload'] = {'animation_length': .3}
+        frames = [dict(time=t, items=[item], tacz_state=dict(type='rifle', reloading=reload))
+                  for t, reload in [(0, False), (.1, True), (.6, False), (.7, False)]]
+        rows = self.run_frames(clips, frames, fallbacks=defaults)
+        self.assertEqual(rows[0]['layers'][0]['name'], 'tac:hold:rifle')
+        self.assertEqual(rows[1]['layers'][-1]['name'], 'tac:reload')
+        self.assertEqual([row['authored_gun_pose'] for row in rows], [False, True, True, False])
 
     def run_frames(self, clips, frames, origin='', fallbacks=()):
         with tempfile.TemporaryDirectory() as folder:

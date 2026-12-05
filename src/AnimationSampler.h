@@ -53,6 +53,7 @@ struct AnimationLayer {
     bool finishEvents = false;
     AnimationLoop loop = AnimationLoop::Authored;
     std::optional<AnimationEventPosition> eventPosition = {};
+    bool seekOnStart = false, skipPastEvents = false;
 };
 struct AnimationClipInfo { double length; bool loop, hold; };
 struct AnimationTimelineCursor {
@@ -152,6 +153,7 @@ public:
     }
     bool hasNonemptyClip(std::string const& name) const;
     std::size_t unsupportedChannels() const { return unsupported; }
+    std::size_t compileFailures() const { return unsupported + functions->compileDiagnostics().size(); }
     std::vector<std::string> const& compileDiagnostics() const { return diagnostics; }
     static std::string normalized(std::string name);
     static Json report(Pose const& pose);

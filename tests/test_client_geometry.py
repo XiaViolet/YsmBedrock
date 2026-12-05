@@ -13,12 +13,12 @@ class ClientGeometryTests(unittest.TestCase):
     def test_default_item_renderer_uses_tool_mace_and_cube_display(self):
         identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
         ids = ['minecraft:diamond_sword', 'minecraft:mace', 'minecraft:stone',
-               'minecraft:trident', 'other:diamond_sword', 'minecraft:wooden_spear']
-        cases = [dict(target=identity, ordinary=name, block=name == 'minecraft:stone') for name in ids]
+               'minecraft:saddle', 'minecraft:stick', 'minecraft:trident', 'other:diamond_sword', 'minecraft:wooden_spear']
+        cases = [dict(target=identity, ordinary=name, block=name == 'minecraft:stone', hand_equipped=name.endswith('_sword')) for name in ids]
         poses = json.loads(subprocess.check_output([str(EXE), '--hand-slot-bindings', json.dumps(cases)]))
-        self.assertEqual(poses[3:], [None]*3)
-        for pose, centre, expected, length in zip(poses, ((8,.5,8),(8,.5,8),(0,0,0)),
-                ((0,.5,-5.6),(0,0,-5.6),(0,1,-4.1)), (.85,1,6)):
+        self.assertEqual(poses[5:], [None]*3)
+        for pose, centre, expected, length in zip(poses, ((8,.5,8),(8,.5,8),(0,0,0),(8,.5,8),(8,.5,8)),
+                ((0,.5,-5.6),(0,0,-5.6),(0,1,-4.1),(0,0,-4.6),(0,.5,-5.6)), (.85,1,6,.55,.85)):
             for axis in range(3):
                 actual = sum(pose[4*c+axis]*v for c,v in enumerate([*centre,1]))
                 self.assertAlmostEqual(actual, expected[axis], places=4)

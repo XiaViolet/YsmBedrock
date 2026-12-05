@@ -15,12 +15,19 @@ struct HandItem {
     bool taczGun = false;
     int maxDurability = 0, damage = 0;
     std::map<std::string, int> enchantments;
+    std::string taczGunId;
+    bool isAddon() const { return !id.empty() && !id.starts_with("minecraft:"); }
     bool isLance() const { return category == "lance" || category == "melee_spear"; }
     bool matchesAnimationCategory(std::string_view value) const {
         return category == value || useAction == value || (isLance() && (value == "lance" || value == "melee_spear"));
     }
 };
 void adaptBedrockHandItem(HandItem& item);
+enum class EquipmentArmSource { Model, NativeTacz, Addon };
+NLOHMANN_JSON_SERIALIZE_ENUM(EquipmentArmSource, {
+    {EquipmentArmSource::Model, "model"}, {EquipmentArmSource::NativeTacz, "tacz_native"},
+    {EquipmentArmSource::Addon, "addon"}
+})
 struct HandInput {
     struct Mount {
         std::string id, legacyAnimation;
@@ -67,12 +74,15 @@ class HandAnimationController {
     bool taczWasReloading = false;
     int previousGunCooldown = 0;
     bool hasGunClips = false;
+    bool authoredGunPose = false;
     std::string select(std::string const& prefix, HandItem const& item, bool holding) const;
     std::string firstGunClip(std::vector<std::string> const& candidates) const;
     void choose(Playback& playback, std::string name, std::string identity, bool reload = false);
 public:
     explicit HandAnimationController(Json const& animations);
     std::vector<AnimationLayer> update(double time, HandInput const& input, AnimationSampler const& sampler);
+    bool ownsGunPose() const { return authoredGunPose; }
+    EquipmentArmSource equipmentArmSource(HandInput const& input, bool nativeTaczArms) const;
     bool usesNativeSpearPose() const { return nativeSpearPose; }
 };
 }

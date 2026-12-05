@@ -20,6 +20,7 @@
 #include "ll/api/memory/Symbol.h"
 #include "NativeBoneVisual.h"
 #include "RenderSpace.h"
+#include "ShieldBlockReaction.h"
 #include "YsmUi.h"
 #include "mc/client/game/IClientInstance.h"
 #include "mc/client/options/IOptionRegistry.h"
@@ -164,6 +165,7 @@ struct AnimationState {
     AnimationControllers controllers;
     AnimationControllers armControllers;
     HandInput handInput;
+    ShieldBlockReaction shieldBlock;
     std::vector<AnimationLayer> handLayers;
     std::set<std::string> handAnimationsSeen;
     Json lastMaceSwing = Json::array();
@@ -253,14 +255,21 @@ struct AnimationState {
     RoamingPayload pendingRoaming;
     bool roamingInitialized = false;
     double logicalTime = -1, armTime = -1, armEpoch = -1;
+    std::size_t inputFrame = std::numeric_limits<std::size_t>::max(), nativeInputSamples = 0;
+    JavaElytraInput peerElytra;
+    struct WingSample { bool equipped, gliding, crouching; Triple velocity; };
+    std::optional<WingSample> pendingBodyWing;
     std::size_t sampledFrame = std::numeric_limits<std::size_t>::max();
     double stateTime = 0;
     std::set<int> pressedKeys;
     std::map<std::string, std::string> modVersions;
     std::atomic<bool> inGame = false;
     std::atomic<bool> remote = false;
+    ExtraPlayback extraPlayback = ExtraPlayback::Local;
     std::optional<unsigned> peerFlight;
     std::optional<PlayerLocomotion> peerMotion;
+    tacz::GunPublisher gunPublisher;
+    tacz::GunObserver gunObserver;
     std::map<std::string,float> receivedFormValues;
     Json lastObservation = nullptr;
     std::size_t startupFirstPersonPasses = 0;
@@ -771,130 +780,146 @@ public:
             }
         } else {
         if (firstPerson) ++data->handCalls; else ++data->bodyCalls;
-        auto hands = handInput(*player, data->preview.empty());
-        auto frameAlpha = params.mBaseActorRenderContext ? params.mBaseActorRenderContext->mFrameAlpha : 0.0f;
-        auto animationNow = data->paused ? data->pauseStarted : now;
-        double parallelTime = std::chrono::duration<double>(animationNow - data->created).count();
-        auto preHand = FirstPersonRenderScope::isActive() && data->preHandAngles ? &*data->preHandAngles : nullptr;
-        auto nextInput = entityInput(*player, frameAlpha, hands, parallelTime, preHand);
-        if (auto render = params.mBaseActorRenderContext; render && !data->remote)
-            nextInput.viewPerspective = std::clamp(render->mClientInstance.getOptions().getPlayerViewPerspective(), 0, 2);
-        if (!data->remote) {
-            std::scoped_lock lock(elytraInputMutex);
-            nextInput.elytraRotationZ = nativeElytraInput.sample(nativeInputFrame.load(),
-                !firstPerson && !data->paused && data->hasElytraLocator, hands.equipment("chest").id == "minecraft:elytra",
-                nextInput.gliding, nextInput.crouching, nextInput.velocity);
-        }
-        if (data->peerFlight) {
-            nextInput.flying = (*data->peerFlight & 1u) != 0;
-            nextInput.gliding = (*data->peerFlight & 2u) != 0;
-        }
-        if(data->peerMotion){
-            auto const& m=*data->peerMotion;
-            nextInput.onGround=m.onGround;
-            nextInput.sprinting=m.sprinting;
-            nextInput.ownerGroundSpeed=m.groundSpeed;
-            nextInput.walkAnimationSpeed=m.walkSpeed;
-            nextInput.playerAxes=m.axes;
-        }
-        current = nextInput.mainAnimation();
-        hands.sprinting = nextInput.onGround && nextInput.sprinting;
-        if (current == "climb") hands.crawl = tacz::CrawlPose::Moving;
-        else if (current == "climbing") hands.crawl = tacz::CrawlPose::Still;
-        if (!data->preview.empty()) current = data->preview;
-        bool changed = current != data->state;
-        if (data->sampledFrame != data->renderFrames && (changed || data->cachedPose.values().empty()
-            || (!data->paused && now - data->lastSample >= std::chrono::duration<double>(1.0 / 120)))) {
-            firstState = !data->diagnostics.empty() && data->observedStates.insert(current).second;
-            if (changed) { data->state = current; data->epoch = animationNow; }
-            seconds = std::chrono::duration<double>(animationNow - data->epoch).count();
-            data->stateTime = seconds;
-            data->sampledFrame = data->renderFrames;
-            ++data->mainUpdates;
-            auto logicStarted = std::chrono::steady_clock::now();
-            auto& context = data->evaluation.expressions;
-            context.localSync = !data->preview.empty();
-            context.pressedKeys = data->pressedKeys;
-            context.keyboardEnabled = data->inGame;
-            if (context.modVersions != data->modVersions) context.modVersions = data->modVersions;
-            auto& queries = context.queries;
-            queries["ysm.texture_name"] = data->textureName;
-            hands.armorValue = player->getArmorValue();
-            static HashedString const shieldId("minecraft:shield");
-            if (auto shield = player->getLevel().getItemRegistry().lookupByNameNoAlias(shieldId); shield)
-                hands.shieldBlockCooldown = player->isItemOnCooldown(shield->getCooldownCategory());
-            data->handInput = std::move(hands);
-            data->logicalTime = parallelTime;
-            data->weatherSnapshot = sampleNativeSceneQueries(nextInput, *player, params.mBaseActorRenderContext);
-            bool inputChanged = !data->diagnostics.empty() && (data->motionChanges.empty() || nextInput.moveInput != data->entitySnapshot.moveInput
-                || nextInput.nativeMoveInputAvailable != data->entitySnapshot.nativeMoveInputAvailable);
-            data->entitySnapshot = nextInput;
-            data->entityQueries.bind(context, data->entitySnapshot);
-            NativeBlockQueryScope blocks(context, *player);
-            if (inputChanged) {
-                if (data->motionChanges.size() >= 32) data->motionChanges.erase(data->motionChanges.begin());
-                data->motionChanges.push_back({{"tick", nextInput.tick}, {"time", parallelTime},
-                    {"available", nextInput.nativeMoveInputAvailable}, {"move_input", nextInput.moveInput},
-                    {"velocity", nextInput.velocity}, {"yya", context.read("ysm.yya").number()}});
+        bool drawWing = !firstPerson && !data->paused && data->hasElytraLocator;
+        if (data->inputFrame != data->renderFrames) {
+            data->inputFrame = data->renderFrames;
+            ++data->nativeInputSamples;
+            data->pendingBodyWing.reset();
+            auto hands = handInput(*player, data->preview.empty());
+            if (!data->remote && data->preview.empty()) data->gunPublisher.observe(hands.gun, now);
+            auto frameAlpha = params.mBaseActorRenderContext ? params.mBaseActorRenderContext->mFrameAlpha : 0.0f;
+            auto animationNow = data->paused ? data->pauseStarted : now;
+            double parallelTime = std::chrono::duration<double>(animationNow - data->created).count();
+            auto preHand = FirstPersonRenderScope::isActive() && data->preHandAngles ? &*data->preHandAngles : nullptr;
+            auto nextInput = entityInput(*player, frameAlpha, hands, parallelTime, preHand);
+            if (auto render = params.mBaseActorRenderContext; render && !data->remote)
+                nextInput.viewPerspective = std::clamp(render->mClientInstance.getOptions().getPlayerViewPerspective(), 0, 2);
+            if (data->peerFlight) {
+                nextInput.flying = (*data->peerFlight & 1u) != 0;
+                nextInput.gliding = (*data->peerFlight & 2u) != 0;
             }
-            data->lastSample = now;
-            data->handLayers = data->hands.update(parallelTime, data->handInput, data->sampler);
-            if (!data->diagnostics.empty()) for (auto const& layer : data->handLayers) data->handAnimationsSeen.insert(layer.name);
-            double extraTime = data->extra.name.empty() ? 0 : std::chrono::duration<double>(animationNow - data->extraEpoch).count();
-             
-             
-             
-            auto sampledPose = data->controllers.samplePlayer(data->sampler, current, seconds, parallelTime,
-                data->evaluation, data->handInput, data->handLayers, data->extra.name, extraTime);
-            if (!data->diagnostics.empty()) {
-                 
-                auto const& hand = data->handInput;
-                bool maceSwing = hand.swingingHand == 0 && hand.items[0].id == "minecraft:mace";
-                bool startedSwing = maceSwing && (!data->samplingMaceSwing || hand.swingProgress < data->lastMaceProgress);
-                if (startedSwing) data->lastMaceSwing = Json::array();
-                if ((maceSwing && data->lastMaceSwing.size() < 12) || (!maceSwing && data->samplingMaceSwing)) {
-                    Json layers = Json::array(), visibility = Json::object();
-                    for (auto const& layer : data->handLayers) layers.push_back(layer.name);
-                    for (auto const& [name, bone] : sampledPose) {
-                        auto old = data->cachedPose.values().find(name);
-                        bool hidden = bone.scale == Triple{};
-                        bool wasHidden = old != data->cachedPose.values().end() && old->second.scale == Triple{};
-                        if (hidden != wasHidden && visibility.size() < 64) visibility[name] = !hidden;
+            if(data->peerMotion){
+                auto const& m=*data->peerMotion;
+                nextInput.onGround=m.onGround;
+                nextInput.sprinting=m.sprinting;
+                nextInput.ownerGroundSpeed=m.groundSpeed;
+                nextInput.walkAnimationSpeed=m.walkSpeed;
+                nextInput.playerAxes=m.axes;
+            }
+            const AnimationState::WingSample wing{hands.equipment("chest").id == "minecraft:elytra",
+                nextInput.gliding, nextInput.crouching, nextInput.velocity};
+            if (data->remote) {
+                nextInput.elytraRotationZ = data->peerElytra.sample(data->renderFrames, drawWing,
+                    wing.equipped, wing.gliding, wing.crouching, wing.velocity);
+            } else {
+                std::scoped_lock lock(elytraInputMutex);
+                nextInput.elytraRotationZ = nativeElytraInput.sample(nativeInputFrame.load(), drawWing,
+                    wing.equipped, wing.gliding, wing.crouching, wing.velocity);
+                // The first-person pass may precede the body's wing-layer pass.
+                if (firstPerson && wing.equipped && data->hasElytraLocator && !data->paused) data->pendingBodyWing = wing;
+            }
+            current = nextInput.mainAnimation();
+            hands.sprinting = nextInput.onGround && nextInput.sprinting;
+            if (current == "climb") hands.crawl = tacz::CrawlPose::Moving;
+            else if (current == "climbing") hands.crawl = tacz::CrawlPose::Still;
+            if (!data->preview.empty()) current = data->preview;
+            bool changed = current != data->state;
+            if (data->sampledFrame != data->renderFrames && (changed || data->cachedPose.values().empty()
+                || (!data->paused && now - data->lastSample >= std::chrono::duration<double>(1.0 / 120)))) {
+                firstState = !data->diagnostics.empty() && data->observedStates.insert(current).second;
+                if (changed) { data->state = current; data->epoch = animationNow; }
+                seconds = std::chrono::duration<double>(animationNow - data->epoch).count();
+                data->stateTime = seconds;
+                data->sampledFrame = data->renderFrames;
+                ++data->mainUpdates;
+                auto logicStarted = std::chrono::steady_clock::now();
+                auto& context = data->evaluation.expressions;
+                context.localSync = !data->preview.empty();
+                context.pressedKeys = data->pressedKeys;
+                context.keyboardEnabled = data->inGame;
+                if (context.modVersions != data->modVersions) context.modVersions = data->modVersions;
+                auto& queries = context.queries;
+                queries["ysm.texture_name"] = data->textureName;
+                hands.armorValue = player->getArmorValue();
+                hands.shieldBlockCooldown = data->shieldBlock.sample(nextInput.tick,
+                    player->getStatusFlag(ActorFlags::BlockedUsingShield) || player->getStatusFlag(ActorFlags::BlockedUsingDamagedShield),
+                    player->mBlockedUsingShieldTimeStamp, player->mBlockedUsingDamagedShieldTimeStamp);
+                if (data->remote && hands.items[0].taczGun && tacz::clipsEnabled()) {
+                    if (auto gun = data->gunObserver.sample(hands.items[0].taczGunId, now)) hands.gun = std::move(gun);
+                }
+                data->handInput = std::move(hands);
+                data->logicalTime = parallelTime;
+                data->weatherSnapshot = sampleNativeSceneQueries(nextInput, *player, params.mBaseActorRenderContext);
+                bool inputChanged = !data->diagnostics.empty() && (data->motionChanges.empty() || nextInput.moveInput != data->entitySnapshot.moveInput
+                    || nextInput.nativeMoveInputAvailable != data->entitySnapshot.nativeMoveInputAvailable);
+                data->entitySnapshot = nextInput;
+                data->entityQueries.bind(context, data->entitySnapshot);
+                NativeBlockQueryScope blocks(context, *player);
+                if (inputChanged) {
+                    if (data->motionChanges.size() >= 32) data->motionChanges.erase(data->motionChanges.begin());
+                    data->motionChanges.push_back({{"tick", nextInput.tick}, {"time", parallelTime},
+                        {"available", nextInput.nativeMoveInputAvailable}, {"move_input", nextInput.moveInput},
+                        {"velocity", nextInput.velocity}, {"yya", context.read("ysm.yya").number()}});
+                }
+                data->lastSample = now;
+                data->handLayers = data->hands.update(parallelTime, data->handInput, data->sampler);
+                if (!data->diagnostics.empty()) for (auto const& layer : data->handLayers) data->handAnimationsSeen.insert(layer.name);
+                double extraTime = data->extra.name.empty() ? 0 : std::chrono::duration<double>(animationNow - data->extraEpoch).count();
+
+
+
+                auto sampledPose = data->controllers.samplePlayer(data->sampler, current, seconds, parallelTime,
+                    data->evaluation, data->handInput, data->handLayers, data->extra.name, std::max(0.0, extraTime),
+                    false, data->extraPlayback, data->extra.serial);
+                if (!data->diagnostics.empty()) {
+
+                    auto const& hand = data->handInput;
+                    bool maceSwing = hand.swingingHand == 0 && hand.items[0].id == "minecraft:mace";
+                    bool startedSwing = maceSwing && (!data->samplingMaceSwing || hand.swingProgress < data->lastMaceProgress);
+                    if (startedSwing) data->lastMaceSwing = Json::array();
+                    if ((maceSwing && data->lastMaceSwing.size() < 12) || (!maceSwing && data->samplingMaceSwing)) {
+                        Json layers = Json::array(), visibility = Json::object();
+                        for (auto const& layer : data->handLayers) layers.push_back(layer.name);
+                        for (auto const& [name, bone] : sampledPose) {
+                            auto old = data->cachedPose.values().find(name);
+                            bool hidden = bone.scale == Triple{};
+                            bool wasHidden = old != data->cachedPose.values().end() && old->second.scale == Triple{};
+                            if (hidden != wasHidden && visibility.size() < 64) visibility[name] = !hidden;
+                        }
+                        for (auto const& [name, bone] : data->cachedPose.values())
+                            if (bone.scale == Triple{} && !sampledPose.contains(name) && visibility.size() < 64) visibility[name] = true;
+                        data->lastMaceSwing.push_back({{"time", parallelTime}, {"tick", nextInput.tick},
+                            {"swinging", maceSwing}, {"item", hand.items[0].id}, {"category", hand.items[0].category},
+                            {"layers", layers}, {"swing_states", data->controllers.swingStates()},
+                            {"grips_before", data->geometry.visibleHandMasks(data->cachedPose.values())},
+                            {"grips_after", data->geometry.visibleHandMasks(sampledPose)}, {"local_visibility_changes", visibility}});
                     }
-                    for (auto const& [name, bone] : data->cachedPose.values())
-                        if (bone.scale == Triple{} && !sampledPose.contains(name) && visibility.size() < 64) visibility[name] = true;
-                    data->lastMaceSwing.push_back({{"time", parallelTime}, {"tick", nextInput.tick},
-                        {"swinging", maceSwing}, {"item", hand.items[0].id}, {"category", hand.items[0].category},
-                        {"layers", layers}, {"swing_states", data->controllers.swingStates()},
-                        {"grips_before", data->geometry.visibleHandMasks(data->cachedPose.values())},
-                        {"grips_after", data->geometry.visibleHandMasks(sampledPose)}, {"local_visibility_changes", visibility}});
+                    data->samplingMaceSwing = maceSwing;
+                    data->lastMaceProgress = hand.swingProgress;
                 }
-                data->samplingMaceSwing = maceSwing;
-                data->lastMaceProgress = hand.swingProgress;
+                data->cachedPose.replace(std::move(sampledPose), data->compiled->bodyLayout);
+                data->awaitingFormPose = false;
+
+
+                if (context.failures == context.frameFailures)
+                    if (auto delta = projectRoamingArm(*context.roaming, *data->armEvaluation.expressions.roaming)) {
+
+
+                        for (auto const& [name, value] : *delta) data->pendingRoaming[name] = value;
+                        ++data->roamingProjections;
+                    }
+                data->logicCpu.record(logicStarted);
             }
-            data->cachedPose.replace(std::move(sampledPose), data->compiled->bodyLayout);
-            data->awaitingFormPose = false;
-             
-             
-            if (context.failures == context.frameFailures)
-                if (auto delta = projectRoamingArm(*context.roaming, *data->armEvaluation.expressions.roaming)) {
-                     
-                     
-                    for (auto const& [name, value] : *delta) data->pendingRoaming[name] = value;
-                    ++data->roamingProjections;
-                }
-            data->logicCpu.record(logicStarted);
+        } else if (drawWing && data->pendingBodyWing) {
+            auto const& wing = *data->pendingBodyWing;
+            std::scoped_lock lock(elytraInputMutex);
+            nativeElytraInput.sample(nativeInputFrame.load(), true, wing.equipped, wing.gliding, wing.crouching, wing.velocity);
+            data->pendingBodyWing.reset();
         }
         if (firstPerson && data->armTime != data->logicalTime
             && (data->geometry.armCarriers.contains("rightarm") || data->geometry.armCarriers.contains("leftarm"))) {
             auto const& context = data->evaluation.expressions;
-            data->armEvaluation.expressions.queries = context.queries;
-            data->armEvaluation.expressions.entityPosition = context.entityPosition;
-            data->armEvaluation.expressions.positionDelta = context.positionDelta;
-            data->armEvaluation.expressions.particleOrigin = context.particleOrigin;
-            data->armEvaluation.expressions.pressedKeys = context.pressedKeys;
-            data->armEvaluation.expressions.keyboardEnabled = context.keyboardEnabled;
-            data->armEvaluation.expressions.modVersions = context.modVersions;
+            data->armEvaluation.expressions.copyHostInputsFrom(context);
             if (data->armEpoch < 0) data->armEpoch = data->logicalTime;
             NativeBlockQueryScope blocks(data->armEvaluation.expressions, *player);
             data->cachedArmPose = data->armControllers.sampleFirstPerson(data->armSampler, data->logicalTime - data->armEpoch,
@@ -913,6 +938,7 @@ public:
         std::size_t applied = 0;
         std::size_t transparentParts = 0;
         Json nativeArms = Json::object();
+        Json equipmentJointRotations;
         Json nativeBodyRoots = Json::object();
         bool reportDue = !data->diagnostics.empty() && (firstState || now - data->lastReport > std::chrono::seconds(1));
         bool nativeSpear = !firstPerson && !inventory && data->hands.usesNativeSpearPose();
@@ -922,23 +948,15 @@ public:
             nativeSpear = !data->controllers.hasActiveStageAnimation(stage);
         }
         bool nativeSpearApplied = false;
-        auto const& mainItem = data->handInput.items[0].id;
-        auto isAddon = [](std::string const& id) { return !id.empty() && !id.starts_with("minecraft:"); };
-        bool customMain = isAddon(mainItem), customOff = isAddon(data->handInput.items[1].id);
-        // Ownership: whichever side can actually pose a held gun. The model's
-        // tac:* clips when they exist and are enabled, otherwise the native arm
-        // rotation the gun mod writes. Both off would leave the arms static.
         auto const& hands = data->handInput;
-        bool taczArmFallback = hands.items[0].taczGun && tacz::armPoseEnabled()
-            && (!hands.gun || !tacz::clipsEnabled() || !data->sampler.hasClipPrefix("tac:"));
-        auto equipment = !firstPerson && !inventory && (customMain || customOff)
-            ? addonEquipmentPose(params, firstMatching->second, customMain, customOff, taczArmFallback) : std::nullopt;
+        auto armSource = firstPerson || inventory ? EquipmentArmSource::Model
+            : data->hands.equipmentArmSource(hands, tacz::armPoseEnabled());
+        std::optional<AddonEquipmentPose> equipment;
+        if (armSource == EquipmentArmSource::NativeTacz)
+            equipment = nativeTaczEquipmentPose(firstMatching->second);
+        else if (armSource == EquipmentArmSource::Addon)
+            equipment = addonEquipmentPose(params, firstMatching->second, hands.items[0].isAddon(), hands.items[1].isAddon());
         bool nativeEquipment = equipment && (equipment->nativeFrames[0] || equipment->nativeFrames[1]);
-        // TaCZ draws its third-person gun from Bedrock's hand matrix even when
-        // the YSM model supplies the arm animation. Collapsing that parent
-        // also collapses the gun. Hide only the first-person mesh in this pass.
-        bool keepHandFrames = nativeEquipment || (!firstPerson && !inventory &&
-            (tacz::usesNativeGunSocket(mainItem) || tacz::usesNativeGunSocket(hands.items[1].id)));
         if (!firstPerson && !inventory) {
             auto const& input = data->handInput;
             data->usingHand = input.usingHand;
@@ -982,14 +1000,14 @@ public:
                  
                  
                 // The engine and the active add-on own the hand-frame transforms.
-                if (firstPerson && binding.nativeFirstPerson) continue;
+                if (binding.nativeFirstPerson) continue;
                 if (binding.equipmentFrame >= 0) {
                     float enabled = equipment && equipment->nativeFrames[binding.equipmentFrame] ? 1.f : 0.f;
                     *value[2] = Vec3(enabled, enabled, enabled);
                     continue;
                 }
-                if (keepHandFrames && binding.nativeFirstPerson) continue;
-                if (keepHandFrames && binding.arm) {
+                // Empty native carriers also position held items. Only the FP geometry is pass-specific.
+                if (!firstPerson && (binding.arm || binding.staticBackground)) {
                     *value[2] = Vec3(0.f, 0.f, 0.f);
                     continue;
                 }
@@ -1048,16 +1066,8 @@ public:
                         *value[1] = *baseline[1];
                     }
                 }
-                // A third-party gun mod aims the native arms in third person. The
-                // authored arm clips cannot follow that, so they yield while a gun
-                // is held and the upper arm takes the native rotation.
-                if (equipment && equipment->driveArms && binding.arm && binding.source) {
-                    auto const& joint = *binding.source;
-                    if (joint == "RightArm" || joint == "LeftArm") {
-                        auto const& limb = equipment->shoulders[joint == "LeftArm" ? 1 : 0];
-                        if (limb.driven) *value[1] = *baseline[1] + Vec3(limb.rotation.x, limb.rotation.y, limb.rotation.z);
-                    }
-                }
+                if (reportDue && hierarchy == firstMatching && binding.equipmentJoint != Joint::None && binding.source)
+                    equipmentJointRotations[*binding.source] = {value[1]->x, value[1]->y, value[1]->z};
                 if (binding.scaleRoot) {
                      
                     value[0]->y += static_cast<float>(sourceYOffset * 16.0);
@@ -1234,12 +1244,16 @@ public:
                     {"arm_values", data->armEvaluation.expressions.roaming->namedValues()},
                     {"body_dirty", data->evaluation.expressions.roaming->hasDelta()}}},
                 {"arm_unsupported_channels", data->armSampler.unsupportedChannels()},
+                {"body_compile_failures", data->sampler.compileFailures() + data->controllers.compileFailures()},
+                {"arm_compile_failures", data->armSampler.compileFailures() + data->armControllers.compileFailures()},
                 {"arm_compile_diagnostics", data->armSampler.compileDiagnostics()},
                 {"arm_evaluation_diagnostics", data->armEvaluation.expressions.diagnostics},
                 {"arm_expression_failures", data->armEvaluation.expressions.failures},
                 {"hands", {{"main_item", data->handInput.items[0].id}, {"offhand_item", data->handInput.items[1].id},
                     {"tacz_gun", hands.items[0].taczGun}, {"tacz_state_available", hands.gun.has_value()},
                     {"tacz_native_arms", equipment && equipment->driveArms},
+                    {"equipment_arm_source", armSource}, {"equipment_pose_applied", equipment.has_value()},
+                    {"equipment_joint_rotations", equipmentJointRotations},
                     {"main_tags", data->handInput.items[0].tags}, {"offhand_tags", data->handInput.items[1].tags},
                     {"main_category", data->handInput.items[0].category}, {"main_use_action", data->handInput.items[0].useAction},
                     {"main_charged", data->handInput.items[0].charged}, {"offhand_charged", data->handInput.items[1].charged},
@@ -1257,7 +1271,7 @@ public:
                         pose.at(data->geometry.bodyBones.at(data->geometry.bodyRoot))}}) : Json()},
                 {"geometry_preparation_calls", data->preparationCalls}, {"hand_calls", data->handCalls}, {"body_calls", data->bodyCalls},
                 {"inventory", inventory}, {"inventory_calls", data->inventoryCalls},
-                {"main_updates", data->mainUpdates}, {"render_frames", data->renderFrames},
+                {"main_updates", data->mainUpdates}, {"render_frames", data->renderFrames}, {"native_input_samples", data->nativeInputSamples},
                 {"ui_observation", data->lastObservation},
                 {"keyboard", {{"in_game", data->inGame.load()}, {"keys", data->pressedKeys}}},
                 {"mod_versions", data->modVersions},
@@ -1306,6 +1320,9 @@ std::shared_ptr<AnimationSampler const> AnimationRuntime::preparedBodySampler(Pr
 }
 std::string const* AnimationRuntime::skinGeometry() const {
     return impl->state ? &impl->state->compiled->skinGeometry : nullptr;
+}
+std::shared_ptr<ClientGeometry const> AnimationRuntime::armGeometry() const {
+    return impl->state ? std::shared_ptr<ClientGeometry const>(impl->state->compiled, &impl->state->geometry) : nullptr;
 }
 std::string const& AnimationRuntime::preparedSkinGeometry(Prepared const& prepared) {
     return prepared->compiled->skinGeometry;
@@ -1382,8 +1399,11 @@ std::vector<std::string> AnimationRuntime::debugLines() const {
     std::scoped_lock lock(state->frameMutex);
     std::vector<std::string> lines{gameText("YSM 动画调试", "YSM Animation Debug"),
         gameText("当前动作  ", "Current Animation: ") + (state->state.empty() ? std::string(gameText("等待输入", "Waiting for input")) : state->state),
-        gameText("等级 ", "Level: ") + std::to_string(state->entitySnapshot.playerLevel) + gameText("   脚本错误累计 ", "   Script errors: ")
-            + std::to_string(state->evaluation.expressions.failures)};
+        gameText("等级 ", "Level: ") + std::to_string(state->entitySnapshot.playerLevel),
+        gameText("编译错误  身体 ", "Compile errors  Body ") + std::to_string(state->sampler.compileFailures() + state->controllers.compileFailures())
+            + gameText("  手臂 ", "  Arms ") + std::to_string(state->armSampler.compileFailures() + state->armControllers.compileFailures()),
+        gameText("运行错误  身体 ", "Runtime errors  Body ") + std::to_string(state->evaluation.expressions.failures)
+            + gameText("  手臂 ", "  Arms ") + std::to_string(state->armEvaluation.expressions.failures)};
     if (!state->extra.name.empty()) lines.push_back(gameText("额外动作  ", "Emote: ") + state->extra.name);
     return lines;
 }
@@ -1481,6 +1501,14 @@ void AnimationRuntime::relayEnabled(bool enabled) {
     context.networkSync = enabled && !data.remote;
     if (!context.networkSync) context.syncOut.clear();
 }
+void AnimationRuntime::observeRoomGun(Player const& owner) {
+    if (!impl->state || !impl->state->active) return;
+    auto& data = *impl->state;
+    std::scoped_lock lock(data.frameMutex);
+    HandInput input;
+    tacz::readMainhand(input, owner.getSelectedItem(), owner);
+    data.gunPublisher.observe(input.gun, tacz::GunClock::now());
+}
 RelayPose AnimationRuntime::outgoingPose(Player const& owner, std::uint64_t& eventSequence, bool takeEvents) {
     RelayPose result;
     if (!impl->state || !impl->state->active) return result;
@@ -1488,6 +1516,7 @@ RelayPose AnimationRuntime::outgoingPose(Player const& owner, std::uint64_t& eve
     std::scoped_lock lock(data.frameMutex);
     auto& context = data.evaluation.expressions;
     result.texture = data.textureName;
+    result.gun = data.gunPublisher.snapshot(tacz::GunClock::now());
     result.roaming = context.roaming->snapshot();
      
      
@@ -1517,6 +1546,8 @@ void AnimationRuntime::applyPeerPose(RelayPose const& peer, std::uint64_t& event
     if (!impl->state || !impl->state->active) return;
     auto& data = *impl->state;
     std::scoped_lock lock(data.frameMutex);
+    bool initial = !data.remote;
+    data.gunObserver.receive(peer.gun, initial, tacz::GunClock::now());
     data.remote = true;
     data.peerFlight = peer.flight;
     data.peerMotion = peer.locomotion;
@@ -1535,6 +1566,8 @@ void AnimationRuntime::applyPeerPose(RelayPose const& peer, std::uint64_t& event
     if (data.uiBindings.applyScalars(context, data.receivedFormValues, peer.formValues)) data.cachedPose.clear();
     if (data.receivedFormValues != peer.formValues) data.receivedFormValues = peer.formValues;
     if (replaceAction) {
+        data.extra.serial = peer.actionSerial;
+        data.extraPlayback = initial || peer.actionTime >= 0.5 ? ExtraPlayback::Snapshot : ExtraPlayback::Live;
         data.extra.name = data.sampler.hasClip(peer.action) ? peer.action : std::string();
         data.extraEpoch = std::chrono::steady_clock::now()
             - std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(peer.actionTime));

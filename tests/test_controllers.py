@@ -636,6 +636,59 @@ class ControllerTests(unittest.TestCase):
             self.assertAlmostEqual(frame['pose']['root']['position'][0], expected)
         self.assertEqual(frames[-1]['variables']['variable.extra'], 2)
 
+    def test_remote_extra_snapshot_seeks_pose_and_skips_old_sound_and_instruction_keys(self):
+        clip = dict(self.clip('q.anim_time'), animation_length=1,
+                    timeline={'0.125': 'v.early+=1;', '0.75': 'v.late+=1;'},
+                    sound_effects={'0.125': {'effect': 'early'}, '0.75': {'effect': 'late'}})
+        def seek(clock, loop):
+            return self.invoke({}, {'extra0': dict(clip, loop=loop)}, [
+                {'time': t, 'extra': 'extra0', 'extra_time': clock + t, 'extra_snapshot': True}
+                for t in [0, 0.375, 0.5]], player=True)
+        expired = seek(5, False)
+        for frame in expired:
+            self.assertEqual(frame['controllers']['coded']['player.cap']['phase'], 'idle')
+            self.assertFalse(frame['sound_cues'])
+            self.assertNotIn('variable.early', frame['variables'])
+            self.assertNotIn('root', frame['pose'])
+        for loop, age in [(False, 0.5), (True, 4.5), ('hold_on_last_frame', 0.5)]:
+            frames = seek(age, loop)
+            self.assertAlmostEqual(frames[0]['pose']['root']['position'][0], 0.5)
+            self.assertFalse(frames[0]['sound_cues'])
+            self.assertNotIn('variable.early', frames[1]['variables'])
+            self.assertEqual(frames[1]['variables']['variable.late'], 1)
+            self.assertEqual([cue['sound'] for cue in frames[1]['sound_cues']], ['late'])
+
+    def test_same_remote_extra_restarts_once_for_a_new_play_revision(self):
+        clip = dict(self.clip('q.anim_time'), animation_length=2, timeline={'0': 'v.edge+=1;'})
+        frames = self.invoke({}, {'extra0': clip}, [
+            {'time': t, 'extra': 'extra0', 'extra_time': age, 'extra_serial': revision, 'extra_snapshot': False}
+            for t, age, revision in [(0, .01, 5), (.1, .11, 5), (.5, .2, 6), (.6, .3, 6)]], player=True)
+        self.assertEqual([f['variables']['variable.edge'] for f in frames], [1, 1, 2, 2])
+        self.assertAlmostEqual(frames[2]['pose']['root']['position'][0], .2)
+
+    def test_known_legacy_expressions_only_recover_the_exact_sources(self):
+        aim = '(-7.5+(1-0.7)*ysm.head_pitch))+(ctrl.elytra_fly==true?-30:0)'
+        hair = 'v.MHair_p10dot=((ysm.head_pitch>0?ysm.head_pitch/3:ysm.head_pitch/1.15)/v.time;'
+        def evaluate(legacy, extra_paren=False, merged=False):
+            clip = {'loop': True, 'animation_length': 1, 'bones': {'test': {'position': [aim + (')' if extra_paren else ''), 0, 0]}},
+                    'timeline': {'0': ['v.time=1/60;', hair]}}
+            doc = {'animations': {'parallel0': clip}, 'ysm_legacy_molang': legacy, 'ysm_merge_multiline_expr': merged}
+            with tempfile.TemporaryDirectory() as folder:
+                file = pathlib.Path(folder) / 'legacy.json'
+                file.write_text(json.dumps(doc), encoding='utf-8')
+                run = subprocess.run([str(EXE), '--source-player-animation-file', str(file),
+                    json.dumps({'frames': [{'time': 0, 'entity': {'head_pitch': 20}}]})],
+                    capture_output=True, encoding='utf-8', check=True, timeout=5)
+                return json.loads(run.stdout)
+        for merged in [False, True]:
+            report = evaluate(True, merged=merged)
+            self.assertFalse(report['compile_diagnostics'])
+            frame = report['frames'][0]
+            self.assertAlmostEqual(frame['pose']['test']['position'][0], -1.5)
+            self.assertAlmostEqual(frame['variables']['variable.mhair_p10dot'], 400, places=3)
+        self.assertEqual(len(evaluate(False)['compile_diagnostics']), 2)
+        self.assertEqual(len(evaluate(True, extra_paren=True)['compile_diagnostics']), 1)
+
     def test_builtin_fallback_inherits_authored_segmented_transition(self):
         controller = {'states': {'default': {'animations': ['custom'], 'transitions': [{'ysm-builtin': 'q.resume'}]},
                                  'ysm-builtin': {'blend_transition': {'0': 1, '0.5': 0.75, '1': 0}}}}

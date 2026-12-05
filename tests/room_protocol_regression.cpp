@@ -203,6 +203,112 @@ void flightAndAuthorFormSnapshots() {
     auto const& legacy=l.b.room->frame().players.at("A");
     check(!legacy.flight && legacy.formValues.empty(),"older peer has no authoritative flight state");
 }
+void gunActions() {
+    using namespace std::chrono_literals;
+    Lab l;
+    auto asset = model('b');
+    l.a.owns(asset); l.host.owns(asset);
+    auto pose = state("blue");
+    tacz::GunPublisher source;
+    tacz::GunState gun{"rifle", "tacz:ak47"};
+    auto t = tacz::GunClock::now();
+    auto publish = [&](Node& node) {
+        pose.gun = source.snapshot(t);
+        node.room->publish(asset, pose);
+        l.run(8);
+    };
+    source.observe(gun, t);
+    publish(l.a); publish(l.host); l.join("A"); l.join("B"); l.run(25);
+    tacz::GunObserver guest, host, late;
+    auto observe = [&](tacz::GunObserver& tracker, Node& node, std::string const& shooter, bool initial = false) {
+        tracker.receive(node.room->frame().players.at(shooter).gun, initial, t);
+    };
+    observe(guest, l.b, "A", true); observe(host, l.host, "A", true);
+    gun.fireCooldownMs = 35; gun.aim = 1; source.observe(gun, t);
+    t += 75ms; gun.fireCooldownMs = 0; source.observe(gun, t);
+    publish(l.a);
+    for (auto [tracker, node] : {std::pair{&guest,&l.b}, std::pair{&host,&l.host}}) {
+        observe(*tracker, *node, "A");
+        check(!tracker->sample("other:rifle", t), "shot bound to a different held gun");
+        auto state = tracker->sample(gun.gunId, t);
+        check(state && state->shotPulse && state->aim == 1 && !state->reloading, "short TaCZ shot lost before room poll");
+        check(tacz::useClips(*state,tacz::CrawlPose::None).front()=="tac:aim:fire$tacz:ak47","wrong Java shot clip");
+        observe(*tracker, *node, "A");
+        check(!tracker->sample(gun.gunId,t)->shotPulse, "duplicate snapshot retriggered shot");
+    }
+    // Two complete edges before a single publish, forwarded A -> host -> B.
+    for (int i = 0; i < 2; ++i) {
+        t += 15ms; gun.fireCooldownMs = 30; source.observe(gun, t);
+        t += 15ms; gun.fireCooldownMs = 0; source.observe(gun, t);
+    }
+    publish(l.a);
+    for (auto [tracker, node] : {std::pair{&guest,&l.b}, std::pair{&host,&l.host}}) {
+        observe(*tracker, *node, "A");
+        check(tracker->sample(gun.gunId, t)->shotPulse, "first batched shot missing");
+        observe(*tracker, *node, "A");
+        check(!tracker->sample(gun.gunId, t + 2ms)->shotPulse, "both shots collapsed into adjacent fast frames");
+        check(tracker->sample(gun.gunId, t + 100ms)->shotPulse, "second batched shot missing");
+        check(!tracker->sample(gun.gunId, t + 120ms)->shotPulse, "batch replayed a third shot");
+    }
+    gun.reloading = true; source.observe(gun,t); publish(l.a);
+    observe(guest,l.b,"A");
+    check(tacz::useClips(*guest.sample(gun.gunId,t),tacz::CrawlPose::None).front()=="tac:reload$tacz:ak47","reload lost across host");
+    gun.reloading=false; source.observe(gun,t);
+    gun.reloading=true; source.observe(gun,t); publish(l.a); observe(guest,l.b,"A");
+    check(guest.sample(gun.gunId,t)->reloadPulse,"coalesced cancel and second reload failed to restart");
+    observe(guest,l.b,"A"); check(!guest.sample(gun.gunId,t)->reloadPulse,"duplicated reload edge");
+    l.leave("B"); l.b.reset(false,"B",'4'); l.join("B"); l.run(20);
+    observe(late,l.b,"A",true);
+    auto joined = late.sample(gun.gunId,t);
+    check(joined && !joined->shotPulse && !joined->reloading,"late join replayed old shot/reload");
+    gun.reloading = false; source.observe(gun,t); publish(l.a);
+    observe(guest,l.b,"A"); check(!guest.sample(gun.gunId,t)->reloading,"reload end lost");
+    tacz::GunObserver hostView;
+    observe(hostView,l.a,"H",true);
+    gun.fireCooldownMs=80; source.observe(gun,t); publish(l.host);
+    observe(hostView,l.a,"H");
+    check(hostView.sample(gun.gunId,t)->shotPulse,"guest missed host shot");
+    gun.reloading=true; source.observe(gun,t); publish(l.host); observe(hostView,l.a,"H");
+    check(hostView.sample(gun.gunId,t)->reloading,"guest missed host reload");
+    // One unseen shot on the previous gun, then three on the new gun before a room poll.
+    gun.reloading = false;
+    auto shoot = [&] {
+        gun.fireCooldownMs = 0; source.observe(gun, t);
+        t += 40ms; gun.fireCooldownMs = 35; source.observe(gun, t);
+        t += 10ms; gun.fireCooldownMs = 0; source.observe(gun, t);
+    };
+    shoot();
+    gun.gunId = "tacz:new_gun";
+    for (int i = 0; i < 3; ++i) shoot();
+    publish(l.host);
+    observe(hostView, l.a, "H");
+    observe(hostView, l.a, "H");
+    unsigned newGunPulses = 0;
+    for (int ms = 0; ms <= 500; ms += 5)
+        newGunPulses += hostView.sample(gun.gunId, t + std::chrono::milliseconds(ms))->shotPulse;
+    check(newGunPulses == 3, "switched gun lost shots or replayed a shot from the old gun");
+    tacz::GunObserver wrap;
+    auto edge = *source.snapshot(t);
+    edge.shot = UINT32_MAX - 1; edge.shotAgeMs = 0;
+    wrap.receive(edge, true, t);
+    edge.shot = 0; wrap.receive(edge, false, t);
+    check(wrap.sample(gun.gunId, t)->shotPulse && wrap.sample(gun.gunId, t + 20ms)->shotPulse,
+        "two shot edges lost across counter wrap");
+    edge.shot = UINT32_MAX; wrap.receive(edge, false, t + 12ms);
+    check(!wrap.sample(gun.gunId, t + 12ms)->shotPulse, "old wrapped counter was replayed");
+    edge.shot = 1000; wrap.receive(edge, false, t + 20ms);
+    unsigned pulses = 0;
+    for (int ms = 20; ms <= 530; ms += 5)
+        if (wrap.sample(gun.gunId, t + std::chrono::milliseconds(ms))->shotPulse) ++pulses;
+    check(pulses == 16, "delayed batch failed to retain the bounded recent edges");
+    ++edge.shot; wrap.receive(edge, false, t + 600ms);
+    check(!wrap.sample(gun.gunId, t + 1101ms)->shotPulse, "expired shot survived animation suspension");
+    auto bad = Json{{"tacz",{"tacz:ak47","rifle",0u,0u,0u,256u,false}}};
+    bool rejected=false;
+    try { RelayPose out; readPoseExtras(bad,out); } catch (std::runtime_error const&) { rejected=true; }
+    check(rejected,"out-of-range gun data accepted");
+    std::cout<<"PASS TaCZ owner to host to observer and host to guest, short recoil, named clips, reload, duplicate and rejoin\n";
+}
 void distribution(){
     Lab l;auto h=model('a'),a=model('b'),b=model('c'),privateModel=model('d');
     l.host.owns(h);l.a.owns(a);l.b.owns(b);l.a.owns(privateModel);
@@ -591,6 +697,7 @@ void formatsAndEvents(){
 }
 }
 int main(){
+    gunActions();
     hostFiresArrows();authoritativeArrows();locomotionInputs();flightAndAuthorFormSnapshots();
     try{distribution();authorization();priorityAndStale();failure();manualRecovery(false);manualRecovery(true);retryAfterAllControlsLost();retryMissingPublication();retryPartialAndCached();pausedTransfer(false);pausedTransfer(true);displayReports();asyncFinish();formatsAndEvents();selectionAcknowledgement();vanillaIdle();transferWindows();peerTransferRates();return 0;}
     catch(std::exception const& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}

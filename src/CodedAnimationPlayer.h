@@ -18,7 +18,7 @@ class CodedAnimationPlayer {
     std::size_t generation = 0;
     std::uint64_t eventCycle = 0, soundCycle = 0;
     bool finished = true, reload = false;
-    bool sampledAdditive = false;
+    bool sampledAdditive = false, skipPastEvents = false;
     Pose from;
     ClipPose raw, output;
     std::map<double, double> blendPoints;

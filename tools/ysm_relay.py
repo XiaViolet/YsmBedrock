@@ -96,6 +96,20 @@ def player_state(data, owner, models, allowed):
         if motion[2] < 0 or any(abs(v) > 1.000001 for v in motion[4:]):
             raise ValueError("Invalid player motion range")
         extra["motion"] = motion
+    if "tacz" in data:
+        gun = data["tacz"]
+        if (not isinstance(gun, list) or len(gun) != 7 or type(gun[6]) is not bool
+                or not isinstance(gun[0], str) or not re.fullmatch(r"[a-z0-9_./:-]{1,128}", gun[0])
+                or not isinstance(gun[1], str) or not re.fullmatch(r"[a-z0-9_./:-]{0,63}", gun[1])
+                or any(type(v) is not int or not 0 <= v <= limit
+                       for v, limit in zip(gun[2:6], (0xffffffff, 0xffffffff, 500, 255)))):
+            raise ValueError("Invalid TaCZ gun pose")
+        extra["tacz"] = gun
+        if "tacz_equip_shot_base" in data:
+            base = data["tacz_equip_shot_base"]
+            if type(base) is not int or not 0 <= base <= 0xffffffff:
+                raise ValueError("Invalid TaCZ equip shot counter")
+            extra["tacz_equip_shot_base"] = base
     forms = data.get("form_values", {})
     if not isinstance(forms, dict) or len(forms) > 128:
         raise ValueError("Invalid form state")

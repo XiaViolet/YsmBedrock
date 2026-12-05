@@ -7,6 +7,12 @@
 #include <limits>
 
 namespace ysm {
+EquipmentArmSource HandAnimationController::equipmentArmSource(HandInput const& input, bool nativeTaczArms) const {
+    // A TaCZ gun shares both arms, even when an unrelated attachable is in the off hand.
+    if (input.items[0].taczGun)
+        return !authoredGunPose && nativeTaczArms ? EquipmentArmSource::NativeTacz : EquipmentArmSource::Model;
+    return input.items[0].isAddon() || input.items[1].isAddon() ? EquipmentArmSource::Addon : EquipmentArmSource::Model;
+}
 namespace {
 bool usesFileHandLoop(std::string version) {
     // The behavior boundary is ModelOriginVersion.FILE_HAND_LOOP (19),
@@ -77,9 +83,15 @@ HandAnimationController::HandAnimationController(Json const& animations) {
     }
 }
 std::string HandAnimationController::firstGunClip(std::vector<std::string> const& candidates) const {
-    for (auto const& name : candidates)
-        if (clips.contains(name)) return name;
-    return {};
+    // The merged document also contains generic Java defaults. A matching
+    // action supplied by the model takes precedence over those defaults.
+    std::string const* firstDefault = nullptr;
+    for (auto const& name : candidates) {
+        if (!clips.contains(name)) continue;
+        if (!fallbackClips.contains(name)) return name;
+        if (!firstDefault) firstDefault = &name;
+    }
+    return firstDefault ? *firstDefault : std::string{};
 }
 std::string HandAnimationController::select(std::string const& prefix, HandItem const& item, bool holding) const {
     auto present = [&](std::string const& name) { return clips.contains(name) ? name : std::string(); };
@@ -115,6 +127,7 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
     double delta = lastTime < 0 || time < lastTime ? 0 : time - lastTime;
     lastTime = time;
     nativeSpearPose = false;
+    authoredGunPose = false;
     if (!input.enabled) {
         holds = {}; use = {}; swing = {}; fire = {}; previousSwingHand = -1; swingOwner = -1;
         taczWasReloading = false; previousGunCooldown = 0;
@@ -142,7 +155,8 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
     int cooldown = gunActive ? input.gun->fireCooldownMs : 0;
     if (!reaction.empty()) {
         // Automatic fire can reset the cooldown before a sampled frame reaches zero.
-        bool restart = reloading ? !taczWasReloading : cooldown > previousGunCooldown;
+        bool restart = reloading ? (!taczWasReloading || input.gun->reloadPulse)
+                                 : (input.gun->shotPulse || cooldown > previousGunCooldown);
         choose(fire, std::move(reaction), identity(input.items[0]), restart);
     } else if (!fire.name.empty()) {
         // An event starts a one-shot. A shorter TaCZ cooldown must not cut off
@@ -150,9 +164,12 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
         auto clip = sampler.clipInfo(fire.name, AnimationLoop::Once);
         // Submit the frame that crosses the end so the sampler can dispatch
         // the last authored keyframe before retiring this channel.
-        if (!gunActive || input.usingHand == 1 || fire.identity != identity(input.items[0]) || !clip || previousFireTime >= clip->length)
+        if (!gunActive || input.usingHand == 1 || fire.identity != identity(input.items[0]) || !clip || previousFireTime >= clip->length
+            || (taczWasReloading && input.gun->fromRoom))
             fire = {};
     }
+    authoredGunPose = (hasGunHold && !fallbackClips.contains(holds[0].name))
+        || (!fire.name.empty() && !fallbackClips.contains(fire.name));
     use.time += delta;
     if (input.usingHand >= 0 && !input.sleeping && !(input.usingHand == 0 && (hasGunHold || !fire.name.empty()))) {
         auto const& item = input.items[input.usingHand];

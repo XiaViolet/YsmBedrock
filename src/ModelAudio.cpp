@@ -1,4 +1,10 @@
 #include "ModelAudio.h"
+#include "DeferredModelAudio.h"
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <thread>
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -153,17 +159,21 @@ std::optional<AudioInfo> inspectAudio(Bytes bytes) {
     info.frames = *finalGranule - start;
     return info;
 }
-std::vector<unsigned char> decodeOpusWave(ModelAudio const& clip, std::size_t budget) {
-    auto const& info = clip.info;
+std::size_t opusWaveSize(AudioInfo const& info, std::size_t budget) {
     requireAudio(info.opus && info.channels > 0 && info.channels <= 2, "Invalid Opus decode request");
     requireAudio(budget >= 44 && info.frames <= (std::min<std::uint64_t>(budget, UINT32_MAX) - 44)/(2*info.channels),
         "Decoded sound exceeds model memory budget");
+    return static_cast<std::size_t>(44 + info.frames * info.channels * 2);
+}
+std::vector<unsigned char> decodeOpusWave(ModelAudio const& clip, std::size_t budget) {
+    auto const& info = clip.info;
+    auto waveSize = opusWaveSize(info, budget);
     std::unique_ptr<OggOpusFile, decltype(&op_free)> stream(
         op_open_memory(clip.encoded.data(), clip.encoded.size(), nullptr), op_free);
     requireAudio(bool(stream) && op_channel_count(stream.get(), -1) == static_cast<int>(info.channels)
         && op_pcm_total(stream.get(), -1) == static_cast<ogg_int64_t>(info.frames), "Opus decoder rejected sound timeline");
     std::uint32_t pcmSize = static_cast<std::uint32_t>(info.frames * info.channels * 2);
-    std::vector<unsigned char> wave(44 + pcmSize);
+    std::vector<unsigned char> wave(waveSize);
     auto write = [&](std::size_t at, std::uint32_t value, unsigned bytes) {
         for (unsigned i = 0; i < bytes; ++i) wave[at+i] = static_cast<unsigned char>(value >> (i*8));
     };
@@ -186,5 +196,72 @@ std::vector<unsigned char> decodeOpusWave(ModelAudio const& clip, std::size_t bu
     }
     requireAudio(offset == wave.size(), "Opus decoded length differs from declared duration");
     return wave;
+}
+
+struct DeferredModelAudio::Worker {
+    static constexpr std::size_t budget = 256u << 20;
+    struct Job {
+        std::weak_ptr<ModelAudio const> clip;
+        std::weak_ptr<AudioTicket> ticket;
+    };
+    struct Entry {
+        std::weak_ptr<AudioTicket> ticket;
+        std::size_t bytes;
+    };
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<Job> jobs;
+    std::map<std::weak_ptr<ModelAudio const>, Entry, std::owner_less<>> live;
+    std::jthread thread;
+    ~Worker() {
+        if (thread.joinable()) {
+            { std::lock_guard lock(mutex); thread.request_stop(); }
+            wake.notify_one();
+        }
+    }
+    void run(std::stop_token stop) {
+        for (;;) {
+            std::unique_lock lock(mutex);
+            wake.wait(lock, [&]{ return stop.stop_requested() || !jobs.empty(); });
+            if (stop.stop_requested()) return;
+            auto job = jobs.front();
+            jobs.pop_front();
+            auto ticket = job.ticket.lock();
+            auto clip = job.clip.lock();
+            lock.unlock();
+            if (!ticket) continue;
+            try {
+                if (!clip) throw std::runtime_error("Released model sound");
+                auto encoded = clip->readEncoded();
+                if (clip->info.opus) {
+                    ModelAudio input{clip->info, std::move(encoded), {}};
+                    ticket->bytes = decodeOpusWave(input, budget);
+                } else ticket->bytes = std::move(encoded);
+                ticket->status.store(AudioTicket::Ready);
+            } catch (std::exception const&) { ticket->status.store(AudioTicket::Failed); }
+            ticket->status.notify_all();
+        }
+    }
+};
+DeferredModelAudio::DeferredModelAudio() : worker(std::make_unique<Worker>()) {}
+DeferredModelAudio::~DeferredModelAudio() = default;
+std::shared_ptr<AudioTicket> DeferredModelAudio::request(std::shared_ptr<ModelAudio const> const& clip) {
+    if (!clip || !clip->readEncoded) return {};
+    auto& w = *worker;
+    std::lock_guard lock(w.mutex);
+    std::erase_if(w.live, [](auto const& e){ return e.second.ticket.expired(); });
+    if (auto it = w.live.find(clip); it != w.live.end())
+        if (auto existing = it->second.ticket.lock()) return existing;
+    auto bytes = clip->info.opus ? opusWaveSize(clip->info, Worker::budget) : clip->encodedSize;
+    std::size_t used = 0;
+    for (auto const& [id, entry] : w.live) used += entry.bytes;
+    if (w.live.size() >= 32 || bytes > Worker::budget - used) return {};
+    std::erase_if(w.jobs, [](auto const& job){ return job.ticket.expired(); });
+    if (!w.thread.joinable()) w.thread = std::jthread([&w](std::stop_token s){ w.run(s); });
+    auto ticket = std::make_shared<AudioTicket>();
+    w.live.insert_or_assign(clip, Worker::Entry{ticket, bytes});
+    w.jobs.push_back({clip, ticket});
+    w.wake.notify_one();
+    return ticket;
 }
 }

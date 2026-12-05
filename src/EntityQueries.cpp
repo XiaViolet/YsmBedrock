@@ -208,6 +208,12 @@ void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) 
     flag("query.is_sprinting", input.sprinting);
     flag("query.is_crawling", input.crawling);
     flag("query.is_sleeping", input.sleeping);
+    flag("ysm.is_sleep", input.sleeping);
+    flag("ysm.is_sneak", input.onGround && input.crouching);
+    flag("ysm.is_passenger", input.passenger);
+    flag("ysm.is_player", input.player);
+    flag("ysm.is_maid", !input.player && input.living && input.entityType == "touhou_little_maid:maid");
+    context.queries["ysm.entity_type"] = input.player ? "player" : input.entityType;
     flag("query.is_alive", input.alive);
     flag("query.is_eating", input.living && input.eating);
     flag("ysm.is_fishing", input.player && input.fishing);

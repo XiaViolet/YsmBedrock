@@ -304,6 +304,7 @@ struct AnimationControllers::Impl {
     std::map<std::string, Definition> definitions;
     std::map<std::string, Instance> instances;
     std::set<std::string> diagnostics;
+    std::size_t compileErrors = 0;
     struct Fallback {
         bool overridden = false, reloadOnSelection = false;
         CodedAnimationPlayer player;
@@ -316,6 +317,7 @@ struct AnimationControllers::Impl {
     BonePoseHistory poseHistory;
     double playerTime = -1;
     double lastBaseTime = -1;
+    std::optional<std::uint64_t> lastExtraSerial;
     bool firstPerson = false;
     bool humanoid = true;
     std::optional<ReplacedModelKind> replacedKind;
@@ -774,6 +776,7 @@ AnimationControllers::AnimationControllers(Json const& document, ControllerPolic
                 try { return MolangProgram(text); }
                 catch (std::runtime_error const& error) {
                     if (policy == ControllerPolicy::Strict) throw;
+                    ++impl->compileErrors;
                     // YSM FrontendPrograms.compile replaces a failed source
                     // program with constant zero, including an entire entry/
                     // exit statement block. Never guess the missing operator.
@@ -895,9 +898,12 @@ Json AnimationControllers::report() const {
     return {{"definitions", impl->definitions.size()}, {"states", states}, {"coded", coded},
         {"stages", impl->lastStages}, {"diagnostics", impl->diagnostics}};
 }
+std::size_t AnimationControllers::compileFailures() const { return impl->compileErrors; }
+
 Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::string const& base,
     double baseTime, double time, AnimationEvaluation& evaluation, HandInput const& input,
-    std::span<AnimationLayer const> handLayers, std::string const& extra, double extraTime, bool guiPreview) {
+    std::span<AnimationLayer const> handLayers, std::string const& extra, double extraTime, bool guiPreview,
+    ExtraPlayback playback, std::optional<std::uint64_t> extraSerial) {
     if (!std::isfinite(time) || !std::isfinite(baseTime) || !std::isfinite(extraTime)
         || time < 0 || baseTime < 0 || extraTime < 0) throw std::runtime_error("Invalid player animation time");
     if (impl->playerTime == time) {
@@ -996,7 +1002,11 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     AnimationLayer selected{extra, extraTime, false, {}, false};
     if (guiPreview) selected.loop = AnimationLoop::Loop;
     impl->lastStages.push_back("player.cap");
-    selected.restart = extraRequested && (cap.lastRequestTime < 0 || extraTime < cap.lastRequestTime);
+    selected.restart = extraRequested && (cap.lastRequestTime < 0 || extraTime < cap.lastRequestTime
+        || extraSerial != impl->lastExtraSerial);
+    impl->lastExtraSerial = extraSerial;
+    selected.seekOnStart = playback != ExtraPlayback::Local;
+    selected.skipPastEvents = playback == ExtraPlayback::Snapshot;
     cap.lastRequestTime = extraRequested ? extraTime : -1;
     impl->coded("player.cap", cap, sampler, time, result, evaluation,
         extraRequested ? std::span<AnimationLayer const>(&selected, 1) : std::span<AnimationLayer const>{}, 0, false, {},

@@ -124,6 +124,31 @@ try {
     $expanded=Join-Path $temp expanded
     [IO.Compression.ZipFile]::ExtractToDirectory("$base-preview.zip",$expanded)
     $bundle=Join-Path $expanded "$PackageName-preview"
+    # Recreate the source-checkout layout using the same DLL and unannotated repository manifest.
+    $direct = Join-Path $bundle 'source'
+    $bin = [IO.Directory]::CreateDirectory((Join-Path $direct 'build/windows/x64/release')).FullName
+    Copy-Item -LiteralPath "$modDir/YsmBedrock.dll","$modDir/YsmLegacyV3.dll" -Destination $bin
+    Copy-Item -LiteralPath "$bundle/mods/YsmBedrock/models" -Destination "$direct/assets" -Recurse
+    $directMod = Join-Path $temp 'direct instance'
+    [void][IO.Directory]::CreateDirectory("$directMod/mods/LeviLamina")
+    Copy-Item -LiteralPath "$instance/.levilauncher" -Destination $directMod -Recurse
+    Copy-Item -LiteralPath "$instance/Minecraft.Windows.exe" -Destination $directMod
+    [IO.File]::WriteAllText("$directMod/mods/LeviLamina/manifest.json",'{"version":"26.60.12"}')
+    foreach ($backend in 'native','compare') {
+        [IO.File]::WriteAllText("$bin/ysm-equipment-backend.txt",$backend)
+        $rejected = $false
+        try { & "$direct/tools/install.ps1" -Instance $directMod }
+        catch { $rejected = $_.Exception.Message -like '*native equipment build requires*' }
+        Check ($rejected -and !(Test-Path "$directMod/mods/YsmBedrock")) "Source installer accepted $backend on an older ABI"
+    }
+    [IO.File]::WriteAllText("$directMod/mods/LeviLamina/manifest.json",'{"version":"26.60.13"}')
+    & "$direct/tools/install.ps1" -Instance $directMod
+    $directManifest = Get-Content -Raw "$directMod/mods/YsmBedrock/manifest.json" | ConvertFrom-Json
+    Check ($directManifest.extraInfo.equipmentBackend -eq 'compare') 'Source install lost its backend identity'
+    [IO.File]::WriteAllText("$bin/ysm-equipment-backend.txt",'legacy')
+    [IO.File]::WriteAllText("$directMod/mods/LeviLamina/manifest.json",'{"version":"26.60.12"}')
+    & "$direct/tools/install.ps1" -Instance $directMod
+    Write-Output 'PASS source installer checks native, compare and legacy build markers.'
     if (!$nativeEquipment) { [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.11"}') }
     [IO.File]::WriteAllText("$modDir/YsmBedrock.dll",'old binary')
     if ($mouseDiagnostics) { [IO.File]::Delete("$modDir/mouse-diagnostics.enable") }

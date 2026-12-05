@@ -50,6 +50,7 @@ function Get-OfficialModels([string]$root) {
     }
 }
 try {
+    $sourceBackend = $null
     $payload = Join-Path $stage 'payload'
     [void][IO.Directory]::CreateDirectory($payload)
     if ($Package) {
@@ -81,6 +82,10 @@ try {
             $content = $root
             $binaries = Join-Path $root 'build/windows/x64/release'
             $modelDir = Join-Path $root 'assets'
+            $marker = Join-Path $binaries 'ysm-equipment-backend.txt'
+            if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'Missing equipment backend marker. Rebuild with tools/build.ps1.' }
+            $sourceBackend = ([IO.File]::ReadAllText($marker)).Trim()
+            if ($sourceBackend -notin @('legacy','native','compare')) { throw "Unknown equipment backend: $sourceBackend" }
         }
         Copy-Item -LiteralPath "$binaries/YsmBedrock.dll","$binaries/YsmLegacyV3.dll","$content/manifest.json","$content/THIRD_PARTY_NOTICES.md" -Destination $payload
         Copy-Item -LiteralPath "$content/resource_packs","$content/licenses" -Destination $payload -Recurse
@@ -97,6 +102,11 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) { throw "Missing package file: $file" }
     }
     $manifest = Get-Content -LiteralPath "$payload/manifest.json" -Raw -Encoding utf8 | ConvertFrom-Json
+    if ($sourceBackend -in @('native','compare')) {
+        if (!$manifest.extraInfo) { $manifest | Add-Member -Force -NotePropertyName extraInfo -NotePropertyValue ([pscustomobject]@{}) }
+        $manifest.extraInfo | Add-Member -Force -NotePropertyName equipmentBackend -NotePropertyValue $sourceBackend
+        [IO.File]::WriteAllText("$payload/manifest.json", ($manifest | ConvertTo-Json -Depth 8))
+    }
     if ($manifest.name -cne 'YsmBedrock' -or $manifest.entry -cne 'YsmBedrock.dll' -or $manifest.platform -cne 'client') {
         throw 'The package manifest does not match'
     }

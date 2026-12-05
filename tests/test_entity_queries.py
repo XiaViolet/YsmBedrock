@@ -381,6 +381,19 @@ class EntityQueryTests(unittest.TestCase):
         self.assertEqual(report['pose']['root']['rotation'], [0, 90, 0])
         self.assertEqual(report['evaluation_diagnostics'], [])
 
+    def test_java_player_queries_drive_bones_and_distinguish_subjects(self):
+        clips = {'idle': {'loop': True, 'bones': {'root': {'rotation': [
+            "ysm.entity_type == 'player' && ysm.is_player()", 'ysm.is_sneak', 'ysm.is_passenger + 2 * ysm.is_sleep']}}}}
+        for entity, expected in [
+                ({'on_ground': True, 'crouching': True}, [1, 1, 0]),
+                ({'crouching': True, 'passenger': True}, [1, 0, 1]),
+                ({'sleeping': True}, [1, 0, 2]),
+                ({'is_player': False, 'entity_type': 'minecraft:horse'}, [0, 0, 0])]:
+            output = self.animation(clips, context={'entity': entity})
+            self.assertEqual(output['pose']['root']['rotation'], expected)
+            self.assertEqual(output['evaluation_diagnostics'], [])
+        self.assertEqual(self.observe('ysm.entity_type', [{'is_player': False, 'entity_type': 'minecraft:horse'}]), ['minecraft:horse'])
+
     def test_real_controller_changes_state_after_live_health_input_changes(self):
         states = {'default': {'animations': ['idle'], 'transitions': [{'hurt': 'q.health<q.max_health/2'}]},
                   'hurt': {'animations': ['hurt'], 'transitions': [{'default': 'q.health>=q.max_health/2'}]}}

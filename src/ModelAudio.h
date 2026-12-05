@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -30,6 +31,8 @@ struct ModelAudio {
     AudioInfo info;
     std::vector<unsigned char> encoded;
     std::vector<unsigned char> wave;
+    std::size_t encodedSize = 0;
+    std::function<std::vector<unsigned char>()> readEncoded;
 };
 struct GameSound {
     std::string name;
@@ -56,5 +59,6 @@ struct PlayingSoundState {
 std::optional<GameSound> resolveGameSound(std::string_view selector);
 // Unsupported media is skipped by Java. A damaged recognized stream is a model error.
 std::optional<AudioInfo> inspectAudio(std::span<unsigned char const> bytes);
+std::size_t opusWaveSize(AudioInfo const& info, std::size_t budget);
 std::vector<unsigned char> decodeOpusWave(ModelAudio const& clip, std::size_t budget);
 }

@@ -3,7 +3,14 @@
 #include "AnimationControllers.h"
 #include "EntityQueries.h"
 #include <memory>
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 namespace ysm {
+struct ClientGeometry;
+struct GeometryFaces;
+struct GunArmVertex { glm::vec3 position, normal; glm::vec2 uv; };
+std::vector<GunArmVertex> gunArmVertices(ClientGeometry const& geometry, bool left);
+
 struct PreviewCamera {
     float yaw = 15, pitch = -7, zoom = 1, panX = 0, panY = 0;
     bool operator==(PreviewCamera const&) const = default;
@@ -48,8 +55,7 @@ class ModelPreview {
     mutable AnimationEvaluation evaluation;
     mutable EntityQueries queries;
     mutable Pose lastPose;
-    struct GeometryFrame;
-    GeometryFrame collect(std::string const& clip, double time, PreviewCamera const& view,
+    GeometryFaces collect(std::string const& clip, double time, PreviewCamera const& view,
         std::size_t texture, PreviewPose const* live, PreviewShoulders shoulders) const;
 public:
     static constexpr int BodyFramePixels = 224;

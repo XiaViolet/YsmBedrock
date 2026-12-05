@@ -141,6 +141,7 @@ static void isolateOpacityParts(ClientGeometry& result) {
         for (auto key : {"mirror", "inflate", "neverRender", "material"})
             if (bone.contains(key)) part[key] = bone.at(key);
         result.opacityParts[leaf] = name;
+        if (result.oneSidedParts.erase(name)) result.oneSidedParts.insert(leaf);
         if (auto found = result.armParts.find(name); found != result.armParts.end()) result.armParts[leaf] = found->second;
         leaves.push_back(std::move(part));
     }
@@ -351,6 +352,128 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
     isolateSignedCubes(result);
     return result;
 }
+// The v3 bridge emits cube quads in authored order, with shared position
+// indices and X mirrored. Require the exact corner layout of a closed box
+// before applying Java's face-center/normal test. Open planes stay two-sided.
+static bool invertedPackedBox(Json const& mesh, std::size_t first) {
+    auto const& faces = mesh.at("polys");
+    if (faces.size() - first < 6) return false;
+    static constexpr int layout[6][4] = {
+        {0,1,2,3}, {4,5,6,7}, {1,4,7,2}, {5,0,3,6}, {2,7,6,3}, {0,5,4,1}
+    };
+    std::array<std::size_t,8> corners{};
+    for (int i = 0; i < 6; ++i) {
+        auto const& face = faces[first + i];
+        if (face.size() != 4) return false;
+        for (int j = 0; j < 4; ++j) {
+            auto index = face[j][0].get<std::size_t>();
+            auto& corner = corners[layout[i][j]];
+            if (i < 2) corner = index;
+            else if (corner != index) return false;
+        }
+    }
+    // A signed box can bake two coincident corners. Its two broad sides
+    // retain their own normals and UVs, so it still needs the six-face test.
+    std::array<std::array<double,3>,8> positions{};
+    std::array<double,3> center{};
+    for (int i = 0; i < 8; ++i) {
+        positions[i] = mesh.at("positions").at(corners[i]).get<std::array<double,3>>();
+        for (int axis = 0; axis < 3; ++axis) center[axis] += positions[i][axis] / 8;
+    }
+    for (int i = 0; i < 6; ++i) {
+        auto const& face = faces[first + i];
+        auto normal = mesh.at("normals").at(face[0][1].get<std::size_t>()).get<std::array<double,3>>();
+        double dot = 0, distanceSquared = 0;
+        for (int axis = 0; axis < 3; ++axis) {
+            double delta = -center[axis];
+            for (int corner : layout[i]) delta += positions[corner][axis] / 4;
+            distanceSquared += delta * delta;
+            dot += normal[axis] * delta;
+        }
+        if (distanceSquared > 256e-12 && dot < 0) return true;
+    }
+    return false;
+}
+// Java omits an atlas rectangle with zero alpha before building the draw
+// lists. Native alpha testing alone can blend neighbouring texels at the
+// edges of the very small UV islands used for these impact effects.
+static bool emptyPackedFace(Json const& mesh, Json const& face, TextureImage const& texture) {
+    if (!texture.width || !texture.height || texture.rgba.empty()) return false;
+    unsigned left = texture.width, right = 0, top = texture.height, bottom = 0;
+    for (auto const& corner : face) {
+        auto const& uv = mesh.at("uvs").at(corner.at(2).get<std::size_t>());
+        double x = uv[0].get<double>() * texture.width;
+        double y = (1 - uv[1].get<double>()) * texture.height;
+        if (x < 0 || x > texture.width || y < 0 || y > texture.height
+            || std::abs(x - std::round(x)) > .0001 || std::abs(y - std::round(y)) > .0001) return false;
+        auto u = static_cast<unsigned>(std::round(x)), v = static_cast<unsigned>(std::round(y));
+        left = std::min(left, u); right = std::max(right, u);
+        top = std::min(top, v); bottom = std::max(bottom, v);
+    }
+    // Keep point/line samples and large rectangles on the native path.
+    if (left >= right || top >= bottom || std::uint64_t(right-left) * (bottom-top) > 4096) return false;
+    for (auto y = top; y < bottom; ++y)
+        for (auto x = left; x < right; ++x)
+            if (texture.rgba[(std::size_t(y) * texture.width + x) * 4 + 3]) return false;
+    return true;
+}
+static void isolatePackedProjectileSurfaces(ClientGeometry& result, ModelTexture const& texture) {
+    auto& bones = result.document.at("minecraft:geometry").at(0).at("bones");
+    Json leaves = Json::array();
+    for (auto& bone : bones) {
+        auto mesh = bone.find("poly_mesh");
+        if (mesh == bone.end()) continue;
+        auto& faces = mesh->at("polys");
+        std::vector<bool> culled(faces.size());
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < faces.size();) {
+            if (invertedPackedBox(*mesh, i)) {
+                std::fill_n(culled.begin() + i, 6, true);
+                // Bedrock front faces for poly_mesh use the opposite winding
+                // to the packed YSM face plane after the X-axis conversion.
+                for (std::size_t f = i; f < i + 6; ++f) std::reverse(faces[f].begin(), faces[f].end());
+                count += 6;
+                i += 6;
+            } else ++i;
+        }
+        if (texture.uv) {
+            std::size_t write = 0;
+            for (std::size_t i = 0; i < faces.size(); ++i) {
+                if (emptyPackedFace(*mesh, faces[i], *texture.uv)) {
+                    if (culled[i]) --count;
+                    continue;
+                }
+                if (write != i) {
+                    faces[write] = std::move(faces[i]);
+                    culled[write] = culled[i];
+                }
+                ++write;
+            }
+            faces.erase(faces.begin() + write, faces.end());
+            if (faces.empty()) {
+                bone.erase(mesh);
+                continue;
+            }
+        }
+        if (!count) continue;
+        auto name = bone.at("name").get<std::string>();
+        if (count == faces.size()) {
+            result.oneSidedParts.insert(name);
+            continue;
+        }
+        Json outer = Json::object(), ordinary = Json::array(), inverted = Json::array();
+        for (auto const& [key, value] : mesh->items()) if (key != "polys") outer[key] = value;
+        for (std::size_t i = 0; i < faces.size(); ++i)
+            (culled[i] ? inverted : ordinary).push_back(std::move(faces[i]));
+        faces = std::move(ordinary);
+        outer["polys"] = std::move(inverted);
+        auto leaf = "__ysm_packed_surface_" + std::to_string(leaves.size());
+        leaves.push_back({{"name", leaf}, {"parent", name}, {"pivot", bone.at("pivot")}, {"poly_mesh", std::move(outer)}});
+        result.oneSidedParts.insert(leaf);
+        result.opacityParts[leaf] = name;
+    }
+    for (auto& leaf : leaves) bones.push_back(std::move(leaf));
+}
 ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target) {
     ClientGeometry result;
     result.document = target.geometry;
@@ -368,6 +491,7 @@ ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target) {
         if (bone.contains("parent")) bone["parent"] = renamed.at(bone.at("parent").get<std::string>());
     }
     if (target.kind == ReplacedModelKind::Projectile) {
+        if (target.packedV3Geometry) isolatePackedProjectileSurfaces(result, target.texture);
         // GeoProjectilesRenderer rotates the whole authored model about the
         // entity origin, Y first then Z. Separate carriers preserve that order
         // and every authored root's pivot, rotation and animation channels.

@@ -111,12 +111,16 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
         prepared->variant.uv != variant.uv || prepared->variant.normal != variant.normal ||
         prepared->variant.specular != variant.specular)) prepared.reset();
     auto key = prepared ? std::move(prepared->key) : skinKey(pack, owner);
-    auto skinId = "ysm.client." + key;
-    auto reducedId = "ysm.client.reduced." + key;
-    if (active && (renderId == skinId || renderId == reducedId)) {
+    if (active && activeKey == key) {
         renderName = pack.currentTexture().name;
         return;
     }
+    // Bedrock also caches baked draws outside ClientSkinSystem. A new skin
+    // publication must not resolve a draw bound to an earlier GPU upload.
+    static std::atomic_uint64_t publication{};
+    auto nativeKey = key + "_s" + std::to_string(++publication);
+    auto skinId = "ysm.client." + nativeKey;
+    auto reducedId = "ysm.client.reduced." + nativeKey;
     bool premium = true;
     auto const& source = *pack.currentTexture().uv;
     int width = static_cast<int>(source.width), height = static_cast<int>(source.height);
@@ -256,6 +260,8 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
         } catch (...) { reset(); }
         throw;
     }
+    activeKey = std::move(key);
+    if (oldActive) ClientSkinSystem::remove(client, oldId);
     if (player.mSkin) trace["player_skin_id"] = player.mSkin->mSkinImpl->mObject.mId;
     trace["skin_initialized"] = ClientSkinSystem::isAnySkinOfNameInitialized(client, *next->mSkinImpl->mObject.mId);
     trace["transport_image_width"] = transportImage->mWidth;
@@ -316,6 +322,7 @@ void SkinRuntime::restore(IClientInstance& client, Player& player) {
     if (active && original) {
         player.updateSkin(*original, static_cast<int>(client.getClientSubId()));
         ClientSkinSystem::applySkinToPlayer(client, player, *original);
+        ClientSkinSystem::remove(client, renderId);
     }
     reset();
 }
@@ -353,6 +360,7 @@ void SkinRuntime::reset() {
     uploadedTexture = {};
     resident.reset();
     resources.reset();
+    activeKey.clear();
     renderId.clear();
     renderName.clear();
 }

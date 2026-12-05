@@ -111,6 +111,29 @@ inline glm::mat4 javaItemDisplay(glm::mat4 const& grip, bool left, glm::vec3 tra
     return glm::scale(item, glm::vec3(scale));
 }
 
+// The live animated locator is measured in pixels below the player's 24-pixel
+// model origin. Only its translation changes units; preserve all three axes.
+inline std::optional<glm::mat4> handLocatorInWorld(glm::vec3 feetRelativeToCamera, float bodyYaw, glm::mat4 grip) {
+    if (!addonGripPosition(grip, false)) return {};
+    grip[3] = glm::vec4(glm::vec3(grip[3]) / 16.f, 1.f);
+    auto root = glm::translate(glm::mat4(1.f), feetRelativeToCamera);
+    root = glm::rotate(root, glm::radians(180.f - bodyYaw), {0,1,0});
+    root = glm::translate(root, {0,1.5f,0});
+    return glm::rotate(root, glm::radians(180.f), {0,0,1}) * grip;
+}
+
+inline glm::mat4 taczStackAtGrip(glm::mat4 const& worldGrip) {
+    static auto const itemBasis = [] {
+        auto m = glm::rotate(glm::mat4(1.f), glm::radians(60.f), {0,0,1});
+        m = glm::rotate(m, glm::radians(-90.f), {1,0,0});
+        m = glm::rotate(m, glm::radians(20.f), {0,0,1});
+        return glm::scale(m, glm::vec3(.375f));
+    }();
+    // Undo the provider's five-pixel vanilla palm offset and apply the Java
+    // YSM hand layer's one-pixel vertical and 1.6-pixel depth adjustment.
+    return glm::translate(worldGrip, glm::vec3(5.f, 1.f, -1.6f) / 16.f) * itemBasis;
+}
+
 // A Bedrock texture mesh starts in the XZ plane. U runs along +X, V
 // down the image along +Z, with a one-pixel voxel depth along +Y.
 // Map a Java sprite centred at its origin to these same texel centres.
@@ -123,30 +146,30 @@ inline glm::mat4 nativeSpriteBasis(glm::vec3 position, glm::vec3 rotation, glm::
     return glm::scale(mesh, {dimensions.x / 16.f, dimensions.y / 16.f, 1.f});
 }
 
-enum class OrdinaryHandModel { None, Tool, Mace, Block };
+enum class OrdinaryHandModel { None, Generated, Tool, Mace, Block };
 
-inline OrdinaryHandModel ordinaryHandModel(std::string_view id, bool block) {
+inline OrdinaryHandModel ordinaryHandModel(std::string_view id, bool block, bool handEquipped) {
     if (!id.starts_with("minecraft:")) return OrdinaryHandModel::None;
+    // These have dedicated native draw paths, including fallback calls without JSON.
+    if (id == "minecraft:trident" || id.ends_with("_spear") || id == "minecraft:bow"
+        || id == "minecraft:crossbow" || id == "minecraft:shield" || id == "minecraft:spyglass"
+        || id == "minecraft:filled_map" || id == "minecraft:map") return OrdinaryHandModel::None;
     if (block) return OrdinaryHandModel::Block;
-    id.remove_prefix(10);
-    if (id == "mace") return OrdinaryHandModel::Mace;
-    auto separator = id.find('_');
-    if (separator == id.npos) return OrdinaryHandModel::None;
-    auto material = id.substr(0, separator);
-    if (material != "wooden" && material != "stone" && material != "iron" && material != "golden"
-        && material != "diamond" && material != "netherite" && material != "copper") return OrdinaryHandModel::None;
-    auto tool = id.substr(separator + 1);
-    return tool == "sword" || tool == "axe" || tool == "pickaxe" || tool == "shovel" || tool == "hoe"
-        ? OrdinaryHandModel::Tool : OrdinaryHandModel::None;
+    if (id == "minecraft:mace") return OrdinaryHandModel::Mace;
+    if (handEquipped || id == "minecraft:stick") return OrdinaryHandModel::Tool;
+    return OrdinaryHandModel::Generated;
 }
 
+// The standalone ItemInHandRenderer tessellates its sprite separately from
+// attachable texture meshes. Its atlas fragment is centred below in pixel units.
 inline glm::mat4 ordinaryItemAtGrip(glm::mat4 const& grip, OrdinaryHandModel kind, bool left) {
-    // A stock full cube has centred, block-sized native vertices.
     if (kind == OrdinaryHandModel::Block)
         return javaItemDisplay(grip, left, {0,2.5f,0}, {75,45,0}, 16.f * .375f);
     bool mace = kind == OrdinaryHandModel::Mace;
-    auto display = javaItemDisplay(grip, left, {0,4,mace ? 1.f : .5f},
-        {0,left ? 90.f : -90.f,left ? -55.f : 55.f}, mace ? 1.f : .85f);
+    auto display = kind == OrdinaryHandModel::Generated
+        ? javaItemDisplay(grip, left, {0,3,1}, {0,0,0}, .55f)
+        : javaItemDisplay(grip, left, {0,4,mace ? 1.f : .5f},
+            {0,left ? 90.f : -90.f,left ? -55.f : 55.f}, mace ? 1.f : .85f);
     static auto const sprite = glm::affineInverse(nativeSpriteBasis({0,0,0}, {0,0,0}, {1,1,1}, {0,0,0}, {16,16}));
     return display * sprite;
 }

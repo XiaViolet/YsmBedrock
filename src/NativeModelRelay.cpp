@@ -438,6 +438,7 @@ void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack c
         data.trackVisibility = data.measure || (hasEndpoints && !data.latest.players.empty());
     }
     local.relayEnabled(model && hasEndpoints && data.latest.approved);
+    if (model && hasEndpoints && data.latest.approved) local.observeRoomGun(*player);
     if(useNative){
         if (!hasEndpoints) {
             data.outgoingEvents.clear();

@@ -16,6 +16,7 @@ struct GunState {
     float aim = 0.f;               // synced 0..1 aiming progress
     bool reloading = false;
     int fireCooldownMs = 0;        // positive briefly after a shot
+    bool shotPulse = false, fromRoom = false, reloadPulse = false;
 };
 
 enum class CrawlPose { None, Moving, Still };

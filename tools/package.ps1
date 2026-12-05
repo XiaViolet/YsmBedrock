@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $builtAt = Get-Date
-$dateLabel = $builtAt.ToString('yyyy-MM-dd')
+$dateLabel = $builtAt.ToString('yyyy-MM-dd-HHmmss')
 if (!$OutputDirectory) {
     $OutputDirectory = Join-Path $projectRoot '../../exports'
     if (!$Release) { $OutputDirectory = Join-Path $OutputDirectory ($builtAt.ToString('yyyy-MM-dd-HHmmss')) }

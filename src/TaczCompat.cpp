@@ -64,6 +64,7 @@ void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor) 
     if (!bridge.module) return;
     auto& item = input.items[0];
     item.taczGun = true;
+    item.taczGunId = *id;
     item.identity += "$" + *id;
     if (!clipsEnabled() || !bridge.query) return;
     char type[64]{};

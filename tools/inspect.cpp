@@ -26,6 +26,7 @@
 #include "ModelPreview.h"
 #include "PreviewDepthRenderer.h"
 #include "ContentHash.h"
+#include "DeferredModelAudio.h"
 #include "UiPointer.h"
 #include "UiMesh.h"
 #include "UiMouseCapture.h"
@@ -165,6 +166,7 @@ static ysm::EntityQueryInput entityInput(ysm::Json const& source) {
     result.hitTargetType = source.value("hit_target_type", "");
     result.biomeId = ysm::canonicalRegistryId(source.value("biome", ""));
     result.player = source.value("is_player", true);
+    result.entityType = source.value("entity_type", "");
     result.living = source.value("is_living", result.player);
     result.velocity = source.value("velocity", std::array<double, 3>{});
     if (source.contains("walk_animation_speed")) result.walkAnimationSpeed = source.at("walk_animation_speed").get<double>();
@@ -616,7 +618,8 @@ static ysm::Json hands(ysm::Json const& animations, ysm::Json const& input,
         auto pose = sampler.sample("idle", time, time, evaluation, layers);
         auto active = ysm::Json::array();
         for (auto const& layer : layers) active.push_back({{"name", layer.name}, {"time", layer.time}, {"owner", layer.timelineId}, {"restart", layer.restart}});
-        frames.push_back({{"layers", active}, {"native_melee_spear_pose", controller.usesNativeSpearPose()},
+        frames.push_back({{"layers", active}, {"authored_gun_pose", controller.ownsGunPose()}, {"native_melee_spear_pose", controller.usesNativeSpearPose()},
+            {"equipment_arm_source", controller.equipmentArmSource(state, frame.value("native_tacz_arms", true))},
             {"pose", ysm::AnimationSampler::report(pose)}, {"variables", variables(evaluation.expressions)}});
     }
     return {{"frames", frames}, {"expression_failures", evaluation.expressions.failures},
@@ -692,7 +695,10 @@ static ysm::Json controllers(ysm::Json const& document, ysm::Json const& input, 
                     handled["extra_action"]={{"name",extraRequest.name},{"serial",extraRequest.serial}};
                 }
                 pose = runtime.samplePlayer(sampler, base, frame.value("state_time", time),
-                    time, evaluation, state, layers, frame.value("extra", extraRequest.name), frame.value("extra_time", time-extraStarted));
+                    time, evaluation, state, layers, frame.value("extra", extraRequest.name), frame.value("extra_time", time-extraStarted), false,
+                    frame.value("extra_snapshot", frame.value("extra_time", 0.0) > 0) ? ysm::ExtraPlayback::Snapshot
+                        : frame.contains("extra_serial") ? ysm::ExtraPlayback::Live : ysm::ExtraPlayback::Local,
+                    frame.value("extra_serial", extraRequest.serial));
             }
         } else {
             if (observing) throw std::runtime_error("Use the player endpoint for render observations");
@@ -798,11 +804,7 @@ static ysm::Json pairedAnimations(ysm::Json const& source, ysm::Json const& inpu
             projected = ysm::projectRoamingArm(*body.expressions.roaming, *arm.expressions.roaming);
         if (frame.value("first_person", true) && lastArmTime != time) {
             if (armOrigin < 0) armOrigin = time;
-            arm.expressions.queries = body.expressions.queries;
-            arm.expressions.positionDelta = body.expressions.positionDelta;
-            arm.expressions.modVersions = body.expressions.modVersions;
-            arm.expressions.pressedKeys = body.expressions.pressedKeys;
-            arm.expressions.keyboardEnabled = body.expressions.keyboardEnabled;
+            arm.expressions.copyHostInputsFrom(body.expressions);
             if (frame.contains("arm_input")) inputContext(arm.expressions, frame.at("arm_input"), armQueries);
             armPose = armControllers.sampleFirstPerson(armSampler, time - armOrigin, arm, state);
             lastArmTime = time;
@@ -949,6 +951,34 @@ static ysm::Json modelLibrary(std::filesystem::path const& models, std::filesyst
 }
 int wmain(int argc, wchar_t** argv) {
     try {
+        if ((argc == 4 || argc == 5) && std::wstring_view(argv[1]) == L"--model-voice") {
+            std::shared_ptr<ysm::ModelAudio const> clip;
+            if (argc == 5) {
+                std::filesystem::path models(argv[4]);
+                ysm::ModelLibrary library(models, models.parent_path() / "selection.json");
+                auto imported = library.importSource(argv[2]);
+                if (!imported.pack) throw std::runtime_error("Could not import voice fixture");
+                clip = imported.pack->sounds.at(utf8(argv[3]));
+            } else clip = ysm::ModelPack::load(argv[2]).sounds.at(utf8(argv[3]));
+            ysm::DeferredModelAudio decoder;
+            auto start = std::chrono::steady_clock::now();
+            auto first = decoder.request(clip), second = decoder.request(clip);
+            if (!first) throw std::runtime_error("Expected a deferred voice");
+            first->status.wait(ysm::AudioTicket::Waiting);
+            if (first->status.load() != ysm::AudioTicket::Ready) throw std::runtime_error("Voice read or decode failed");
+            auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-start).count();
+            ysm::Json result{{"encoded", clip->encodedSize}, {"resident_encoded", clip->encoded.size()}, {"at_load", clip->wave.size()},
+                {"playing", first->bytes.size()}, {"shared", first == second}, {"sha256", ysm::contentSha256(first->bytes)},
+                {"decode_ms", ms}, {"seconds", double(clip->info.frames)/clip->info.rate}};
+            std::weak_ptr<ysm::AudioTicket> previous = first;
+            first.reset(); second.reset();
+            // The worker can briefly be returning from its completion notification.
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (!previous.expired() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+            result["released"] = previous.expired();
+            std::cout << result.dump() << '\n';
+            return 0;
+        }
         if (argc == 4 && std::wstring_view(argv[1]) == L"--benchmark-actors") {
             std::cout << benchmarkActors(argv[2], ysm::Json::parse(utf8(argv[3]))).dump() << '\n';
             return 0;
@@ -1393,7 +1423,7 @@ int wmain(int argc, wchar_t** argv) {
             };
             for (auto const& test : cases) {
                 if (test.contains("ordinary")) {
-                    auto kind = ysm::ordinaryHandModel(test.at("ordinary").get<std::string>(), test.value("block", false));
+                    auto kind = ysm::ordinaryHandModel(test.at("ordinary").get<std::string>(), test.value("block", false), test.value("hand_equipped", false));
                     if (kind == ysm::OrdinaryHandModel::None) results.push_back(nullptr);
                     else {
                         auto pose = ysm::ordinaryItemAtGrip(matrix(test.at("target")), kind, test.value("left", false));

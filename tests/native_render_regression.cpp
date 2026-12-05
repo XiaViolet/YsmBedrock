@@ -1,6 +1,7 @@
 #include "BoneVisual.h"
 #include "NativePoseLayout.h"
 #include "HandSlotBinding.h"
+#include "ShieldBlockReaction.h"
 #include "IndexedBodyPose.h"
 
 #include <algorithm>
@@ -182,6 +183,13 @@ void addonReloadArmFaces() {
 }
 
 int main() {
+    ShieldBlockReaction reaction;
+    require(!reaction.sample(100, false, 75, 0), "old shield hit is not replayed");
+    require(reaction.sample(101, true, 112, 0), "blocked hit");
+    require(reaction.sample(106, false, 112, 0) && !reaction.sample(107, false, 112, 0), "five-tick shield reaction");
+    require(reaction.sample(110, true, 112, 121) && reaction.sample(112, true, 112, 123)
+        && reaction.sample(117, false, 112, 123), "repeated hit while blocking");
+    require(!reaction.sample(1, false, 0, 0), "new world resets shield reaction");
     addonReloadArmFaces();
     auto shoulder = glm::rotate(glm::translate(glm::mat4(1), {-5.f, 2.f, 0.f}),
         glm::radians(-90.f), {1.f, 0.f, 0.f});
@@ -192,6 +200,28 @@ int main() {
     ysmGrip[3] = glm::vec4(*palm, 1.f);
     require(ysm::addonGripPosition(ysmGrip, false) == palm, "authored grip already carries its pivot");
     auto smallGrip = glm::scale(ysmGrip, {0.7f, 0.8f, 0.9f});
+    auto wrist = handLocatorInWorld({}, 180.f, smallGrip);
+    auto movedWrist = handLocatorInWorld({3,4,-7}, 180.f, smallGrip);
+    auto turnedWrist = handLocatorInWorld({}, 90.f, smallGrip);
+    require(wrist && movedWrist && turnedWrist && !handLocatorInWorld({}, 0.f, glm::mat4(0)),
+        "only a drawable hand supplies a world item pose");
+    auto gun = taczStackAtGrip(*wrist);
+    auto moved = taczStackAtGrip(*movedWrist);
+    auto turned = taczStackAtGrip(*turnedWrist);
+    require(glm::length(glm::vec3(moved[3] - gun[3]) - glm::vec3(3,4,-7)) < 1.e-5f,
+        "gun follows its actor exactly once in camera-relative space");
+    auto yaw = glm::rotate(glm::mat4(1.f), glm::radians(90.f), {0,1,0});
+    for (unsigned axis = 0; axis < 4; ++axis)
+        require(glm::length(turned[axis] - yaw * gun[axis]) < 1.e-5f, "gun and animated palm turn together");
+    for (bool left : {false, true}) {
+        for (auto kind : {OrdinaryHandModel::Tool, OrdinaryHandModel::Mace, OrdinaryHandModel::Generated, OrdinaryHandModel::Block}) {
+            auto held = ordinaryItemAtGrip(*wrist, kind, left);
+            auto heldTurned = ordinaryItemAtGrip(*turnedWrist, kind, left);
+            for (int axis = 0; axis < 4; ++axis)
+                require(glm::length(heldTurned[axis] - yaw * held[axis]) < 1.e-5f,
+                    "each stock item must rotate about the same animated hand");
+        }
+    }
     auto aimed = ysm::nativeEquipmentAtGrip(shoulder, smallGrip);
     require(aimed && (*aimed)[3] == smallGrip[3] && glm::length((*aimed)[1] - shoulder[1] * 0.8f) < 1.e-5f,
         "a smaller model keeps its grip and proportions while taking the native aiming axis");

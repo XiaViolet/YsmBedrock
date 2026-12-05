@@ -41,7 +41,8 @@ struct AddonEquipmentPose {
     bool driveArms = false;
 };
 std::optional<AddonEquipmentPose> addonEquipmentPose(RenderParams& params,
-    std::vector<BoneOrientation> const& playerBones, bool mainhand, bool offhand, bool taczArmPose);
+    std::vector<BoneOrientation> const& playerBones, bool mainhand, bool offhand);
+std::optional<AddonEquipmentPose> nativeTaczEquipmentPose(std::vector<BoneOrientation> const& playerBones);
 void alignAddonEquipmentLocators(RenderParams& params, std::vector<BoneOrientation> const& playerBones,
     std::array<bool, 2> const& nativeFrames);
 class AddonFirstPersonHands {

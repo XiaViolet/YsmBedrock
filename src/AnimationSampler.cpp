@@ -140,6 +140,19 @@ TimelineAnnotation timelineAnnotation(std::string_view line) {
     if (line.starts_with("'注释：") || line.starts_with("'注释:")) return TimelineAnnotation::Note;
     return TimelineAnnotation::None;
 }
+
+// Only these complete expressions from published legacy packs have a known correction.
+std::string const& legacyChannelSource(std::string const& source) {
+    if (source == "(-7.5+(1-0.7)*ysm.head_pitch))+(ctrl.elytra_fly==true?-30:0)") {
+        static const std::string fixed = "(-7.5+(1-0.7)*ysm.head_pitch)+(ctrl.elytra_fly==true?-30:0)";
+        return fixed;
+    }
+    if (source == "v.MHair_p10dot=((ysm.head_pitch>0?ysm.head_pitch/3:ysm.head_pitch/1.15)/v.time;") {
+        static const std::string fixed = "v.MHair_p10dot=((ysm.head_pitch>0?ysm.head_pitch/3:ysm.head_pitch/1.15)/v.time);";
+        return fixed;
+    }
+    return source;
+}
 }
 
 AnimationSampler::AnimationSampler(Json const& document, Json const& geometry) {
@@ -176,7 +189,7 @@ AnimationSampler::AnimationSampler(Json const& document, Json const& geometry) {
                 auto const& source = value.get_ref<std::string const&>();
                 auto found = channelPrograms.find(source);
                 if (found != channelPrograms.end()) return found->second;
-                auto program = MolangProgram(source);
+                auto program = MolangProgram(legacyMolang ? legacyChannelSource(source) : source);
                 controllerActions = controllerActions || program.hasControllerActions();
                 auto names = program.roamingFields();
                 roamingNames.insert(names.begin(), names.end());
@@ -243,7 +256,8 @@ AnimationSampler::AnimationSampler(Json const& document, Json const& geometry) {
                 if (mergeInstructions && !fallbackNames.contains(name)) {
                     std::string merged;
                     for (std::size_t i = 0; i < commands.size(); ++i) if (isInstruction(i)) {
-                        merged += commands[i].get_ref<std::string const&>();
+                        auto const& source = commands[i].get_ref<std::string const&>();
+                        merged += legacyMolang ? legacyChannelSource(source) : source;
                         merged += '\n';
                     }
                     if (!merged.empty()) event.programs.push_back(compile(merged, 0, location));
@@ -535,6 +549,15 @@ void AnimationSampler::advanceEvents(std::span<AnimationLayer const> active, dou
             cursor = AnimationTimelineCursor{selected.name, selected.loop};
         }
         cursor.time = selected.time;
+        if (selected.skipPastEvents) {
+            cursor.cycle = instructionCycle;
+            cursor.soundCycle = position.cycle;
+            cursor.next = std::upper_bound(clip.events.begin(), clip.events.end(), position.clock,
+                [](double t, Event const& event) { return t < event.time; }) - clip.events.begin();
+            cursor.nextSound = std::upper_bound(clip.sounds.begin(), clip.sounds.end(), position.clock,
+                [](double t, auto const& sound) { return t < sound.first; }) - clip.sounds.begin();
+            continue;
+        }
         cursor.ownsSounds = true; // Instructions may submit scoped sounds even without sound keyframes.
         if (selected.finishEvents || cursor.soundCycle != position.cycle) {
                 if (!selected.finishEvents) context.emitSound({owner, {}});

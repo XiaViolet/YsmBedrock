@@ -91,23 +91,13 @@ PreviewPoseView ModelPreview::samplePose(std::string const& clip, double time, s
     context.particleCues.clear();
     return {lastPose, context.boneVisuals};
 }
-struct ModelPreview::GeometryFrame {
+using ShoulderMounts = std::array<std::optional<glm::dmat4>, 2>;
+struct GeometryFaces {
     std::vector<Face> faces;
     glm::dvec2 low{std::numeric_limits<double>::max()}, high{std::numeric_limits<double>::lowest()};
-};
-ModelPreview::GeometryFrame ModelPreview::collect(std::string const& clip, double time, PreviewCamera const& view,
-    std::size_t texture, PreviewPose const* live, PreviewShoulders shoulders) const {
-    GeometryFrame geometryFrame;
-    auto& [faces, low, high] = geometryFrame;
-    auto const& image=*textures[std::min(texture,textures.size()-1)].uv;
-    auto const& model=geometry.at("minecraft:geometry").at(0);
-    auto frame = live ? PreviewPoseView{live->bones, live->visuals} : samplePose(clip, time, texture);
-    // The texture screen tilts the camera ten degrees and turns the model
-    // about its own vertical axis. Pitch stays in screen space at every yaw.
-    auto camera = rotate({10.0 - view.pitch, 0, 0}) * rotate({0, 180.0 + view.yaw, 0});
-    std::array<std::optional<glm::dmat4>, 2> mounts{};
-    auto append = [&](Json const& model, Pose const& pose, BoneVisuals const& visuals,
-                      glm::dmat4 const& transformRoot, TextureImage const& skin, bool player) {
+    void append(Json const& model, Pose const& pose, BoneVisuals const& visuals, glm::dmat4 const& transformRoot,
+        TextureImage const& skin, bool cullFaces, bool forceCutout, ShoulderMounts* mounts,
+        ClientGeometry const* arms = nullptr, std::string_view carrier = {}, glm::dvec3* palm = nullptr) {
         auto const& bones = model.at("bones");
         std::map<std::string,Json const*> byName;std::map<std::string,glm::dmat4> transforms;std::set<std::string> visiting;
         for(auto const& b:bones)byName[b.at("name").get<std::string>()]=&b;
@@ -132,6 +122,10 @@ ModelPreview::GeometryFrame ModelPreview::collect(std::string const& clip, doubl
             auto mesh = b.find("poly_mesh");
             if ((cubes == b.end() || cubes->empty()) && mesh == b.end()) continue;
             auto const& name = b.at("name").get_ref<std::string const&>();
+            if (arms) {
+                auto part = arms->armParts.find(name);
+                if (part == arms->armParts.end() || part->second != carrier) continue;
+            }
             BoneVisual visual;
             if(auto v=visuals.find(name);v!=visuals.end())visual=v->second;
             if(visual.alpha==0)continue;
@@ -179,7 +173,7 @@ ModelPreview::GeometryFrame ModelPreview::collect(std::string const& clip, doubl
             double boneInflate = ownerInflate != b.end() && ownerInflate->is_number() ? ownerInflate->get<double>() : 0.0;
             bool boneMirror = b.value("mirror", false);
             for(auto const& cube:*cubes) {
-                bool oneSided = ((player && forceCutout) || signedClosedCube(cube, boneInflate)) && visual.alpha == 255 && visual.color == BoneVisual{}.color;
+                bool oneSided = cullFaces && (forceCutout || signedClosedCube(cube, boneInflate)) && visual.alpha == 255 && visual.color == BoneVisual{}.color;
                 auto origin=triple(field(cube,"origin")),dimensions=triple(field(cube,"size"));
                 // The cube overrides its owning bone, including an explicit zero.
                 auto inflateField = cube.find("inflate");
@@ -221,17 +215,78 @@ ModelPreview::GeometryFrame ModelPreview::collect(std::string const& clip, doubl
                 }
             }
         }
-        if (player && live) {
-            for (std::size_t side = 0; side < mounts.size(); ++side) {
+        if (arms && palm) {
+            auto side = std::string(carrier == "leftarm" ? "Left" : "Right");
+            for (auto const& joint : {side + "HandLocator", side + "Hand"}) {
+                bool found = false;
+                for (auto const& [name, source] : arms->armBones) {
+                    if (source != joint || arms->armParts.at(name) != carrier) continue;
+                    auto const& bone = *byName.at(name);
+                    *palm = glm::dvec3(world(name) * glm::dvec4(sourcePoint(triple(field(bone, "pivot"))), 1));
+                    found = true;
+                    break;
+                }
+                if (found) break;
+            }
+        }
+        if (mounts) {
+            for (std::size_t side = 0; side < mounts->size(); ++side) {
                 auto name = side == 0 ? "LeftShoulderLocator" : "RightShoulderLocator";
                 auto it = byName.find(name);
                 if (it == byName.end()) continue;
                 auto pivot = sourcePoint(triple(field(*it->second,"pivot")));
-                mounts[side] = glm::translate(transformRoot * world(name), pivot);
+                (*mounts)[side] = glm::translate(transformRoot * world(name), pivot);
             }
         }
-    };
-    append(model, frame.bones, frame.visuals, camera, image, true);
+    }
+};
+
+std::vector<GunArmVertex> gunArmVertices(ClientGeometry const& geometry, bool left) {
+    auto const& model = geometry.document.at("minecraft:geometry").at(0);
+    GeometryFaces mesh;
+    static TextureImage const unusedSkin{};
+    glm::dvec3 palm(std::numeric_limits<double>::quiet_NaN());
+    mesh.append(model, {}, {}, glm::dmat4(1), unusedSkin, false, false, nullptr,
+        &geometry, left ? "leftarm" : "rightarm", &palm);
+    // A gun animates a vanilla-sized limb. Fit the source shoulder-to-palm
+    // length without stretching individual axes or changing its authored UVs.
+    auto armPoint = [](glm::dvec3 p) { return glm::vec3(-p.x, 22.0 - p.y, p.z); };
+    float sign = left ? 1.f : -1.f;
+    glm::vec3 shoulder(5.f * sign, 0.f, 0.f), contact(6.f * sign, 10.f, 0.f);
+    glm::vec3 offset{};
+    float scale = 1.f;
+    if (std::isfinite(palm.x) && std::isfinite(palm.y) && std::isfinite(palm.z)) {
+        auto source = armPoint(palm);
+        auto length = glm::length(source - shoulder);
+        if (length > .01f) {
+            scale = glm::length(contact - shoulder) / length;
+            offset = contact - (shoulder + scale * (source - shoulder));
+        }
+    }
+    auto position = [&](glm::dvec3 point) { return (shoulder + scale * (armPoint(point) - shoulder) + offset) / 16.f; };
+    std::vector<GunArmVertex> result;
+    result.reserve(mesh.faces.size() * 4);
+    for (auto const& face : mesh.faces) {
+        auto normal = glm::cross(position(face.p[1]) - position(face.p[0]), position(face.p[2]) - position(face.p[0]));
+        if (glm::dot(normal, normal) < 1.e-12f) continue;
+        normal = glm::normalize(normal);
+        for (unsigned i = 0; i < 4; ++i)
+            result.push_back({position(face.p[i]), normal, glm::vec2(face.uv[i] / glm::dvec2(face.tw, face.th))});
+    }
+    return result;
+}
+GeometryFaces ModelPreview::collect(std::string const& clip, double time, PreviewCamera const& view,
+    std::size_t texture, PreviewPose const* live, PreviewShoulders shoulders) const {
+    GeometryFaces geometryFrame;
+    auto& [faces, low, high] = geometryFrame;
+    auto const& image=*textures[std::min(texture,textures.size()-1)].uv;
+    auto const& model=geometry.at("minecraft:geometry").at(0);
+    auto frame = live ? PreviewPoseView{live->bones, live->visuals} : samplePose(clip, time, texture);
+    // The texture screen tilts the camera ten degrees and turns the model
+    // about its own vertical axis. Pitch stays in screen space at every yaw.
+    auto camera = rotate({10.0 - view.pitch, 0, 0}) * rotate({0, 180.0 + view.yaw, 0});
+    std::array<std::optional<glm::dmat4>, 2> mounts{};
+    geometryFrame.append(model, frame.bones, frame.visuals, camera, image, true, forceCutout, live ? &mounts : nullptr);
     auto playerLow = low, playerHigh = high;
     if (shoulders.model && shoulders.pose) {
         for (std::size_t side = 0; side < mounts.size(); ++side) {
@@ -239,7 +294,7 @@ ModelPreview::GeometryFrame ModelPreview::collect(std::string const& clip, doubl
             auto start = faces.size();
             auto bodyLow = low, bodyHigh = high;
             try {
-                append(*shoulders.model, *shoulders.pose, {}, *mounts[side], *shoulders.skins[side], false);
+                geometryFrame.append(*shoulders.model, *shoulders.pose, {}, *mounts[side], *shoulders.skins[side], true, false, nullptr);
             } catch (Json::exception const&) {
                 // A malformed active resource pack must leave the player and any other shoulder intact.
                 faces.resize(start);

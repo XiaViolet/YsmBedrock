@@ -56,7 +56,8 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
         name = request->name;
         loop = request->loop;
         ++generation;
-        entered = time;
+        entered = time - (request->seekOnStart ? request->time : 0);
+        skipPastEvents = request->seekOnStart && request->skipPastEvents;
         beginningLength = transition;
         loopOffset = 0;
         eventCycle = soundCycle = 0;
@@ -70,8 +71,13 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
     }
     lastTime = time;
     lastCommand = command;
-    if (activeStatus) *activeStatus = active() ? 1.0 : 0.0;
     auto info = sampler.clipInfo(name, loop);
+    if (changed && request->seekOnStart && info && !info->loop && !info->hold
+        && request->time > 0 && request->time >= beginningLength + info->length) {
+        finished = true;
+        phase = Phase::Idle;
+    }
+    if (activeStatus) *activeStatus = active() ? 1.0 : 0.0;
     if (!info || phase == Phase::Idle) { output.clear(); return; }
     auto& context = evaluation.expressions;
     constexpr double endingLength = 3.0 / 20.0;
@@ -122,6 +128,8 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
             selected.loop = loop;
             selected.emitEvents = command != CodedPlayState::Pause;
             selected.eventPosition = AnimationEventPosition{soundCycle, clock, eventCycle};
+            selected.skipPastEvents = skipPastEvents;
+            skipPastEvents = false;
             sampler.advanceEvents(std::span<AnimationLayer const>(&selected, 1), time, evaluation);
         }
     }

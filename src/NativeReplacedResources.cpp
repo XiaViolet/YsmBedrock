@@ -171,6 +171,7 @@ struct TargetPlayback {
         time = std::max(0.0, (double(tick - epochTick) + std::clamp(alpha, 0.0, 1.0)) / 20.0);
         EntityQueryInput input;
         input.player = false;
+        input.entityType = javaEntityId(actor.getActorIdentifier().mCanonicalName->getString());
         input.living = actor.hasCategory(ActorCategory::Mob);
         auto position = actor.getFeetPos(), velocity = actor.getPosDelta();
         input.position = {position.x, position.y, position.z};

@@ -407,6 +407,18 @@ void MolangContext::recordFailure(std::exception const& error) {
 void MolangContext::diagnose(std::string message) {
     if (diagnostics.size() < 64) diagnostics.insert(std::move(message));
 }
+void MolangContext::copyHostInputsFrom(MolangContext const& owner) {
+    queries = owner.queries;
+    entityPosition = owner.entityPosition;
+    positionDelta = owner.positionDelta;
+    cameraRotation = owner.cameraRotation;
+    biomeId = owner.biomeId;
+    particleOrigin = owner.particleOrigin;
+    pressedKeys = owner.pressedKeys;
+    keyboardEnabled = owner.keyboardEnabled;
+    modVersions = owner.modVersions;
+}
+
 MolangContext MolangContext::forObservation() const {
     if (programDepth || roundOpen || commitDepth) throw std::runtime_error("Cannot observe an active Molang round");
     auto result = *this;

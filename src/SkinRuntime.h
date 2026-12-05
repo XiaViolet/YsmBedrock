@@ -38,6 +38,7 @@ class SkinRuntime {
     std::unique_ptr<SerializedSkinRef> original;
     std::unique_ptr<SerializedSkinRef> applied;
     std::shared_ptr<mce::Image const> renderImage;
+    std::string activeKey;
     std::string renderId;
     std::string renderName;
     NativeTextureSet uploadedTexture;

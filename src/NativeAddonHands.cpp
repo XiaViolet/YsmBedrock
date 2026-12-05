@@ -533,8 +533,19 @@ std::optional<AddonEquipmentPose> nativeShoulders(AnimationComponent const& comp
 #endif
 }
 
+std::optional<AddonEquipmentPose> nativeTaczEquipmentPose(std::vector<BoneOrientation> const& playerBones) {
+    AddonEquipmentPose pose;
+    for (unsigned i = 0; i < 2; ++i) {
+        pose.shoulders[i] = readLimb(playerBones, i ? "leftarm" : "rightarm");
+        pose.shoulders[i].position = {};
+    }
+    pose.driveArms = pose.shoulders[0].driven || pose.shoulders[1].driven;
+    if (!pose.driveArms) return {};
+    return pose;
+}
+
 std::optional<AddonEquipmentPose> addonEquipmentPose(RenderParams& params,
-    std::vector<BoneOrientation> const& playerBones, bool mainhand, bool offhand, bool taczArmPose) {
+    std::vector<BoneOrientation> const& playerBones, bool mainhand, bool offhand) {
     auto* component = params.mAnimationComponent;
     auto* client = component ? component->tryGetClient() : nullptr;
     if (!client) return {};
@@ -552,17 +563,6 @@ std::optional<AddonEquipmentPose> addonEquipmentPose(RenderParams& params,
             result = *pose;
             if (result.shoulders[0].driven && result.shoulders[1].driven) return result;
         }
-    }
-    // TaCZ renders its guns as held items and rotates the native arm bones in
-    // its own pass. Those rotations never reach a replaced YSM model on their
-    // own, so carry them over when the model ships no tac:* poses of its own.
-    if (mainhand && taczArmPose) {
-        for (unsigned i = 0; i < 2; ++i) {
-            result.shoulders[i] = readLimb(playerBones, i ? "leftarm" : "rightarm");
-            result.shoulders[i].position = {};
-        }
-        result.driveArms = result.shoulders[0].driven || result.shoulders[1].driven;
-        if (result.driveArms) return result;
     }
     auto attached = [&](AttachableSlotIndex slot) {
         auto index = static_cast<std::size_t>(slot);
