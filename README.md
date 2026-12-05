@@ -34,8 +34,8 @@ Version **0.29.47** improves performance with complex models and maps YSM arms t
 
    | Launcher | Package |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.49-LL26.60.13.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.49-LL26.60.13-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.49.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.49-BedrockBoot.zip` |
 
 3. Enter a world, press `Alt+Y` to open the model library, and select **Equip Model** after choosing a model.
 4. Press `Z` to open the emote wheel.
@@ -99,8 +99,8 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 
    | 启动器 | 安装包 |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.49-LL26.60.13.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.49-LL26.60.13-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.49.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.49-BedrockBoot.zip` |
 
 3. 进入世界后按 `Alt+Y` 打开模型库，选中模型后点「穿戴此模型」。
 4. 按 `Z` 打开动作转盘。

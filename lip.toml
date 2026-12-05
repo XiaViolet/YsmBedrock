@@ -13,8 +13,8 @@ platform = "win-x64"
 
 [variants."".deps]
 # Windows client runtime.
-"github.com/LiteLDev/LeviLamina" = "26.60.13"
+"github.com/LiteLDev/LeviLamina" = ">=26.60.10"
 
 [[variants."".assets]]
 type = "mcmod"
-urls = ["https://{{id}}/releases/download/v{{version}}/YsmBedrock-{{version}}-LL26.60.13.mcmod"]
+urls = ["https://{{id}}/releases/download/v{{version}}/YsmBedrock-{{version}}.mcmod"]
