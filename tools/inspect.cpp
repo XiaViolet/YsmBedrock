@@ -1149,12 +1149,13 @@ int wmain(int argc, wchar_t** argv) {
                 auto main=ysm::buildUiMesh(paint.first(split)),cursor=ysm::buildUiMesh(scene.cursor);
                 frame["scene_revision"]=scene.revision;
                 frame["mesh_vertices"]=main.size()+cursor.size();frame["mesh_batches"]=ysm::uiMeshBatches(main.size())+ysm::uiMeshBatches(cursor.size());
-                for(auto const& p:scene.paint)if(!p.text.empty())frame["text"].push_back({{"text",p.text},{"x",p.rect.x},{"y",p.rect.y},{"w",p.rect.w},{"h",p.rect.h}});
+                for(auto const& p:scene.paint)if(!p.text.empty())frame["text"].push_back({{"text",p.text},{"x",p.rect.x},{"y",p.rect.y},{"w",p.rect.w},{"h",p.rect.h},{"centered",p.centered}});
                 if(input.value("paint",false)) {
                     frame["paint"]=ysm::Json::array();
                     for(auto const& p:scene.paint){frame["paint"].push_back({{"x",p.rect.x},{"y",p.rect.y},{"w",p.rect.w},{"h",p.rect.h},{"color",p.color},{"text",p.text},{"scale",p.scale},{"centered",p.centered},{"radius",p.radius}});
                         if(p.wheelSector>=0) {
-                            auto sector=ysm::wheelSector(p.rect,p.wheelSector);
+                            // Match the renderer's inner radius and Java slot orientation in pointer replays.
+                            auto sector=ysm::wheelSector(p);
                             auto& polygon=frame["paint"].back()["polygon"];
                             for(auto v:sector.inner)polygon.push_back({v.x,v.y});
                             for(auto it=sector.outer.rbegin();it!=sector.outer.rend();++it)polygon.push_back({it->x,it->y});

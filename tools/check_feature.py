@@ -35,7 +35,7 @@ SUITES = {
         "replaced_targets", "replaced_assignments", "replaced_controllers", "replaced_geometry",
     ),
     "effects": ("model_audio", "model_particles", "source_actions", "deferred_events"),
-    "ui": ("ysm_ui", "key_bindings", "model_library"),
+    "ui": ("ysm_ui", "ui_pointer_compat", "key_bindings", "model_library"),
     "sync": ("roaming", "roaming_session", "sync_events", "replaced_assignments"),
 }
 

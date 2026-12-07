@@ -103,6 +103,12 @@ try {
     foreach ($dir in @('resource_packs', 'licenses')) {
         Copy-Item -LiteralPath (Join-Path $projectRoot $dir) -Destination $mod -Recurse
     }
+    foreach ($root in @($mod, $source)) {
+        $ui = [IO.Directory]::CreateDirectory((Join-Path $root 'assets/ui')).FullName
+        foreach ($file in @('icon.png', 'roulette.png', 'default_avatar.png', 'default_pack_icon.png')) {
+            Copy-Item -LiteralPath (Join-Path $projectRoot "assets/ui/$file") -Destination $ui
+        }
+    }
     Copy-Item -LiteralPath (Join-Path $projectRoot 'THIRD_PARTY_NOTICES.md') -Destination $mod
     Copy-Item -LiteralPath $BundledModel -Destination (Join-Path "$mod/models" $official.filename)
     Copy-Item -LiteralPath $magicalPath -Destination (Join-Path "$mod/models" $magical.filename)

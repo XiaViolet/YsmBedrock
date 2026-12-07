@@ -8,14 +8,15 @@ import tempfile
 import unittest
 import zipfile
 import zlib
-from test_import import EXE, SAMPLE
+from test_import import EXE, PROJECT, SAMPLE
 import test_model_library as library_tests
 from test_model_textures import png
+from ui_replay import ICONS, screen_point
 
 
 def run(mode, value):
     result = subprocess.run([str(EXE), mode, json.dumps(value, ensure_ascii=False)],
-                            capture_output=True, encoding='utf-8', timeout=20)
+                            cwd=PROJECT, capture_output=True, encoding='utf-8', timeout=20)
     if result.returncode:
         raise AssertionError(result.stderr)
     return json.loads(result.stdout)
@@ -42,9 +43,19 @@ class UiTests(unittest.TestCase):
 
     def click(self, events, label, **data):
         frame = self.session(events, **data)[-1]
-        target = next(t for t in frame['text'] if t['text'] == label)
+        target = next((t for t in reversed(frame['text']) if t['text'] == label), None)
+        self.assertIsNotNone(target, f"Missing control {label!r} on page {frame['page']}")
         return events + [dict(op='mouse', button=1, value=1,
-                              x=target['x']+target['w']/2, y=target['y']+2)]
+                              x=target['x'] + (target['w']/2 if target['centered'] else 2),
+                              y=target['y']+target['h']/2)]
+
+    def icon(self, events, name, **data):
+        x, y = screen_point(*ICONS[name], data.get('width', 640), data.get('height', 360))
+        return events + [dict(op='mouse', button=1, value=1, x=x, y=y)]
+
+    def other_settings(self, events, **data):
+        events = self.icon(events, 'settings', **data)
+        return self.click(events, 'Other Settings' if data.get('locale') == 'en_us' else '其他设置', **data)
 
     def test_author_language_applies_to_open_catalog_wheel_and_form(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -60,7 +71,7 @@ class UiTests(unittest.TestCase):
                             files=dict(player=dict(model=dict(main='main.json', arm='arm.json'), texture=['skin.png']),
                                        language_path='/local/words/'))
             english = {'metadata.name': 'English model', 'metadata.tips': 'English tip',
-                       'metadata.authors.0.name': 'English author', 'properties.extra_animation.config': 'English wheel',
+                       'metadata.authors.0.name': 'EN author', 'properties.extra_animation.config': 'English wheel',
                        'files.player.texture.skin': 'English skin', f'{form_key}.title': 'English title',
                        f'{form_key}.description': 'English description', f'{form_key}.labels.0': 'English option'}
             french = {'metadata.name': 'French model', 'metadata.tips': 42,
@@ -83,24 +94,37 @@ class UiTests(unittest.TestCase):
                 return {line['text'] for line in frame['text']}
             open_menu = [dict(op='open')]
             frames = self.session(open_menu + [dict(op='update', locale='zh_CN'), dict(op='update', locale='pt_BR')], **data)
-            self.assertTrue({'French model', 'English author', 'English tip'} <= labels(frames[0]))
-            self.assertTrue({'English model', 'English author', 'English tip'} <= labels(frames[1]))
-            self.assertTrue({'English model', 'English author', 'English tip'} <= labels(frames[2]))
-            search = self.click(open_menu, 'Search models', **data)
+            self.assertTrue({'French', 'model'} <= labels(frames[0]))
+            for frame in frames[1:]:
+                self.assertTrue({'English', 'model'} <= labels(frame))
+            details = self.icon(open_menu, 'info', **data)
+            for frame in self.session(details + [dict(op='update', locale='pt_BR')], **data)[-2:]:
+                self.assertTrue({'EN author', 'English tip'} <= labels(frame))
+            search = self.click(open_menu, 'Search models...', **data)
             query = dict(op='key', key=86, control=True, text='French model')
             filtered = self.session(search + [query, dict(op='update', locale='en_US')], **data)
-            self.assertIn('1 models', labels(filtered[-2]))
-            self.assertIn('0 models', labels(filtered[-1]))
-            textures = self.click(open_menu, 'Textures', **data)
-            self.assertIn('French skin', labels(self.session(textures, **data)[-1]))
+            self.assertIn('model', labels(filtered[-2]))
+            self.assertNotIn('model', labels(filtered[-1]))
+            textures = self.icon(open_menu, 'textures', **data)
+            self.assertTrue({'French', 'skin'} <= labels(self.session(textures, **data)[-1]))
             wheel = [dict(op='open', wheel=True)]
-            target=next(t for t in self.session(wheel, **data)[-1]['text'] if t['text']=='French wheel')
-            wheel.append(dict(op='mouse', x=target['x']+target['w']/2, y=target['y']+2))
-            self.assertTrue({'French wheel', 'French note'} <= labels(self.session(wheel, **data)[-1]))
-            forms = wheel + [dict(op='key', key=49)]
+            self.assertTrue({'French', 'wheel'} <= labels(self.session(wheel, **data)[-1]))
+            # The wheel caption is wrapped. Hover inside the first outer sector.
+            wx, wy = screen_point(453, 288, data['width'], data['height'])
+            with self.subTest(control='wheel description'):
+                hovered = self.session(wheel + [dict(op='mouse', x=wx, y=wy)], **data)[-1]
+                self.assertIn('French note', labels(hovered))
+            forms = self.click(wheel, '⚙', **data)
             frames = self.session(forms + [dict(op='update', locale='en_US')], **data)
-            self.assertTrue({'French title', 'English description', 'French option'} <= labels(frames[-2]))
-            self.assertTrue({'English title', 'English description', 'English option'} <= labels(frames[-1]))
+            for frame, title, option in [(frames[-2], 'French title', 'French option'),
+                                         (frames[-1], 'English title', 'English option')]:
+                with self.subTest(option=option):
+                    self.assertIn(title, labels(frame))
+                    self.assertIn(option, labels(frame))
+            title = next(t for t in frames[-2]['text'] if t['text'] == 'French title')
+            hover = dict(op='mouse', x=title['x']+title['w']/2, y=title['y']+2)
+            with self.subTest(control='form description'):
+                self.assertIn('English description', labels(self.session(forms + [hover], **data)[-1]))
             chosen = self.click(forms, 'French option', **data)
             self.assertEqual(self.session(chosen, **data)[-1]['commands'],
                              [dict(kind='form', key='appearance/0', value=0, label=0, generation=1)])
@@ -111,12 +135,15 @@ class UiTests(unittest.TestCase):
         wheel = [dict(op='open', wheel=True)]
         frames = self.session(wheel + [dict(op='update', locale='zh_CN'), dict(op='update', locale='en_US'), dict(op='key', key=49)], **data)
         labels = lambda frame: {item['text'] for item in frame['text']}
-        self.assertTrue({'Emote Wheel', 'Wave', 'Dance', 'Emote 3'} <= labels(frames[0]))
+        self.assertTrue({'Path: root', 'Wave', 'Dance', 'Emote 3'} <= labels(frames[0]))
         self.assertIn('招手', labels(frames[1]))
         self.assertIn('Wave', labels(frames[2]))
         self.assertEqual(frames[-1]['commands'][0]['key'], 'extra0')
-        preview = self.click([dict(op='open')], 'Preview', **data)
-        self.assertTrue({'Wave','Dance','Emote 3'} <= labels(self.session(preview, **data)[-1]))
+        preview = self.icon([dict(op='open')], 'textures', **data)
+        # The Java preview list uses gui.yes_steve_model.texture.button.<clip> for its labels.
+        language = {f'gui.yes_steve_model.texture.button.{clip}': caption
+                    for clip, caption in zip(data['clips'], ('Wave', 'Dance', 'Emote 3'))}
+        self.assertTrue({'Wave','Dance','Emote 3'} <= labels(self.session(preview, language=language, **data)[-1]))
 
     def test_original_shortcuts_have_edge_detection(self):
         events = [dict(key=18, down=True), dict(key=89, down=True), dict(key=89, down=True),
@@ -125,7 +152,7 @@ class UiTests(unittest.TestCase):
 
     def test_preview_drag_pan_zoom_and_reset_stay_inside_model_menu(self):
         data = dict(paint=True, width=960, height=540)
-        events = self.click([dict(op='open')], '动作预览', **data)
+        events = self.icon([dict(op='open')], 'textures', **data)
         rect = self.session(events, **data)[-1]['preview']
         x, y = rect['x'] + rect['w']/2, rect['y'] + rect['h']/2
         def mouse(button, value, dx=0, dy=0):
@@ -137,8 +164,8 @@ class UiTests(unittest.TestCase):
         self.assertAlmostEqual(before['preview_camera'][1], 13, delta=.0001)
         self.assertGreater(before['preview_camera'][2], 1)
         self.assertTrue(all(v > 0 for v in before['preview_camera'][3:]))
-        self.assertEqual(before['commands'], [])
-        after = self.session(self.click(events, '复位预览', **data), **data)[-1]
+        self.assertEqual([(c['kind'], c['key']) for c in before['commands']], [('setting', 'hud_preview_zoom')])
+        after = self.session(self.icon(events, 'reset_preview', **data), **data)[-1]
         self.assertEqual(after['preview_camera'], [15, -7, 1, 0, 0])
 
     def test_wheel_category_return_and_play_use_declared_order(self):
@@ -159,9 +186,9 @@ class UiTests(unittest.TestCase):
                   'extra_animation_buttons':[{'id':'hat','name':'Hat','config_forms':[
                       {'type':'checkbox','title':'Ribbon','value':'v.roaming.ribbon'}]}]}})
         wheel=[dict(op='open',wheel=True)]
-        form=self.click(wheel,'设置',**data)
-        change=self.click(form,'已关闭',**data)
-        played=self.session(self.click(change,'执行此动作',**data),**data)[-1]
+        form=self.click(wheel,'⚙',**data)
+        change=self.click(form,'Ribbon',**data)
+        played=self.session(change+[dict(op='key',key=49)],**data)[-1]
         self.assertFalse(played['open'])
         self.assertEqual([(c['kind'], c['key']) for c in played['commands']], [('extra','both')])
         frames=self.session(change+[dict(op='key',key=50)],**data)
@@ -169,13 +196,14 @@ class UiTests(unittest.TestCase):
             self.assertTrue(frame['live_player_preview'] and frame['open'])
             self.assertFalse(frame['candidate_preview'])
             shapes=[p['polygon'] for p in frame['paint'] if 'polygon' in p]
-            self.assertEqual(len(shapes),8)
+            # Two occupied slots and one extra inner ring for the configurable action.
+            self.assertEqual(len(shapes),3)
             self.assertLess(frame['preview']['x']+frame['preview']['w'],min(x for pts in shapes for x,y in pts))
         self.assertEqual([c['key'] for c in frames[-2]['commands']],['hat/0'])
         self.assertFalse(frames[-1]['open'])
         self.assertEqual([c['key'] for c in frames[-1]['commands']],['dance'])
         self.assertEqual(self.session(wheel+[dict(op='key',key=49)],**data)[-1]['commands'][0]['key'],'both')
-        a,b=shapes[0],shapes[1]
+        a,b=shapes[0],shapes[2]
         mid=len(a)//2
         gap=[sum(p[i] for p in [a[mid-1],a[mid],b[0],b[-1]])/4 for i in (0,1)]
         blank=self.session(wheel+[dict(op='mouse',button=1,value=1,x=gap[0],y=gap[1])],**data)[-1]
@@ -184,7 +212,9 @@ class UiTests(unittest.TestCase):
 
     def test_wheel_portrait_is_larger_and_clear_of_clickable_sectors(self):
         for width,height,hotbar in ((640,360,330),(480,640,610),(1280,480,455)):
-            frame=self.session([dict(op='open',wheel=True)],enabled=True,paint=True,width=width,height=height,hotbar_top=hotbar)[-1]
+            descriptor = {'properties': {'extra_animation': {str(i): str(i) for i in range(8)}}}
+            frame=self.session([dict(op='open',wheel=True)],enabled=True,paint=True,width=width,height=height,
+                               hotbar_top=hotbar,descriptor=descriptor)[-1]
             rect=frame['preview']
             scale=min(width/952,min(hotbar,height-24)/568)
             self.assertGreaterEqual(min(rect['w'],rect['h']),250*scale)
@@ -194,9 +224,10 @@ class UiTests(unittest.TestCase):
 
     def test_portrait_rate_is_adjustable_with_hud_hidden(self):
         data=dict(width=920,height=540,paint=True)
-        settings=self.click([dict(op='open')],'本地设置',**data)
+        settings=self.other_settings([dict(op='open')],**data)
         frame=self.session(settings,**data)[-1]
-        hint=next(t for t in frame['text'] if t['text']=='纸娃娃帧率  60')
+        hint=next((t for t in frame['text'] if t['text']=='纸娃娃帧率  60'), None)
+        self.assertIsNotNone(hint, 'Missing HUD frame rate control on Other Settings')
         track=next(p for p in frame['paint'] if p['color']==0xff344052 and p['w']>100
                    and p['x']>hint['x'] and abs(p['y']-hint['y'])<12)
         for fraction,rate in ((0,5),(10/55,15),(25/55,30),(.999,60)):
@@ -221,10 +252,9 @@ class UiTests(unittest.TestCase):
             'extra_animation': {'extra': '#face'}, 'extra_animation_buttons': [
                 {'id': 'face', 'name': 'Face', 'config_forms': [
                     {'type': 'checkbox', 'title': 'Ribbon', 'value': 'v.roaming.ribbon'}]}]}})
-        events = [dict(op='open', wheel=True), dict(op='key', key=49)]
-        for x in [890, 625]:
-            events.extend([dict(op='mouse', button=1, value=1, x=x, y=73),
-                           dict(op='mouse', button=1, value=0, x=x, y=73)])
+        events = self.click([dict(op='open', wheel=True)], '⚙', **data)
+        for label in ['>', '<']:
+            events = self.click(events, label, **data)
         for frame in self.session(events, **data)[1:]:
             self.assertIn('Ribbon', [t['text'] for t in frame['text']])
             self.assertEqual(frame['wheel_page'], 0)
@@ -247,7 +277,7 @@ class UiTests(unittest.TestCase):
 
     def test_chinese_search_can_be_pasted_and_backspace_removes_one_character(self):
         data = dict(catalog=[dict(source='绘梨衣.zip'), dict(source='大肥鱼.zip')])
-        events = self.click([dict(op='open')], '搜索名称（可粘贴中文）', **data)
+        events = self.click([dict(op='open')], '搜索模型……', **data)
         events += [dict(op='key', key=86, control=True, text='绘梨衣'), dict(op='key', key=8)]
         frames = self.session(events, **data)
         self.assertEqual(frames[-1]['search'], '绘梨')
@@ -259,11 +289,14 @@ class UiTests(unittest.TestCase):
         data = dict(catalog=[dict(source='黄鱼.ysm', name='黄色大肥鱼')])
         opened = [dict(op='open')]
         before = self.session(opened, **data)[-1]
-        card = next(t for t in before['text'] if t['text'] == '黄色大肥鱼')
+        cards = [t for t in before['text'] if t['text'] == '黄色大肥鱼']
+        shadow, card = cards
+        self.assertGreater(shadow['x'], card['x'])
         hover = dict(op='mouse', x=card['x'] + 4, y=card['y'] + 2)
         after = self.session(opened + [hover], **data)[-1]
-        self.assertEqual([t for t in after['text'] if t['text'] == '黄色大肥鱼'], [card])
-        self.assertIn('导入模型', {t['text'] for t in after['text']})
+        self.assertEqual([t for t in after['text'] if t['text'] == '黄色大肥鱼'], cards)
+        footer = next(t for t in after['text'] if t['text'] == '前一页')
+        self.assertLess(card['y'] + card['h'], footer['y'])
 
     def test_catalog_click_addresses_that_exact_source(self):
         data = dict(catalog=[dict(source='same', name='目录'), dict(source='same.zip', name='压缩包')])
@@ -274,58 +307,63 @@ class UiTests(unittest.TestCase):
     def test_candidate_has_private_actions_and_only_wear_selects_for_world(self):
         data = dict(enabled=True, clips=['worn_only'], browsing=dict(source='候选.zip', name='候选',
                     animation='greet', clips=['greet', 'dance']), width=960, height=540, paint=True)
-        opened = [dict(op='open')]
+        data['catalog'] = [dict(source='候选.zip', name='候选')]
+        opened = self.click([dict(op='open')], '候选', **data)
         frame = self.session(opened, **data)[-1]
         self.assertTrue(frame['candidate_preview'] and frame['animate_preview'])
         self.assertEqual(frame['preview_clip'], 'greet')
         self.assertEqual(frame['source'], 'model.zip')
-        worn = self.session(self.click(opened, '穿戴此模型', **data), **data)[-1]
+        worn = self.session(self.click(opened, '使用此模型', **data), **data)[-1]
         self.assertEqual([(c['kind'], c['key']) for c in worn['commands']], [('wear', '候选.zip')])
-        actions = self.click(opened, '动作预览', **data)
+        loading = self.session(opened + [dict(op='update', browse_loading='another.zip')], **data)[-1]
+        self.assertNotIn('preview', loading)
+        self.assertNotIn('使用此模型', {t['text'] for t in loading['text']})
+        actions = self.icon(opened, 'textures', **data)
+        self.assertNotIn('worn_only', {t['text'] for t in self.session(actions, **data)[-1]['text']})
         selected = self.click(actions, 'dance', **data)
         frame = self.session(selected, **data)[-1]
         self.assertEqual(frame['preview_clip'], 'dance')
         self.assertEqual(frame['commands'], [])
-        self.assertNotIn('worn_only', {t['text'] for t in frame['text']})
-        auto = self.session(self.click(selected, '自动动作', **data), **data)[-1]
+        # Returning to the catalog must restore the candidate's authored default.
+        auto = self.session(self.click(selected, '返回', **data), **data)[-1]
         self.assertEqual((auto['commands'], auto['preview_clip']), ([], 'greet'))
-        unrelated = self.session(self.click(selected, '贴图', **data), **data)[-1]
+        unrelated = self.session(self.icon(self.click(selected, '返回', **data), 'info', **data), **data)[-1]
         self.assertFalse(unrelated['candidate_preview'])
         self.assertEqual(unrelated['preview_clip'], '')
-        loading = self.session(opened + [dict(op='update', browse_loading='another.zip')], **data)[-1]
-        self.assertNotIn('preview', loading)
-        self.assertNotIn('穿戴此模型', {t['text'] for t in loading['text']})
 
     def test_import_actions_are_available_in_an_empty_catalog(self):
         data = dict(source='', enabled=False, catalog=[])
         opened = [dict(op='open')]
-        picker = self.click(opened, '导入模型', **data)
-        for text, kind in [('选择模型包', 'import_file'), ('选择源文件夹', 'import_folder'), ('打开模型文件夹', 'open_models_folder')]:
-            frame = self.session(self.click(picker, text, **data), **data)[-1]
-            self.assertEqual([c['kind'] for c in frame['commands']], [kind])
-            if kind == 'open_models_folder':
-                self.assertIn('选择模型包', {t['text'] for t in frame['text']})
-        frame = self.session(opened + [dict(op='mouse', button=1, value=1, x=613, y=126)],
-                             width=952, height=592, **data)[-1]
-        self.assertEqual([(c['kind'], c['key']) for c in frame['commands']], [('reload', '')])
+        for icon, kind in [('folder', 'open_models_folder'), ('reload', 'reload')]:
+            frame = self.session(self.icon(opened, icon, **data), **data)[-1]
+            self.assertEqual([(c['kind'], c['key']) for c in frame['commands']], [(kind, '')])
+        settings = self.other_settings(opened, **data)
+        for label, kind in [('导入模型文件', 'import_file'), ('选择源文件夹', 'import_folder')]:
+            with self.subTest(kind=kind):
+                frame = self.session(self.click(settings, label, **data), **data)[-1]
+                self.assertEqual([c['kind'] for c in frame['commands']], [kind])
 
     def test_footer_clears_the_live_hotbar_across_gui_scales(self):
         for w,h,top in [(512,288,264),(320,180,149),(960,540,501),(480,640,-1)]:
             args = dict(width=w,height=h,hotbar_top=top)
-            frame = self.session(self.click([dict(op='open')],'贴图',**args),**args)[-1]
-            keys = [t for t in frame['text'] if t['text'] in {'Tab','Enter','Esc','选择','返回'}]
-            self.assertEqual(len(keys),5)
+            frame = self.session(self.icon([dict(op='open')],'textures',**args),**args)[-1]
+            keys = [t for t in frame['text'] if t['text'] in {'<','>','1/1'}]
+            # The left list and right card grid each have two arrows and a page count.
+            for label in ('<', '>', '1/1'):
+                positions = [k['x'] for k in keys if k['text'] == label]
+                self.assertTrue(positions)
+                self.assertGreater(max(positions)-min(positions), 100*min(w/920,h/540,1))
             for key in keys:
                 self.assertLess(key['y']+key['h'], min(h-24,top) if top>0 else h-24)
 
     def test_native_menu_preview_can_be_disabled_without_wearing_a_model(self):
-        events = self.click([dict(op='open')], '本地设置')
+        events = self.other_settings([dict(op='open')])
         frame = self.session(self.click(events, '原生网格预览'))[-1]
         self.assertEqual([(c['kind'], c['key'], c['value']) for c in frame['commands']],
                          [('setting', 'native_menu_preview', 0)])
 
     def test_arke_extra_layer_is_opt_in_without_wearing_a_model(self):
-        events = self.click([dict(op='open')], '本地设置')
+        events = self.other_settings([dict(op='open')])
         frame = self.session(self.click(events, 'Arke 附加发光层'))[-1]
         self.assertEqual([(c['kind'], c['key'], c['value']) for c in frame['commands']],
                          [('setting', 'arke_extra_emissive_layer', 1)])
@@ -342,31 +380,35 @@ class UiTests(unittest.TestCase):
         data = dict(descriptor={'properties': {'extra_animation': {'extra': '#appearance'},
                     'extra_animation_buttons': [{'id': 'appearance', 'name': '外观', 'config_forms':
                     [{'type': 'checkbox', 'title': '帽子', 'value': 'v.roaming.hat'}]}]}})
-        events = [dict(op='open', wheel=True), dict(op='key', key=49)]
-        events = self.click(events, '已关闭', **data)
+        events = self.click([dict(op='open', wheel=True)], '⚙', **data)
+        events = self.click(events, '帽子', **data)
         frame = self.session(events, **data)[-1]
         self.assertEqual(frame['commands'], [dict(kind='form', key='appearance/0', value=1, label=-1, generation=1)])
+        by_key = [dict(op='open', wheel=True), dict(op='key', key=49)]
+        frame = self.session(self.click(by_key, '帽子', **data), **data)[-1]
+        self.assertEqual(frame['commands'], [dict(kind='form', key='appearance/0', value=1, label=-1, generation=1)])
 
-    def test_checkbox_pages_do_not_repeat_and_keep_author_routes(self):
-        forms = [dict(type='checkbox', title=f'配件{i}', description=f'说明{i}', value=f'v.c{i}') for i in range(9)]
+    def test_checkbox_scroll_keeps_author_routes(self):
+        forms = [dict(type='checkbox', title=f'配件{i}', description=f'说明{i}', value=f'v.c{i}') for i in range(16)]
         forms += [dict(type='range', title='大小', value='v.size'),
                   dict(type='checkbox', title='末项', value='v.last')]
         data = dict(descriptor={'properties': {'extra_animation': {'extra': '#appearance'},
                     'extra_animation_buttons': [dict(id='appearance', config_forms=forms)]}})
-        events = [dict(op='open', wheel=True), dict(op='key', key=49)]
-        for n, expected in enumerate([range(4), range(4,8), [8], [], []], 1):
-            frame = self.session(events, **data)[-1]
-            labels = {t['text'] for t in frame['text']}
-            self.assertIn(f'{n} / 5', labels)
-            self.assertEqual(labels & {f'配件{i}' for i in range(9)}, {f'配件{i}' for i in expected})
-            if n == 2:
-                selected = self.session(self.click(events, '配件6', **data), **data)[-1]
-                self.assertEqual(selected['commands'][0]['key'], 'appearance/6')
-                self.assertIn('说明6', {t['text'] for t in selected['text']})
-            if n < 5:
-                events = self.click(events, '下一页', **data)
-        back = self.session(self.click(events, '上一页', **data), **data)[-1]
-        self.assertIn('大小', {t['text'] for t in back['text']})
+        events = self.click([dict(op='open', wheel=True)], '⚙', **data)
+        before = self.session(events, **data)[-1]
+        self.assertIn('配件0', {t['text'] for t in before['text']})
+        self.assertNotIn('末项', {t['text'] for t in before['text']})
+        for _ in range(2):
+            events = self.click(events, '↓', **data)
+        bottom = self.session(events, **data)[-1]
+        self.assertGreater(bottom['wheel_config_scroll'], 0)
+        self.assertNotIn('配件0', {t['text'] for t in bottom['text']})
+        self.assertIn('末项', {t['text'] for t in bottom['text']})
+        chosen = self.session(self.click(events, '配件15', **data), **data)[-1]
+        self.assertEqual([c['key'] for c in chosen['commands']], ['appearance/15'])
+        back = self.session(self.click(events, '↑', **data), **data)[-1]
+        self.assertLess(back['wheel_config_scroll'], bottom['wheel_config_scroll'])
+        self.assertIn('说明15', {t['text'] for t in chosen['text']})
 
     def test_open_model_menu_locks_movement_but_unlocked_wheel_does_not(self):
         self.assertTrue(self.session([dict(op='open')])[-1]['blocks_movement'])
@@ -374,12 +416,12 @@ class UiTests(unittest.TestCase):
 
     def test_action_lock_changes_playback_setting_without_freezing_wheel_navigation(self):
         start=[dict(op='open',wheel=True)]
-        events=self.click(start,'动作锁：关')
+        events=self.click(start,'锁定：关')
         frame=self.session(events)[-1]
         self.assertTrue(frame['open'])
         self.assertFalse(frame['blocks_movement'])
         self.assertEqual([(c['key'],c['value']) for c in frame['commands']],[('movement_lock',1)])
-        unlocked=self.session(self.click(events,'动作锁：开'))[-1]
+        unlocked=self.session(self.click(events,'锁定：开'))[-1]
         self.assertEqual(unlocked['commands'][0]['value'],0)
 
     def test_config_routes_write_declared_roaming_and_quantize_ranges(self):
@@ -435,39 +477,36 @@ class UiTests(unittest.TestCase):
     def test_keyboard_can_change_pages_and_exit(self):
         frames = self.session([dict(op='open'), dict(op='key', key=9), dict(op='key', key=9),
                                dict(op='key', key=13), dict(op='key', key=27), dict(op='key', key=27)])
-        self.assertEqual(frames[3]['page'], 2)
+        self.assertEqual(frames[3]['page'], 3)  # The Info icon follows the search field.
         self.assertEqual(frames[4]['page'], 1)
         self.assertFalse(frames[5]['open'])
 
     def test_switching_pages_ends_search_input(self):
-        events = self.click([dict(op='open')], '搜索名称（可粘贴中文）')
-        events = self.click(events, '本地设置')
+        events = self.click([dict(op='open')], '搜索模型……')
+        events = self.icon(events, 'settings')
         frame = self.session(events + [dict(op='key', key=65, text='a')])[-1]
         self.assertEqual(frame['search'], '')
 
     def test_keyboard_can_leave_settings_switch_with_tab(self):
-        events = self.click([dict(op='open')], '本地设置')
-        events = self.click(events, '使用原版外观')
+        events = self.icon([dict(op='open')], 'settings')
+        events = self.click(events, '是否显示轮盘动画播放信息')
         frame = self.session(events + [dict(op='key', key=9), dict(op='key', key=13)])[-1]
         self.assertEqual(frame['commands'][0]['key'], 'disable_self_hands')
 
     def test_button_without_coordinates_uses_last_window_motion_at_all_gui_scales(self):
         for gui_w, gui_h, pixel_w, pixel_h in [(640,360,2560,1440),(320,180,2560,1440),(960,540,1920,1080)]:
             data = dict(width=gui_w, height=gui_h)
-            frame = self.session([dict(op='open')], **data)[-1]
-            target = next(t for t in frame['text'] if t['text'] == '本地设置')
-            px=(target['x']+target['w']/2)*pixel_w/gui_w
-            py=(target['y']+2)*pixel_h/gui_h
+            x, y = screen_point(*ICONS['settings'], gui_w, gui_h)
+            px, py = x*pixel_w/gui_w, y*pixel_h/gui_h
             base=dict(op='window_mouse',client_width=pixel_w,client_height=pixel_h)
             frames=self.session([dict(op='open'),dict(base,button=0,x=px,y=py),
                                  dict(base,button=1,value=1,x=0,y=0)],**data)
             self.assertEqual(frames[-1]['page'],4)
 
     def test_window_cursor_overrides_unusable_button_event(self):
-        frame=self.session([dict(op='open')])[-1]
-        target=next(t for t in frame['text'] if t['text']=='贴图')
+        x, y = screen_point(*ICONS['textures'])
         frames=self.session([dict(op='open'),dict(op='window_mouse',button=1,value=1,x=0,y=0,
-                            window_x=(target['x']+4)*4,window_y=(target['y']+2)*4,
+                            window_x=x*4,window_y=y*4,
                             client_width=2560,client_height=1440)])
         self.assertEqual(frames[-1]['page'],2)
 
@@ -475,9 +514,9 @@ class UiTests(unittest.TestCase):
         data=dict(width=920,height=540,paint=True,descriptor={'properties':{'extra_animation':{'extra':'#face'},
                   'extra_animation_buttons':[{'id':'face','name':'脸部选项','config_forms':[
                       dict(type='range',value='v.roaming.size',min=0,max=1,step=0)]}]}})
-        events=[dict(op='open',wheel=True),dict(op='key',key=49)]
-        frame=self.session(events,**data)[-1]
-        track=next(p for p in frame['paint'] if p['text']=='' and p['color']==0xff344052 and p['w']>150 and 2<p['h']<5)
+        events=self.click([dict(op='open',wheel=True)], '⚙', **data)
+        # Java's right column starts 125 px right and 46 px above the wheel center.
+        track=dict(x=390+125, y=262-46, w=115)
         events += [dict(op='mouse',button=1,value=1,x=track['x']+track['w']*.375,y=track['y']+1),
                    dict(op='mouse',button=0,x=track['x']+track['w']*.625,y=track['y']+1),
                    dict(op='mouse',button=1,value=0,x=track['x']+track['w']*.625,y=track['y']+1)]
@@ -488,7 +527,9 @@ class UiTests(unittest.TestCase):
 
     def test_theme_setting_and_cursor_only_motion(self):
         data=dict(locale='en_us',width=960,height=540)
-        events=self.click([dict(op='open')],'Settings',**data)
+        frames=self.session([dict(op='open'),dict(op='mouse',x=2,y=2),dict(op='mouse',x=3,y=3)],**data)
+        self.assertEqual(frames[-1]['scene_revision'],frames[-2]['scene_revision'])
+        events=self.other_settings([dict(op='open')],**data)
         events=self.click(events,'Appearance',**data)
         frame=self.session(events,**data)[-1]
         self.assertIn('Midnight',[label['text'] for label in frame['text']])
@@ -496,8 +537,6 @@ class UiTests(unittest.TestCase):
         frame=self.session(events,**data)[-1]
         self.assertEqual(frame['commands'][0]['key'],'menu_theme')
         self.assertEqual(frame['commands'][0]['value'],1)
-        frames=self.session([dict(op='open'),dict(op='mouse',x=2,y=2),dict(op='mouse',x=3,y=3)],**data)
-        self.assertEqual(frames[-1]['scene_revision'],frames[-2]['scene_revision'])
 
     def test_typography_stays_inside_each_page_at_small_gui_sizes(self):
         for width,height in [(320,180),(640,360),(960,540),(480,640)]:
@@ -512,9 +551,9 @@ class UiTests(unittest.TestCase):
     def test_shapes_are_submitted_as_bounded_meshes_not_thousands_of_draws(self):
         data=dict(catalog=[dict(source='a.zip'),dict(source='b.zip')])
         for width,height in [(512,288),(1480,880),(2560,1440)]:
-            for page in ['模型库','动作预览','本地设置']:
+            for page in ['models','textures','settings']:
                 events=[dict(op='open')]
-                if page!='模型库':events=self.click(events,page,width=width,height=height,**data)
+                if page!='models':events=self.icon(events,page,width=width,height=height,**data)
                 frame=self.session(events,width=width,height=height,**data)[-1]
                 self.assertGreater(frame['mesh_vertices'],100)
                 self.assertLessEqual(frame['mesh_batches'],4)

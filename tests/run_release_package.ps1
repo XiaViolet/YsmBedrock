@@ -49,7 +49,11 @@ foreach($file in @('manifest.json','YsmBedrock.dll','YsmLegacyV3.dll','THIRD_PAR
 }
 Check (@($mod -cmatch '^models/').Count -eq 2) 'Runtime must have exactly two bundled models'
 Check (!(($mod -cne "models/$modelName" -cne "models/$($magical.filename)") -match '\.(ysm|zip)$|^source/|^build/|^logs/|^room-(share|cache)/')) 'Unexpected private or development content in mcmod'
-Check (@($src -match '^assets/').Count -eq 2) 'Source must have exactly two bundled models'
+$uiImages = @('assets/ui/icon.png', 'assets/ui/roulette.png', 'assets/ui/default_avatar.png', 'assets/ui/default_pack_icon.png')
+foreach ($image in $uiImages) {
+    Check ($image -cin $mod -and $image -cin $src) "Missing UI image $image"
+}
+Check (@($src -cmatch '^assets/' | Where-Object { $_ -cnotin $uiImages }).Count -eq 2) 'Source must have exactly two bundled models alongside the UI images'
 Check (@($engineering -match '/(assets|models)/[^/]+\.(zip|ysm)$').Count -eq 2) 'Engineering bundle contains duplicate or unrelated models'
 foreach ($sample in @($official,$magical)) {
     Check-Model "$base.mcmod" "models/$($sample.filename)" $sample.sha256
@@ -103,6 +107,9 @@ try {
     }
     [IO.File]::WriteAllText($loaderManifest,(@{version=$loaderVersion} | ConvertTo-Json -Compress))
     & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip"
+    foreach ($image in $uiImages) {
+        Check ((Get-FileHash -LiteralPath "$modDir/$image").Hash -ceq (Get-FileHash -LiteralPath "$repo/$image").Hash) "Fresh install lost UI image $image"
+    }
     Check (Test-Path -LiteralPath "$modDir/target-render-probe.enable" -PathType Leaf) 'Fresh install lost render flag'
     $mouseDiagnostics = 'mouse-diagnostics.enable' -cin $mod
     Check ((Test-Path -LiteralPath "$modDir/mouse-diagnostics.enable") -eq $mouseDiagnostics) 'Mouse diagnostics flag differs from package'
@@ -128,7 +135,7 @@ try {
     $direct = Join-Path $bundle 'source'
     $bin = [IO.Directory]::CreateDirectory((Join-Path $direct 'build/windows/x64/release')).FullName
     Copy-Item -LiteralPath "$modDir/YsmBedrock.dll","$modDir/YsmLegacyV3.dll" -Destination $bin
-    Copy-Item -LiteralPath "$bundle/mods/YsmBedrock/models" -Destination "$direct/assets" -Recurse
+    Get-ChildItem -LiteralPath "$bundle/mods/YsmBedrock/models" -File | Copy-Item -Destination "$direct/assets"
     $directMod = Join-Path $temp 'direct instance'
     [void][IO.Directory]::CreateDirectory("$directMod/mods/LeviLamina")
     Copy-Item -LiteralPath "$instance/.levilauncher" -Destination $directMod -Recurse
@@ -144,6 +151,9 @@ try {
     [IO.File]::WriteAllText("$directMod/mods/LeviLamina/manifest.json",'{"version":"26.60.13"}')
     & "$direct/tools/install.ps1" -Instance $directMod
     $directManifest = Get-Content -Raw "$directMod/mods/YsmBedrock/manifest.json" | ConvertFrom-Json
+    foreach ($image in $uiImages) {
+        Check ((Get-FileHash -LiteralPath "$directMod/mods/YsmBedrock/$image").Hash -ceq (Get-FileHash -LiteralPath "$repo/$image").Hash) "Source install lost UI image $image"
+    }
     Check ($directManifest.extraInfo.equipmentBackend -eq 'compare') 'Source install lost its backend identity'
     [IO.File]::WriteAllText("$bin/ysm-equipment-backend.txt",'legacy')
     [IO.File]::WriteAllText("$directMod/mods/LeviLamina/manifest.json",'{"version":"26.60.12"}')

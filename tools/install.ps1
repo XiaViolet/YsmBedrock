@@ -17,8 +17,9 @@ if (Get-Process -Name 'Minecraft.Windows' -ErrorAction SilentlyContinue | Where-
 $destination = [IO.Path]::GetFullPath((Join-Path $instanceRoot 'mods/YsmBedrock'))
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('ysm-install-' + [Guid]::NewGuid().ToString('N'))
 $required = @('manifest.json','YsmBedrock.dll','YsmLegacyV3.dll','THIRD_PARTY_NOTICES.md')
+$uiImages = @('assets/ui/icon.png', 'assets/ui/roulette.png', 'assets/ui/default_avatar.png', 'assets/ui/default_pack_icon.png')
 function Test-ManagedFile([string]$name) {
-    $name -cin $required -or $name -cin @('target-render-probe.enable','mouse-diagnostics.enable') -or $name -cmatch '^models/ysm-(?:magical-)?wine-fox\.(zip|ysm)$' -or
+    $name -cin $required -or $name -cin $uiImages -or $name -cin @('target-render-probe.enable','mouse-diagnostics.enable') -or $name -cmatch '^models/ysm-(?:magical-)?wine-fox\.(zip|ysm)$' -or
         $name.StartsWith('resource_packs/',[StringComparison]::Ordinal) -or $name.StartsWith('licenses/',[StringComparison]::Ordinal)
 }
 function Get-TargetPath([string]$base,[string]$name) {
@@ -89,6 +90,12 @@ try {
         }
         Copy-Item -LiteralPath "$binaries/YsmBedrock.dll","$binaries/YsmLegacyV3.dll","$content/manifest.json","$content/THIRD_PARTY_NOTICES.md" -Destination $payload
         Copy-Item -LiteralPath "$content/resource_packs","$content/licenses" -Destination $payload -Recurse
+        foreach ($image in $uiImages) {
+            if (Test-Path -LiteralPath "$content/$image" -PathType Leaf) {
+                [void][IO.Directory]::CreateDirectory("$payload/assets/ui")
+                Copy-Item -LiteralPath "$content/$image" -Destination "$payload/$image"
+            }
+        }
         [void][IO.Directory]::CreateDirectory("$payload/models")
         foreach ($record in (Get-OfficialModels $content)) {
             Copy-Item -LiteralPath (Join-Path $modelDir $record.filename) -Destination "$payload/models"

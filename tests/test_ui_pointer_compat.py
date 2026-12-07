@@ -2,15 +2,21 @@
 import argparse
 import json
 import math
+from pathlib import Path
 import subprocess
+import unittest
+
+from inspector import EXE, PROJECT
+from ui_replay import ICONS, screen_point
 
 
 def verify(exe, legacy=False):
+    exe = Path(exe).resolve()
     def replay(events, **data):
         payload = dict(width=960, height=540, paint=True, events=events, **data)
         payload.setdefault("locale", "zh_CN")
         result = subprocess.run([exe, '--ui-session', json.dumps(payload)], check=True,
-                                capture_output=True, encoding='utf-8', timeout=20)
+                                cwd=PROJECT, capture_output=True, encoding='utf-8', timeout=20)
         return json.loads(result.stdout)
 
     def hit(frame, label):
@@ -26,7 +32,12 @@ def verify(exe, legacy=False):
 
     opened = [dict(op='open')]
     first = replay(opened)[0]
-    x, y = hit(first, '本地设置')
+    def icon(key):
+        x, y = screen_point(*ICONS[key], 960, 540)
+        return 2*x, 2*y
+
+    x, y = hit(first, '本地设置') if legacy else icon('settings')
+    tx, ty = hit(first, '动作预览') if legacy else icon('textures')
     locked = opened + [sample(poll=True)]
     for _ in range(2):
         locked += [sample(dx=(x-960)/2, dy=(y-540)/2), sample(poll=True)]
@@ -34,6 +45,7 @@ def verify(exe, legacy=False):
     assert (replay(locked+[click])[-1]['page'] == 4) == (not legacy)
     assert (replay(opened+[touch(x, y)])[-1]['page'] == 4) == (not legacy)
     if legacy:
+        assert replay(opened+[touch(tx, ty)])[-1]['page'] != 2
         print('0.29.24 reproduced both missed hits with the desktop cursor pinned.')
         return
 
@@ -58,7 +70,6 @@ def verify(exe, legacy=False):
     stationary = opened + [sample(poll=True)] + [sample(x=80, y=90), sample(poll=True)] * 4
     assert replay(stationary)[-1]['pointer_source'] == 'absolute'
 
-    tx, ty = hit(first, '动作预览')
     events = locked + [touch(tx, ty), touch(tx, ty, 1, 0)]
     rect = replay(events)[-1]['preview']
     sx, sy = 2*rect['x']+rect['w'], 2*rect['y']+rect['h']
@@ -70,7 +81,10 @@ def verify(exe, legacy=False):
     recovered = replay(dragged + [dict(op='focus_lost'), sample(dx=4, force_relative=True)])[-1]
     assert recovered['preview_camera'] == released['preview_camera']
     assert recovered['pointer_source'] == 'relative'
-    assert replay(events+[sample(window_x=x, window_y=y, button=1, value=1)])[-1]['page'] == 4
+    # Return to the catalog before checking the settings icon with the recovered desktop cursor.
+    back_x, back_y = hit(replay(events)[-1], '返回')
+    back = events + [touch(back_x, back_y), touch(back_x, back_y, 1, 0)]
+    assert replay(back+[sample(window_x=x, window_y=y, button=1, value=1)])[-1]['page'] == 4
 
     wheel = [dict(op='open', wheel=True)]
     data = dict(descriptor={'properties': {'extra_animation': {'wave': '招手'}}})
@@ -79,6 +93,11 @@ def verify(exe, legacy=False):
     assert [c['key'] for f in frames for c in f['commands']] == ['wave']
     assert not frames[-1]['open']
     print('PASS pinned desktop with deltas or game coordinates, desktop recovery, edge, session reset, touch tap/drag/wheel and focus loss.')
+
+
+class PointerCompatibilityTests(unittest.TestCase):
+    def test_physical_pointer_replay(self):
+        verify(str(EXE))
 
 
 if __name__ == '__main__':
