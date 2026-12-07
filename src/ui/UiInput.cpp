@@ -51,6 +51,7 @@ bool YsmUi::key(int key,bool down,bool control,std::string text,bool shift,bool 
             return true;
         }
     }
+    if (key == VK_F5 && page == Page::Models) { activate("reload"); return true; }
     if (key == VK_ESCAPE) {
         if (isWheel()) close();
         else back();

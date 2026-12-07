@@ -180,7 +180,7 @@ std::string ModelRelay::newSession() {
     return result;
 }
 
-std::vector<unsigned char> ModelRelay::request(std::wstring const& path, std::string const& body, std::size_t limit) const {
+std::vector<unsigned char> ModelRelay::request(std::wstring const& path, std::string const& body, std::size_t limit, RelayTransferMonitor::Transfer* transfer) const {
     HttpHandle session{WinHttpOpen(L"YsmBedrock/1", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0)};
     if (!session || !WinHttpSetTimeouts(session, 1500, 1500, 2000, 3000))
         throw std::runtime_error("Unable to open relay connection");
@@ -205,12 +205,14 @@ std::vector<unsigned char> ModelRelay::request(std::wstring const& path, std::st
     while (WinHttpQueryDataAvailable(message, &available)) {
         if (!available) return result;
         if (available > limit - result.size()) throw std::runtime_error("Relay response exceeds its size limit");
+        if (transfer) available = std::min<DWORD>(available, 16 * 1024);
         auto previous = result.size();
         result.resize(previous + available);
         DWORD read = 0;
         if (!WinHttpReadData(message, result.data() + previous, available, &read) || !read)
             throw std::runtime_error("Relay response ended early");
         result.resize(previous + read);
+        if (transfer) transfer->received(read);
     }
     throw std::runtime_error("Cannot read relay response");
 }
@@ -269,6 +271,7 @@ ModelPack ModelRelay::obtain(RelayAsset const& asset, std::filesystem::path cons
         throw std::runtime_error("Invalid requested relay asset");
     std::filesystem::create_directories(cache);
     auto local = cache / (asset.digest + asset.extension);
+    RelayTransferMonitor::Transfer transfer(*transfers, asset.contentKey, asset.size);
     bool cached = false;
     if (std::filesystem::is_regular_file(local) && !std::filesystem::is_symlink(local)
         && std::filesystem::file_size(local) == asset.size) {
@@ -276,7 +279,9 @@ ModelPack ModelRelay::obtain(RelayAsset const& asset, std::filesystem::path cons
         cached = contentSha256(bytes) == asset.digest;
     }
     if (!cached) {
-        auto bytes = request(L"/v1/model/" + std::wstring(asset.digest.begin(), asset.digest.end()), {}, asset.size);
+        transfer.phase(ModelLoadProgress::Downloading);
+        auto bytes = request(L"/v1/model/" + std::wstring(asset.digest.begin(), asset.digest.end()), {}, asset.size, &transfer);
+        transfer.phase(ModelLoadProgress::Verifying);
         if (bytes.size() != asset.size || contentSha256(bytes) != asset.digest)
             throw std::runtime_error("Relay model checksum mismatch");
         auto temporary = cache / (newSession() + ".stage");
@@ -293,6 +298,7 @@ ModelPack ModelRelay::obtain(RelayAsset const& asset, std::filesystem::path cons
             throw;
         }
     }
+    transfer.phase(ModelLoadProgress::Preparing);
     auto pack = ModelPack::load(local);
     if (pack.localContentKey != asset.contentKey) throw std::runtime_error("Relay model identity mismatch");
     return pack;

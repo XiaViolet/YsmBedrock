@@ -13,7 +13,7 @@ public:
     NativeYsmUi();
     ~NativeYsmUi();
     std::optional<std::uint64_t> updateHud(bool enabled, bool debugOverlay, Json const& settings,
-        std::shared_ptr<ModelPreview const> preview, std::size_t textureIndex);
+        std::shared_ptr<ModelPreview const> preview, std::size_t textureIndex, ModelLoadProgress loading, std::string const& locale);
     void updateMenu(IClientInstance& client, std::uint64_t session, UiSnapshot snapshot, std::shared_ptr<ModelPreview const> candidate);
     void toggle(IClientInstance& client, bool wheel);
     void close(IClientInstance* client = nullptr);

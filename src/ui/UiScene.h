@@ -74,7 +74,7 @@ struct UiSnapshot {
     std::shared_ptr<TextureImage const> uiIcons, uiDefaultCard;
 
     std::uint64_t cardArtGeneration = 0;
-    std::string browseLoading;
+    std::string browseLoading, modelsFolder;
     bool enabled = false, loading = false, debugOverlay = false, tacz = false, taczState = false;
     bool operator==(UiSnapshot const&) const = default;
 };

@@ -33,10 +33,16 @@ void Mod::refreshUi(IClientInstance& client) {
 
     debugOverlay = settings::debugOverlayEnabled(self->getModDir(), uiSettings);
     bool enabled = runtime.isActive();
-    auto session = ui.updateHud(enabled, enabled && debugOverlay, uiSettings, uiPreview, pack ? pack->selectedTexture : 0);
+    auto locale = modelLocale(client.getOptions().getLanguage());
+    auto progress = relay.loadingProgress();
+    if (progress.phase == ModelLoadProgress::Idle)
+        progress = ModelLoadProgress::local(pendingModel.has_value(),
+            modelJob ? std::optional{modelJob->completed->load(std::memory_order_relaxed)} : std::nullopt,
+            queuedModel.has_value() || !browseLoading.empty());
+    auto session = ui.updateHud(enabled, enabled && debugOverlay, uiSettings, uiPreview, pack ? pack->selectedTexture : 0, progress, locale);
     if (!session) return;
     UiSnapshot snapshot; snapshot.generation = uiGeneration; snapshot.settings = uiSettings;
-    snapshot.locale = modelLocale(client.getOptions().getLanguage());
+    snapshot.locale = std::move(locale);
     snapshot.enabled = enabled; snapshot.loading = modelJob.has_value() || pendingModel.has_value() || queuedModel.has_value(); snapshot.message = uiMessage;
     snapshot.browsing = browseInfo; snapshot.browseLoading = browseLoading;
 
@@ -49,6 +55,8 @@ void Mod::refreshUi(IClientInstance& client) {
     snapshot.players = relay.playerRows(lastPlayer);
     snapshot.room = relay.roomInfo();
     if (library) {
+        auto folder = std::filesystem::absolute(library->root()).u8string();
+        snapshot.modelsFolder.assign(folder.begin(), folder.end());
         snapshot.source = library->source();
         for (auto const& row : library->catalogRows())
             if (row.value("kind", "") != "server") snapshot.catalog.push_back(row);
@@ -97,7 +105,8 @@ bool Mod::uiCommandBrowse(UiCommand const& c) {
 bool Mod::uiCommandRoom(UiCommand const& c) {
     if(c.kind=="room") {
         if(c.key=="folder" || c.key=="settings"){
-            auto path=paths::config(self->getModDir())/(c.key=="folder"?"room-share":"room-sync.json");
+            auto path = c.key == "folder" ? self->getModDir() / "room-share"
+                                         : paths::config(self->getModDir()) / "room-sync.json";
             auto result=ShellExecuteW(nullptr,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
             if(reinterpret_cast<std::intptr_t>(result)<=32)uiMessage=gameText("无法打开房间文件", "Could not open room file");
         } else relay.roomCommand(c.key);

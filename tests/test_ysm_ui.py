@@ -224,10 +224,10 @@ class UiTests(unittest.TestCase):
 
     def test_portrait_rate_is_adjustable_with_hud_hidden(self):
         data=dict(width=920,height=540,paint=True)
-        settings=self.other_settings([dict(op='open')],**data)
+        settings=self.click(self.icon([dict(op='open')], 'settings', **data), '纸娃娃设置', **data)
         frame=self.session(settings,**data)[-1]
         hint=next((t for t in frame['text'] if t['text']=='纸娃娃帧率  60'), None)
-        self.assertIsNotNone(hint, 'Missing HUD frame rate control on Other Settings')
+        self.assertIsNotNone(hint, 'Missing frame rate control on HUD avatar settings')
         track=next(p for p in frame['paint'] if p['w']>100 and p['h']==18
                    and p['x']<=hint['x'] and p['y']<=hint['y']<p['y']+p['h'])
         for fraction,rate in ((0,5),(10/55,15),(25/55,30),(.999,60)):
@@ -336,8 +336,9 @@ class UiTests(unittest.TestCase):
     def test_import_actions_are_available_in_an_empty_catalog(self):
         data = dict(source='', enabled=False, catalog=[])
         opened = [dict(op='open')]
-        for icon, kind in [('folder', 'open_models_folder'), ('reload', 'reload')]:
-            frame = self.session(self.icon(opened, icon, **data), **data)[-1]
+        folder = self.icon(opened, 'folder', **data)
+        for label, kind in [('打开文件夹', 'open_models_folder'), ('重载模型库', 'reload')]:
+            frame = self.session(self.click(folder, label, **data), **data)[-1]
             self.assertEqual([(c['kind'], c['key']) for c in frame['commands']], [(kind, '')])
         settings = self.other_settings(opened, **data)
         for label, kind in [('导入模型文件', 'import_file'), ('选择源文件夹', 'import_folder')]:
@@ -600,6 +601,106 @@ class UiTests(unittest.TestCase):
             self.assertGreaterEqual(min(item['x'],item['y']),0)
             self.assertLessEqual(item['x']+item['w'],data['width']+.1)
             self.assertLessEqual(item['y']+item['h'],data['height']+.1)
+
+    def test_loading_overlay_six_positions_disable_and_completion(self):
+        progress = dict(phase='downloading', completed=25, total=100)
+        for position in range(6):
+            settings = dict(hud_loading_state_position=position)
+            events = [dict(op='update', loading_progress=progress, settings=settings), dict(op='open'),
+                      dict(op='update', loading_progress=dict(phase='verifying'), settings=settings),
+                      dict(op='update', loading_progress=progress, settings={**settings,'disable_loading_state_screen':True}),
+                      dict(op='close'), dict(op='update', loading_progress=None, settings=settings)]
+            frames = self.session(events, width=400, height=260, paint=True)
+            x = (10,125,240)[position % 3]
+            y = 10 if position < 3 else 175 if position == 4 else 230
+            for frame in frames[:2]:
+                bars = [(p['x'],p['y'],p['w'],p['h']) for p in frame['paint'] if p['color'] == 0xff00ff00]
+                self.assertEqual(bars, [(x,y+12,37,10)])
+                self.assertIn('正在下载模型 25%', {p['text'] for p in frame['text']})
+            self.assertIn('正在校验模型', {p['text'] for p in frames[2]['text']})
+            for frame in frames[3:]:
+                self.assertFalse(any(p['color'] == 0xff00ff00 or '正在下载' in p['text'] for p in frame['paint']))
+        for phase, label in [('loading','正在加载模型'),('preparing','正在准备模型')]:
+            frame, = self.session([dict(op='update', loading_progress=dict(phase=phase))])
+            self.assertIn(label, {t['text'] for t in frame['text']})
+
+    def test_loading_overlay_fits_the_windows_font_atlas(self):
+        for locale in ('zh_cn', 'en_us'):
+            events = [dict(op='update', browse_loading='sample.zip'),
+                      dict(op='update', browse_loading='', loading_progress=dict(phase='downloading', completed=75, total=100))]
+            frames = self.session(events, width=512, height=277, locale=locale, paint=True)
+            labels = []
+            for frame in frames:
+                caption = next(p for p in frame['paint'] if p['text'])
+                labels.extend((caption, {**caption, 'w': 500}))
+            with tempfile.TemporaryDirectory() as folder:
+                source = pathlib.Path(folder) / 'labels.json'
+                output = pathlib.Path(folder) / 'atlas.rgba'
+                source.write_text(json.dumps(dict(density=5, labels=labels)), encoding='utf-8')
+                atlas = subprocess.run([str(EXE), '--ui-text-atlas', str(source), str(output)],
+                                       check=True, capture_output=True, encoding='utf-8', timeout=15)
+            quads = json.loads(atlas.stdout)['quads']
+            self.assertEqual(len(quads), 4)
+            for measured, unrestricted in zip(quads[::2], quads[1::2]):
+                self.assertEqual(measured['w'], unrestricted['w'], locale)
+
+    def test_download_icon_paging_status_and_guest_commands(self):
+        data = dict(width=920,height=540,paint=True,room=dict(active=True,rate_limit=1048576,
+                    offers=[dict(key='peer|asset',title='Guest share')],assets=[dict(key='asset',title='Server asset',state='Timeout',retry=True)]),
+                    players=[dict(id=str(i),name='Player '+str(i),state='Preparing') for i in range(3)])
+        opened = [dict(op='open')]
+        page = self.icon(opened,'download',**data)
+        self.assertEqual(self.session(page,**data)[-1]['commands'], [])
+        refreshed = self.session(self.click(page,'全部刷新',**data),**data)[-1]
+        self.assertEqual([(c['kind'],c['key']) for c in refreshed['commands']], [('room','reload')])
+        second = self.click(page,'>',**data)
+        labels = {p['text'] for p in self.session(second,**data)[-1]['text']}
+        self.assertTrue({'2/2','Guest share','Server asset','Timeout'}.issubset(labels))
+        retry = self.session(self.click(second,'重试下载',**data),**data)[-1]['commands']
+        self.assertEqual([(c['kind'],c['key']) for c in retry], [('room','select:asset')])
+        self.assertNotIn('本场拒绝',labels)
+        accepted = self.session(self.click(second,'接收分享',**data),**data)[-1]['commands']
+        self.assertEqual([(c['kind'],c['key']) for c in accepted], [('room','offer:peer|asset')])
+        self.assertEqual(self.session(self.click(second,'返回',**data),**data)[-1]['page'],1)
+        reloaded = self.session(opened+[dict(op='key',key=116)],**data)[-1]
+        self.assertEqual([c['kind'] for c in reloaded['commands']], ['reload'])
+
+    def test_avatar_page_sliders_and_screen_drag(self):
+        data = dict(width=920,height=540,paint=True,enabled=True)
+        config = self.icon([dict(op='open')],'settings',**data)
+        page = self.click(config,'纸娃娃设置',**data)
+        frame = self.session(page,**data)[-1]
+        for prefix, key in [('水平位置','hud_x'),('垂直位置','hud_y'),('尺寸','hud_size'),('角度','hud_yaw')]:
+            label = next(t for t in frame['text'] if t['text'].startswith(prefix))
+            event = dict(op='mouse',button=1,value=1,x=label['x']+label['w']*.75,y=label['y']+2)
+            adjusted = self.session(page+[event],**data)[-1]
+            self.assertEqual([c['key'] for c in adjusted['commands']], [key])
+            self.assertTrue(adjusted['live_player_preview'])
+        self.assertEqual(self.session(self.click(page,'返回',**data),**data)[-1]['page'],4)
+        enabled = self.click(page,'显示 HUD 纸娃娃',**data)
+        editing = self.click(enabled,'屏幕上直接调整',**data)
+        hud = self.session(editing,**data)[-1]['hud']
+        self.assertTrue(hud['editing'])
+        x,y,w,h = hud['rect']
+        x,y = x+w/2,y+h/2
+        press = dict(op='mouse',button=1,value=1,x=x,y=y)
+        move = dict(op='mouse',x=x+67,y=y-44)
+        release = dict(op='mouse',button=1,value=0,x=move['x'],y=move['y'])
+        resized = dict(op='mouse',button=4,value=120,x=move['x'],y=move['y'])
+        result = self.session(editing+[press,move,release,resized],**data)
+        self.assertEqual({c['key'] for c in result[-3]['commands']},{'hud_x','hud_y'})
+        self.assertGreater(result[-1]['hud']['size'],hud['size'])
+        port = self.session(self.other_settings([dict(op='open')],**data),**data)[-1]
+        self.assertFalse(any('纸娃娃' in t['text'] for t in port['text']))
+        self.assertTrue(any('TaCZ' in t['text'] for t in port['text']))
+
+    def test_model_folder_guide_uses_runtime_path_and_returns_to_library(self):
+        data = dict(width=920,height=540,models_folder='D:/YSM Test/models')
+        page = self.icon([dict(op='open')],'folder',**data)
+        frame = self.session(page,**data)[-1]
+        self.assertIn(data['models_folder'], {t['text'] for t in frame['text']})
+        self.assertEqual(frame['commands'],[])
+        self.assertEqual(self.session(self.click(page,'返回',**data),**data)[-1]['page'],1)
 
     def test_configuration_survives_restart_and_reads_legacy_aliases(self):
         with tempfile.TemporaryDirectory() as folder:

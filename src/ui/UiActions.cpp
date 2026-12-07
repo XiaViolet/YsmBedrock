@@ -52,7 +52,7 @@ void YsmUi::back() {
         currentPack=separator==std::string::npos?std::string{}:currentPack.substr(0,separator);
         listPage=0;return;
     }
-    if (page == Page::OtherSettings) { page = Page::Settings; sceneDirty = true; return; }
+    if (page == Page::OtherSettings || page == Page::ExtraPlayerConfig) { page = Page::Settings; sceneDirty = true; return; }
     if(page==Page::Forms){page=Page::Roulette;return;}
     if(page==Page::Roulette && categories.size()>1){categories.pop_back();return;}
     if(page==Page::Textures) previewClip.clear();
@@ -150,7 +150,14 @@ void YsmUi::activate(std::string const& id) {
         listPage=0;focusId.clear();sceneDirty=true;return;
     }
 
-    if(id=="download"||id=="reload"){command("reload",data.source);return;}
+    if (id == "download") {
+        page = Page::Download;
+        playerPage = 0;
+        observersOpen = false;
+        return;
+    }
+    if (id == "extra_player_config") { page = Page::ExtraPlayerConfig; return; }
+    if (id == "reload") { command("reload",data.source); return; }
 
     if(id=="sort:name"||id=="sort:source"||id=="sort:author"){
         int const value=id=="sort:name"?0:id=="sort:source"?1:2;
@@ -210,6 +217,11 @@ void YsmUi::activate(std::string const& id) {
             else if (current) --current;
             return;
         }
+        if (page == Page::Download) {
+            if (id == "next") ++playerPage;
+            else if (playerPage) --playerPage;
+            return;
+        }
         if(page==Page::Forms)radioPage=0;
         auto* p=page==Page::Forms?&formPage:page==Page::Info?&infoPage:&listPage;
         if(id=="next")++*p;else if(*p)--*p;return;
@@ -227,7 +239,7 @@ void YsmUi::activate(std::string const& id) {
         return;
     }
 
-    if(id=="import"){command("open_models_folder");return;}
+    if (id == "import") { page = Page::OpenModelFolder; return; }
     if(id=="open_models_folder"){command(id);return;}
     if (id == "wear") {
         if (page == Page::Models) {

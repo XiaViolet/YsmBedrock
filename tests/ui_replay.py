@@ -13,7 +13,7 @@ ICONS = {
     "info": (265, 168),
     "textures": (317, 168),
     "folder": (616, 166),
-    "reload": (636, 166),
+    "download": (636, 166),
     "settings": (656, 166),
     "reset_preview": (521, 162),
 }

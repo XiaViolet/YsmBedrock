@@ -130,7 +130,8 @@ void toolbar(ui::Context& ctx, std::vector<TooltipSpec>& tips) {
     }
 
     j::checkbox(ctx, panelX + 5.f, panelY - 22.f, ctx.tr("优先显示模型 ID", "Show Model ID First"),
-                "setting:show_model_id_first", ctx.data.settings.value("show_model_id_first", false));
+                "setting:show_model_id_first", ctx.data.settings.value("show_model_id_first", false), 200);
+    j::flatButton(ctx, {panelX + 340, panelY - 22, 75, 18}, ctx.tr("联机玩家", "Players"), "download");
 
     std::size_t sortMode = 1;
     auto readSort = [&](char const* key) {
@@ -152,7 +153,7 @@ void toolbar(ui::Context& ctx, std::vector<TooltipSpec>& tips) {
     j::iconButton(ctx, importRect, "import", uvFolder, uvFolderRow);
     tip(importRect, "打开模型文件夹", "Open Model Folder");
     UiRect const downloadRect{panelX + 377.f, panelY + 5.f, 18.f, 18.f};
-    j::iconButton(ctx, downloadRect, "reload", uvDownload, uvDownloadRow);
+    j::iconButton(ctx, downloadRect, "download", uvDownload, uvDownloadRow);
     tip(downloadRect, "打开下载界面", "Open Download GUI");
     UiRect const configRect{panelX + 397.f, panelY + 5.f, 18.f, 18.f};
     j::iconButton(ctx, configRect, "settings", uvWrench, uvWrenchRow);
@@ -323,12 +324,6 @@ void YsmUi::buildModelsPage(ui::Context& ctx) {
     ctx.lastListPage = total ? (total - 1) / static_cast<std::size_t>(pageSize) : 0;
     ctx.listPage = std::min(ctx.listPage, ctx.lastListPage);
     cardGrid(ctx, packs, entries);
-    if ((ctx.data.loading || !ctx.data.browseLoading.empty()) && !ctx.data.settings.value("disable_loading_state_screen", false)) {
-        int position = std::clamp(ctx.data.settings.value("hud_loading_state_position", 0), 0, 5);
-        float const x = panelX + static_cast<float>(position % 3) * 145.f;
-        float const y = panelY + (position < 3 ? -14.f : 240.f);
-        j::centeredText(ctx, {x, y, 130, 10}, ctx.tr("正在加载模型…", "Loading model..."), j::textColor);
-    }
     std::vector<TooltipSpec> tooltips;
     toolbar(ctx, tooltips);
     j::flatButton(ctx, {panelX + 198.f, panelY + 215.f, 52.f, 14.f}, ctx.tr("前一页", "Pre Page"), "page:-1");

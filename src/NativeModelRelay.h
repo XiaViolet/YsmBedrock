@@ -1,5 +1,6 @@
 #pragma once
 #include "AnimationRuntime.h"
+#include "ModelLoadProgress.h"
 #include "ModelLibrary.h"
 #include "ModelEffects.h"
 
@@ -26,6 +27,7 @@ public:
     void recordServerArrow(Player& shooter,std::int64_t entity,bool crossbow);
     void roomCommand(std::string command);
     Json roomInfo() const;
+    ModelLoadProgress loadingProgress() const;
     void tick(IClientInstance& client, Player* player, ModelPack const* model, AnimationRuntime& local, NativeReplacedResources const& resources);
     std::array<std::int64_t,2> shoulderSeats(Actor const& owner) const;
     void stop(IClientInstance* client);

@@ -86,6 +86,14 @@ std::string stageLabel(std::string const& stage) {
 }
 
 }
+static std::string transferLabel(RelayTransferMonitor::Status const& transfer) {
+    auto const& progress = transfer.progress;
+    if (progress.phase == ModelLoadProgress::Preparing) return stageLabel("preparing");
+    if (progress.phase == ModelLoadProgress::Verifying) return stageLabel("verifying");
+    return stageLabel("downloading") + std::format(" · {:.0f} KiB/s · {:.0f}/{:.0f} KiB",
+            transfer.bytesPerSecond / 1024., progress.completed / 1024., progress.total / 1024.);
+}
+
 struct NativeModelRelay::Impl {
     using DrawPeers = detail::RelayRenderPeers<Actor, InstalledPeer>;
     std::atomic<std::shared_ptr<DrawPeers const>> drawing;
@@ -251,15 +259,43 @@ void NativeModelRelay::recordServerArrow(Player& shooter,std::int64_t entity,boo
 }
 void NativeModelRelay::serverTick(Level& level){impl->room.serverTick(level);}
 void NativeModelRelay::roomCommand(std::string command){
+    bool const external = !impl->native && impl->level && impl->transport;
+    if (external && command == "cycle-rate") { impl->transport->downloads().cycleLimit(); return; }
+    if (external && command == "reload") { impl->nextPoll = {}; return; }
     if(command.starts_with("retry:")){
         if(command.size()<=39 || command[38]!='|')return;
         auto id=command.substr(39);
         auto wearer=impl->latest.players.find(id);
-        if(!impl->native || wearer==impl->latest.players.end() || wearer->second.session!=command.substr(6,32) || impl->hides(id))return;
+        if((!impl->native && !external) || wearer==impl->latest.players.end() || wearer->second.session!=command.substr(6,32) || impl->hides(id))return;
         impl->failures.erase(id);impl->queue.retry(id);
+        if (external) { impl->nextPoll = {}; return; }
     }
     impl->room.command(std::move(command));
 }
+ModelLoadProgress NativeModelRelay::loadingProgress() const {
+    if (impl->session.empty() || impl->left.load()) return {};
+    if (!impl->native && impl->transport) {
+        auto downloads = impl->transport->downloads().snapshot();
+        if (!downloads.empty()) {
+            auto const& progress = downloads.front().progress;
+            return progress.phase == ModelLoadProgress::Downloading ? progress : ModelLoadProgress{progress.phase};
+        }
+    }
+    if (impl->preparation.valid() && impl->preparingSession == impl->session)
+        return {ModelLoadProgress::Preparing};
+    if (!impl->native || !impl->view) return {};
+    auto const& view = *impl->view;
+    for (auto const& [key, state] : view.states) {
+        auto p = view.progress.find(key);
+        if (state == "verifying") return {ModelLoadProgress::Verifying};
+        if (state != "downloading" && state != "awaiting_host") continue;
+        if (p == view.progress.end()) return {ModelLoadProgress::Downloading};
+        auto const& transfer = p->second;
+        return {ModelLoadProgress::Downloading, state == "awaiting_host" ? transfer.upstream : transfer.received, transfer.total};
+    }
+    return {};
+}
+
 Json NativeModelRelay::roomInfo() const {
     auto view=impl->view;
     Json offers=Json::array();
@@ -279,9 +315,35 @@ Json NativeModelRelay::roomInfo() const {
         for(auto const& [observer,subjects]:view->observers)for(auto const& [subject,report]:subjects)
             observations.push_back(name(observer)+gameText(" 看 ", " sees ")+name(subject)+" · "+stageLabel(report.stage));
     }
-    return {{"host",impl->room.host()},{"active",view && view->connected},{"auto_receive",!view || view->autoReceive},
-        {"upload_retry",view?view->uploadRetryTarget:std::string{}},{"upload_bps",view?view->uploadRate:0},{"download_bps",view?view->downloadRate:0},{"rate_limit",view?view->rateLimit:0},
-        {"message",view?view->message:impl->error},{"offers",std::move(offers)},{"denied",std::move(denied)},{"observations",std::move(observations)}};
+    bool const external = !impl->native && impl->level && impl->transport;
+    auto transfers = external ? impl->transport->downloads().snapshot() : std::vector<RelayTransferMonitor::Status>{};
+    std::uint64_t httpRate = 0;
+    for (auto const& transfer : transfers) httpRate += transfer.bytesPerSecond;
+    Json assets = Json::array();
+    std::set<std::string> worn;
+    for (auto const& [id, pose] : impl->latest.players) worn.insert(pose.contentKey);
+    for (auto const& [key, asset] : impl->latest.assets) {
+        if (worn.contains(key) || !asset.selectable) continue;
+        std::string detail = gameText("可选择", "Available");
+        bool retry = false;
+        if (view) {
+            auto it = view->states.find(key);
+            if (it != view->states.end()) {
+                detail = stageLabel(it->second);
+                retry = !view->ready.contains(key) && (it->second.starts_with("failed") || it->second == "paused");
+            }
+            auto p = view->progress.find(key);
+            if (p != view->progress.end() && !view->ready.contains(key))
+                detail += std::format(" · {:.0f} KiB/s · {:.0f}/{:.0f} KiB",
+                    p->second.bytesPerSecond/1024., p->second.received/1024., p->second.total/1024.);
+        }
+        for (auto const& transfer : transfers) if (transfer.key == key) detail = transferLabel(transfer);
+        assets.push_back({{"key",key},{"title",asset.title},{"state",detail},{"retry",retry}});
+    }
+    return {{"assets",std::move(assets)},{"external",external},{"host",!external && impl->room.host()},
+        {"active",external ? impl->lastReply != Clock::time_point{} : view && view->connected},{"auto_receive",!view || view->autoReceive},
+        {"upload_retry",view?view->uploadRetryTarget:std::string{}},{"upload_bps",view?view->uploadRate:0},{"download_bps",external?httpRate:view?view->downloadRate:0},{"rate_limit",external?impl->transport->downloads().rateLimit():view?view->rateLimit:0},
+        {"message",external?impl->error:view?view->message:impl->error},{"offers",std::move(offers)},{"denied",std::move(denied)},{"observations",std::move(observations)}};
 }
 void NativeModelRelay::boundary() {
     impl->left=true;impl->trackVisibility=false;
@@ -336,6 +398,8 @@ void NativeModelRelay::setVisibility(bool hideOthers, Json const& hiddenPlayers)
 Json NativeModelRelay::playerRows(Player const* local) const {
     auto rows = Json::array();
     if (!local || &local->getLevel() != impl->level) return rows;
+    bool const external = !impl->native && impl->transport;
+    auto transfers = external ? impl->transport->downloads().snapshot() : std::vector<RelayTransferMonitor::Status>{};
     auto roomRate=[&](std::string const& id){
         if(!impl->view)return std::string{};
         auto found=impl->view->peerRates.find(id);
@@ -354,8 +418,9 @@ Json NativeModelRelay::playerRows(Player const* local) const {
                 label+=std::format(" · {:.0f} KiB/s · {:.0f}/{:.0f} KiB",rate/1024.,bytes/1024.,p->second.total/1024.);
             }
         }
+        for (auto const& transfer : transfers) if (transfer.key == pose.contentKey) label = transferLabel(transfer);
         rows.push_back({{"id",id},{"name",actor?actor->getNameTag():id},{"rates",roomRate(id)},{"hidden",impl->hiddenPlayers.contains(id)},
-            {"state",label},{"key",pose.contentKey},{"stream",pose.session},{"retry",impl->native && (stage=="waiting" || stage=="downloading"
+            {"state",label},{"key",pose.contentKey},{"stream",pose.session},{"retry",(impl->native || external) && (stage=="waiting" || stage=="downloading"
                 || stage=="paused" || stage=="awaiting_host" || stage.starts_with("failed"))}});
     }
     if(impl->view)for(auto const& [id,state]:impl->view->peerStates)
@@ -600,7 +665,7 @@ void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack c
             }
         } catch (std::exception const& error) {
             if (data.preparingSession == data.session && data.stillCurrent(data.preparing)) {
-                if(data.native){
+                {
                     auto& failure=data.failures[data.preparing.xuid];
                     if(failure.stream!=data.preparing.session || failure.digest!=data.preparingDigest || failure.actor!=data.preparingActor)
                         failure={data.preparing.session,data.preparingDigest,{},data.preparingActor,0};
@@ -616,7 +681,7 @@ void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack c
     auto eligible=[&](std::string const& id,bool visibleOnly) {
         auto actor=roomActor(level,id);
         auto const& k=data.latest.players.at(id).contentKey;
-        if(data.native && actor && data.latest.assets.contains(k)){
+        if(actor && data.latest.assets.contains(k)){
             auto it=data.failures.find(id);
             if(it!=data.failures.end() && it->second.count>=3 && it->second.digest==data.latest.assets.at(k).digest
                 && it->second.actor==actor->getOrCreateUniqueID().rawID)return false;

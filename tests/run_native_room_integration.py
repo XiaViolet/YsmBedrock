@@ -26,7 +26,6 @@ output = options.output.resolve()
 output.mkdir(parents=True, exist_ok=True)
 release = options.build_dir.resolve()
 recipe = release / ".deps/ysm-inspect/windows/x64/release"
-objects = release / ".objs/ysm-inspect/windows/x64/release"
 if not (recipe / "ysm-inspect.exe.d").is_file():
     raise SystemExit("Build ysm-inspect for Windows x64 release with xmake first.")
 def args(section):
@@ -56,7 +55,8 @@ with tempfile.TemporaryDirectory(prefix="ysm-native-room-", dir=options.scratch)
              "src/ModelPack.cpp", "src/ModelLibrary.cpp", "src/ModelRelay.cpp", "src/ContentHash.cpp"]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         overrides = {p.name: p for p in pool.map(compile_source, names)}
-    inputs = [objects / Path(s).parent.name / Path(s).name for s in old_inputs
+    # The linker recipe preserves nested src/ui/screens and src/molang object paths.
+    inputs = [repo / s for s in old_inputs
               if Path(s).name != "inspect.cpp.obj" and Path(s).name not in overrides]
     exe = work / "native-room-integration.exe"
     subprocess.run([*link_flags, *inputs, *overrides.values(), "/out:"+str(exe)], cwd=repo, env=env, check=True)

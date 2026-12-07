@@ -42,18 +42,6 @@ void qualityRow(ui::Context& ctx, float x, float y) {
                   "cycle:preview_quality");
 }
 
-void adjustHudButton(ui::Context& ctx, float x, float y, bool enabled) {
-    UiRect const rect{x, y, columnWidth, buttonHeight};
-    auto const* text = ctx.tr("调整 HUD 小窗", "Adjust HUD avatar");
-    if (enabled) {
-        j::flatButton(ctx, rect, text, "hud_edit");
-        return;
-    }
-    j::fill(ctx, rect, j::buttonFill);
-    j::text(ctx, {x + 2.f, y + (buttonHeight - j::javaLineHeight) / 2.f, columnWidth - 4.f, j::javaLineHeight},
-            text, j::muted, 1.f, true);
-}
-
 void bindingRow(ui::Context& ctx, float x, float y, char const* route, char const* zh, char const* en) {
     auto const it = ctx.data.settings.find(route);
     bool const capturing = ctx.bindingRoute == route;
@@ -76,26 +64,18 @@ void YsmUi::buildOtherSettingsPage(ui::Context& ctx) {
     j::text(ctx, {left + width / 2.f - backWidth, headerY + 4.f, 2.f * backWidth, j::javaLineHeight},
             ctx.tr(title.zhTitle, title.enTitle), j::textColor, 1.f, true);
 
-    bool const avatar = ctx.data.settings.value("show_hud_avatar", false);
     scalingRow(ctx, x0, y0);
     qualityRow(ctx, x1, y0);
     j::checkbox(ctx, x0, y0 + rowPitch, ctx.tr("显示调试信息", "Show debug info"), "setting:debug_overlay",
                 ctx.data.settings.value("debug_overlay", false), columnWidth);
-    j::checkbox(ctx, x1, y0 + rowPitch, ctx.tr("只看收藏", "Favorites only"), "favorite_filter",
-                ctx.favoritesOnly, columnWidth);
-    j::checkbox(ctx, x0, y0 + rowPitch * 2.f, ctx.tr("显示 HUD 纸娃娃", "Show HUD avatar"), "setting:show_hud_avatar",
-                avatar, columnWidth);
-    adjustHudButton(ctx, x1, y0 + rowPitch * 2.f, avatar && ctx.data.enabled && !ctx.data.settings.value("disable_player_render", false));
-    auto const fps = ctx.data.settings.value("hud_fps", 60);
-    j::slider(ctx, {x0, y0 + rowPitch * 5.f, columnWidth, buttonHeight}, "hud_fps", 5, 60, 1, true,
-              std::string(ctx.tr("纸娃娃帧率  ", "HUD FPS  ")) + std::to_string(fps));
-    j::flatButton(ctx, {x1, y0 + rowPitch * 5.f, columnWidth, buttonHeight},
-                  ctx.tr("选择源文件夹", "Select source folder"), "import_folder");
-    bindingRow(ctx, x0, y0 + rowPitch * 3.f, "key_model_menu", "模型库按键:", "Model menu:");
-    bindingRow(ctx, x1, y0 + rowPitch * 3.f, "key_roulette", "转盘按键:", "Roulette:");
-    j::flatButton(ctx, {x0, y0 + rowPitch * 4.f, columnWidth, buttonHeight},
+    auto support = ctx.data.taczState ? ctx.tr("状态接口可用", "state API ready")
+        : ctx.data.tacz ? ctx.tr("已连接", "connected") : ctx.tr("未检测到", "not detected");
+    j::text(ctx, {x1, y0 + rowPitch + 5, columnWidth, 12}, std::string("TaCZ · ") + support, j::textColor);
+    bindingRow(ctx, x0, y0 + rowPitch * 2, "key_model_menu", "模型库按键:", "Model menu:");
+    bindingRow(ctx, x1, y0 + rowPitch * 2, "key_roulette", "转盘按键:", "Roulette:");
+    j::flatButton(ctx, {x0, y0 + rowPitch * 3, columnWidth, buttonHeight},
                   ctx.tr("导入模型文件", "Import model file"), "import_file");
-    j::flatButton(ctx, {x1, y0 + rowPitch * 4.f, columnWidth, buttonHeight},
-                  ctx.tr("重置预览相机", "Reset preview camera"), "reset_preview");
+    j::flatButton(ctx, {x1, y0 + rowPitch * 3, columnWidth, buttonHeight},
+                  ctx.tr("选择源文件夹", "Select source folder"), "import_folder");
 }
 }

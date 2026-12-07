@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import unittest
+from inspector import EXE
 
 
 def run(exe, host):
@@ -11,12 +13,12 @@ def run(exe, host):
     events = [{"op": "open"}]
     room = {"host": host, "active": True, "upload_bps": 131072, "download_bps": 262144, "rate_limit": 1048576,
             "denied": [{"key": key, "title": "测试模型", "temporary": True}],
-            "observations": ["B 看 A · 已显示"]}
+            "observations": [None, "B 看 A · 已显示"]}
     room["upload_retry"] = stream + "|" + key
     player = {"id": "A", "name": "玩家 A", "state": "下载超时", "rates": "上传 256 · 下载 128 KiB/s", "key": key, "stream": stream, "retry": True}
 
     def draw():
-        data = {"width": 1280, "height": 720, "room": room, "players": [player], "events": events}
+        data = {"width": 1280, "height": 720, "locale": "zh_CN", "room": room, "players": [player], "events": events}
         result = subprocess.run([exe, "--ui-session", json.dumps(data)], check=True, capture_output=True)
         return json.loads(result.stdout)[-1]
 
@@ -48,6 +50,14 @@ def run(exe, host):
         click("重新允许", ("room", "allow:" + key))
     else:
         assert not {"客端显示回报", "重新允许", "长期拒绝", "本场拒绝"}.intersection(labels)
+
+
+class RoomUiTests(unittest.TestCase):
+    def test_host_room_controls(self):
+        run(str(EXE), True)
+
+    def test_guest_room_controls(self):
+        run(str(EXE), False)
 
 
 if __name__ == "__main__":

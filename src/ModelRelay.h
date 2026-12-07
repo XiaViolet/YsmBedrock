@@ -1,4 +1,5 @@
 #pragma once
+#include "RelayTransferMonitor.h"
 #include "ModelPack.h"
 #include "PlayerLocomotion.h"
 #include "MolangRoaming.h"
@@ -133,7 +134,9 @@ class ModelRelay {
     std::wstring host, authorization;
     unsigned short port{};
     bool secure{};
+    std::shared_ptr<RelayTransferMonitor> transfers = std::make_shared<RelayTransferMonitor>();
 public:
+    RelayTransferMonitor& downloads() const { return *transfers; }
     std::string serverHost;
     int serverPort{};
     static std::optional<ModelRelay> readConfig(std::filesystem::path const& file);
@@ -141,6 +144,6 @@ public:
     RelayFrame exchange(RelayPose const& state, std::uint64_t serial) const;
     ModelPack obtain(RelayAsset const& asset, std::filesystem::path const& cache) const;
 private:
-    std::vector<unsigned char> request(std::wstring const& path, std::string const& body, std::size_t limit) const;
+    std::vector<unsigned char> request(std::wstring const& path, std::string const& body, std::size_t limit, RelayTransferMonitor::Transfer* transfer = nullptr) const;
 };
 }

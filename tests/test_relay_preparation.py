@@ -1,5 +1,9 @@
 """Replay peer preparation using the scheduler called by NativeModelRelay."""
 import json
+import hashlib
+import secrets
+import threading
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,7 +14,7 @@ import sys
 from test_import import EXE, PROJECT, SAMPLE
 
 sys.path.insert(0, str(PROJECT / 'tools'))
-from ysm_relay import EVENT_JOURNAL, EVENT_PAGE, LEASE_SECONDS, Room
+from ysm_relay import EVENT_JOURNAL, EVENT_PAGE, LEASE_SECONDS, Room, RelayHandler
 
 
 class RelayPreparationTests(unittest.TestCase):
@@ -19,6 +23,38 @@ class RelayPreparationTests(unittest.TestCase):
             path = Path(directory) / 'peers.json'
             path.write_text(json.dumps(steps), encoding='utf-8')
             return json.loads(subprocess.check_output([str(EXE), '--relay-preparation', str(path)], encoding='utf-8'))
+
+    def test_http_download_reports_bytes_and_respects_the_shared_limit(self):
+        archive = PROJECT / 'assets' / 'ysm-magical-wine-fox.zip'
+        tokens = {uid:secrets.token_urlsafe(32) for uid in ('101','102')}
+        room = Room({'models':[archive.name], 'players':{uid:{'token':token} for uid,token in tokens.items()}},
+                    archive.parent, EXE)
+        key = next(iter(room.models))
+        room.update('101',dict(protocol=1,xuid='101',session='1'*32,model=key,serial=1))
+        with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(('127.0.0.1',0), RelayHandler) as server:
+            server.room = room
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                root = Path(directory)
+                config, request = root/'relay.json', root/'input.json'
+                config.write_text(json.dumps(dict(enabled=True,relay=f'http://127.0.0.1:{server.server_port}',
+                        token=tokens['102'],bedrock_host='localhost',bedrock_port=19132)),encoding='utf8')
+                request.write_text(json.dumps(dict(xuid='102',session='2'*32,serial=1,download=True,
+                        measure_download=True,cycle_rate=3)),encoding='utf8')
+                result = json.loads(subprocess.check_output([str(EXE),'--relay-probe',str(config),str(request),
+                                    str(root/'cache')],encoding='utf8',timeout=20))
+                transfer = result['players'][0]['transfer']
+                self.assertGreater(transfer['observed_bytes'],0)
+                self.assertEqual(transfer['limit'],256*1024)
+                self.assertGreater(transfer['peak_bps'],0)
+                self.assertLessEqual(transfer['peak_bps'],transfer['limit']*1.1)
+                self.assertTrue(transfer['idle_after'])
+                cached = next((root/'cache').glob('*.zip'))
+                self.assertEqual(hashlib.sha256(cached.read_bytes()).digest(),hashlib.sha256(archive.read_bytes()).digest())
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_failed_models_do_not_take_other_players_turns(self):
         peers = [{'id': x} for x in 'abc']

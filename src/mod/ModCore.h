@@ -237,6 +237,7 @@ struct Mod {
     };
     struct ModelJob {
         std::future<PreparedSelection> future;
+        std::shared_ptr<std::atomic<unsigned>> completed;
         std::stop_source cancellation;
         std::uint64_t epoch;
     };

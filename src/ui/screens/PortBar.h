@@ -4,7 +4,7 @@
 
 namespace ysm::ui::other_settings {
 inline constexpr float width = 432.f;
-inline constexpr float height = 178.f;
+inline constexpr float height = 134.f;
 inline constexpr float viewportInset = 8.f;
 
 inline Metrics measure(float viewW, float viewH, float mouseX, float mouseY, int scalePercent) {

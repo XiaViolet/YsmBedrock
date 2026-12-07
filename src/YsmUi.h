@@ -1,5 +1,6 @@
 #pragma once
 #include "ModelPack.h"
+#include "ModelLoadProgress.h"
 #include "ModelPreview.h"
 #include "Molang.h"
 #include "UiIcons.h"
@@ -64,6 +65,9 @@ public:
 private:
     struct PreviewDrag { int button; float x, y, side, startX, startY; };
     UiSnapshot data;
+    ModelLoadProgress loadingState;
+    int loadingPosition = 0;
+    std::string loadingLocale;
     Page page = Page::Closed;
     std::vector<ui::Hit> hits;
     std::vector<ui::Range> ranges;
@@ -123,6 +127,9 @@ private:
     void buildTexturesPage(ui::Context& ctx);
     void buildSettingsPage(ui::Context& ctx);
     void buildOtherSettingsPage(ui::Context& ctx);
+    void buildDownloadPage(ui::Context& ctx);
+    void buildExtraPlayerConfigPage(ui::Context& ctx);
+    void buildOpenModelFolderPage(ui::Context& ctx);
     void buildInfoPage(ui::Context& ctx);
     void buildWheelPage(ui::Context& ctx);
 
@@ -140,6 +147,9 @@ private:
     void persistPreviewCamera();
 public:
     void update(UiSnapshot value);
+    void updateLoading(ModelLoadProgress progress, Json const& settings, std::string const& locale);
+    bool showsLoading() const { return loadingState.phase != ModelLoadProgress::Idle; }
+    void drawLoadingOverlay(UiScene& scene, float width, float height) const;
     void open(bool wheel = false);
     void close();
     bool showsWheelConfig() const { return page == Page::Forms || (page == Page::Roulette && !wheelConfig.empty()); }

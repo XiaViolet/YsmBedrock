@@ -79,11 +79,14 @@ void Mod::requestModelLoad([[maybe_unused]] IClientInstance& client, std::string
     snapshot.shared(relay.modelChoices());
     auto diagnostics = animationDiagnostics();
     try {
-        auto task = std::async(std::launch::async, [snapshot = std::move(snapshot), token, diagnostics, wear, texture = std::move(texture), target = std::move(target)]() mutable {
+        auto completed = std::make_shared<std::atomic<unsigned>>(0);
+        auto task = std::async(std::launch::async, [completed, snapshot = std::move(snapshot), token, diagnostics, wear, texture = std::move(texture), target = std::move(target)]() mutable {
             PreparedSelection result;
             result.wear = wear;
             auto validate = [&](ModelPack const& model) {
+                completed->store(1, std::memory_order_relaxed);
                 result.animations = AnimationRuntime::prepare(model, diagnostics);
+                completed->store(2, std::memory_order_relaxed);
                 [[maybe_unused]] auto previewScope = loadprofile::Scope("preview", "build_ms");
                 result.preview = std::make_shared<ModelPreview>(model, AnimationRuntime::preparedBodySampler(result.animations));
             };
@@ -91,6 +94,7 @@ void Mod::requestModelLoad([[maybe_unused]] IClientInstance& client, std::string
                 : snapshot.source().empty() ? snapshot.initial(validate, token) : snapshot.next(validate, token);
             if (result.choice.pack) {
                 if (token.stop_requested()) { result.choice.cancelled = true; return result; }
+                completed->store(3, std::memory_order_relaxed);
                 result.skin = SkinRuntime::prepare(*result.choice.pack, {}, AnimationRuntime::preparedSkinGeometry(result.animations));
                 for (auto const& message : AnimationRuntime::preparedDiagnostics(result.animations)) result.choice.diagnostics.push_back(message);
                 snapshot.accept(result.choice);
@@ -98,7 +102,7 @@ void Mod::requestModelLoad([[maybe_unused]] IClientInstance& client, std::string
             } else { result.animations.reset(); }
             return result;
         });
-        modelJob.emplace(ModelJob{std::move(task), std::move(cancellation), selectionEpoch});
+        modelJob.emplace(ModelJob{std::move(task), std::move(completed), std::move(cancellation), selectionEpoch});
     } catch (std::exception const& error) {
         self->getLogger().error("Cannot start model preparation: {}", error.what());
         self->getLogger().warn("{}", gameText("模型读取未能开始", "Could not start loading model"));

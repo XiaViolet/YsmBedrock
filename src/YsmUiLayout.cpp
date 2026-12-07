@@ -88,6 +88,7 @@ float hudClampSpan(float value, float span) {
 UiScene const& YsmUi::draw(float width, float height, float hotbarTop) {
     if (!isOpen()) {
         cachedScene = hudScene(width, height);
+        drawLoadingOverlay(cachedScene, width, height);
         cachedScene.revision = ++sceneRevision;
         cachedWidth = width; cachedHeight = height; cachedHotbar = hotbarTop;
         sceneDirty = false;
@@ -95,6 +96,7 @@ UiScene const& YsmUi::draw(float width, float height, float hotbarTop) {
     }
     if (sceneDirty || width != cachedWidth || height != cachedHeight || hotbarTop != cachedHotbar) {
         cachedScene = buildScene(width, height, hotbarTop);
+        drawLoadingOverlay(cachedScene, width, height);
         cachedScene.revision = ++sceneRevision;
         cursorX = cursorY = -2;
         cachedWidth = width; cachedHeight = height; cachedHotbar = hotbarTop;
@@ -173,6 +175,12 @@ UiScene YsmUi::buildScene(float width, float height, float hotbarTop) {
         buildOtherSettingsPage(ctx);
     } else if (page == Page::Textures) {
         buildTexturesPage(ctx);
+    } else if (page == Page::Download) {
+        buildDownloadPage(ctx);
+    } else if (page == Page::ExtraPlayerConfig) {
+        buildExtraPlayerConfigPage(ctx);
+    } else if (page == Page::OpenModelFolder) {
+        buildOpenModelFolderPage(ctx);
     } else if (page == Page::Info) {
         buildInfoPage(ctx);
     }
@@ -189,7 +197,10 @@ UiScene YsmUi::buildScene(float width, float height, float hotbarTop) {
     }
     for (auto& hit : hits) transform(hit.rect);
     for (auto& range : ranges) transform(range.rect);
-    if (scene.preview) { transform(*scene.preview); previewArea = scene.preview; }
+    if (scene.preview) {
+        transform(*scene.preview);
+        if (page != Page::ExtraPlayerConfig) previewArea = scene.preview;
+    }
     return scene;
 }
 

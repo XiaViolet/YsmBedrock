@@ -1,4 +1,5 @@
 #include "NativeRoomSync.h"
+#include "ModPaths.h"
 #include "ContentHash.h"
 #include "RoomByteRate.h"
 #include "RoomAssets.h"
@@ -94,6 +95,7 @@ struct Participant{
             referenceArchive = reference.readyPath(exported);
         }
         digest = contentFileSha256(referenceArchive, RoomAssets::maxFileBytes);
+        paths::ensure(root);
         sync.start(root);
     }
     void publish(std::string const& who){
@@ -176,7 +178,7 @@ void run(fs::path const& root){
     check(chunks[{"Alice","Host",a.digest}]==expected && chunks[{"Host","Bea",a.digest}]==expected,"incorrect host redistribution");
     std::cout<<"PASS unchanged A archive "<<a.digest<<" in "<<expected<<" chunks A->host and "<<expected<<" chunks host->B. "
         <<"Six remote-ready paths passed disk SHA, ModelPack::loadRoom, texture and presentation identity checks.\n";
-    auto cfg=nodes[0].root/"room-sync.json";
+    auto cfg=paths::config(nodes[0].root)/"room-sync.json";
     {
         auto asset=nodes[0].sync.view()->frame.assets.at(a.key);
         RoomAssets staging(root/"resume-test");

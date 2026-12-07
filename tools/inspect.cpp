@@ -1039,7 +1039,22 @@ int wmain(int argc, wchar_t** argv) {
                 for (auto const& event : player.events)
                     row["events"].push_back({{"sequence", event.sequence}, {"args", event.arguments}});
                 if (input.value("download", false)) {
-                    auto pack = relay->obtain(frame.assets.at(player.contentKey), argv[4]);
+                    auto download = [&] { return relay->obtain(frame.assets.at(player.contentKey), argv[4]); };
+                    auto pack = [&] {
+                        if (!input.value("measure_download", false)) return download();
+                        for (int i = 0; i < std::clamp(input.value("cycle_rate", 0), 0, 3); ++i) relay->downloads().cycleLimit();
+                        auto job = std::async(std::launch::async, download);
+                        std::uint64_t received = 0, peak = 0;
+                        while (job.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+                            for (auto const& transfer : relay->downloads().snapshot()) {
+                                received = std::max(received, transfer.progress.completed);
+                                peak = std::max(peak, transfer.bytesPerSecond);
+                            }
+                        }
+                        row["transfer"] = {{"observed_bytes",received},{"peak_bps",peak},{"limit",relay->downloads().rateLimit()},
+                                           {"idle_after",relay->downloads().snapshot().empty()}};
+                        return job.get();
+                    }();
                     if (!player.texture.empty()) pack.selectTexture(player.texture);
                     row["model_summary"] = pack.summary();
                 }
@@ -1101,10 +1116,21 @@ int wmain(int argc, wchar_t** argv) {
                 snapshot.texture = pack->currentTexture().name;
                 for (auto const& texture : pack->textures) snapshot.textures.push_back(texture.name);
             }
+            ysm::ModelLoadProgress progress;
             auto update=[&](ysm::Json const& j) {
+                if (auto it = j.find("loading_progress"); it != j.end()) {
+                    progress = {};
+                    if (it->is_object()) {
+                        static const std::map<std::string,ysm::ModelLoadProgress::Phase> phases{
+                            {"loading",ysm::ModelLoadProgress::Processing},{"downloading",ysm::ModelLoadProgress::Downloading},
+                            {"verifying",ysm::ModelLoadProgress::Verifying},{"preparing",ysm::ModelLoadProgress::Preparing}};
+                        progress = {phases.at(it->at("phase").get<std::string>()), it->value("completed",0ull), it->value("total",0ull)};
+                    }
+                }
                 snapshot.generation=j.value("generation",snapshot.generation);snapshot.source=j.value("source",snapshot.source);
                 snapshot.locale=ysm::modelLocale(j.value("locale",snapshot.locale));
                 snapshot.enabled=j.value("enabled",snapshot.enabled);
+                snapshot.modelsFolder=j.value("models_folder",snapshot.modelsFolder);
                 snapshot.browseLoading=j.value("browse_loading",snapshot.browseLoading);
                 if (j.contains("browsing")) {
                     snapshot.browsing.reset();
@@ -1125,6 +1151,10 @@ int wmain(int argc, wchar_t** argv) {
                 snapshot.catalog=j.value("catalog",snapshot.catalog);snapshot.settings=j.value("settings",ysm::YsmUi::defaultSettings());
                 snapshot.players=j.value("players",snapshot.players);snapshot.room=j.value("room",snapshot.room);
                 snapshot.values=j.value("values",snapshot.values);snapshot.textures=j.value("textures",snapshot.textures);snapshot.clips=j.value("clips",snapshot.clips);
+                auto current = progress;
+                if (current.phase == ysm::ModelLoadProgress::Idle && !snapshot.browseLoading.empty())
+                    current.phase = ysm::ModelLoadProgress::Discovering;
+                ui.updateLoading(current, snapshot.settings, snapshot.locale);
                 ui.update(snapshot);
             };
             update(input);auto frames=ysm::Json::array();

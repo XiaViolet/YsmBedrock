@@ -73,6 +73,8 @@ void YsmUi::buildSettingsPage(ui::Context& ctx) {
     auto const& other = ui::pageText(Page::OtherSettings);
     j::flatButton(ctx, {left + 90.f, top + 2.f, 110.f, rowHeight}, ctx.tr(other.zhTitle, other.enTitle),
                   "other_settings");
+    auto const& avatar = ui::pageText(Page::ExtraPlayerConfig);
+    j::flatButton(ctx, {left + 205, top + 2, 125, rowHeight}, ctx.tr(avatar.zhTitle, avatar.enTitle), "extra_player_config");
     soundSlider(ctx);
     for (std::size_t i = 0; i < std::size(kChecks); ++i) {
         auto const& spec = kChecks[i];

@@ -426,8 +426,9 @@ struct NativeYsmUi::Impl {
 NativeYsmUi::NativeYsmUi():impl(std::make_unique<Impl>()){}
 NativeYsmUi::~NativeYsmUi(){impl->clearTexture();impl->clearTextTexture();}
 std::optional<std::uint64_t> NativeYsmUi::updateHud(bool enabled, bool debugOverlay, Json const& settings,
-    std::shared_ptr<ModelPreview const> preview, std::size_t textureIndex) {
+    std::shared_ptr<ModelPreview const> preview, std::size_t textureIndex, ModelLoadProgress loading, std::string const& locale) {
     std::scoped_lock lock(impl->mutex);
+    impl->ui.updateLoading(loading, settings, locale);
     impl->textureIndex = textureIndex;
     if(impl->preview!=preview){impl->retireTexture=true;impl->previewKeyValid=false;impl->opened=std::chrono::steady_clock::now();}
     bool portrait = enabled && settings.value("show_hud_avatar", false) && !settings.value("disable_player_render", false);
@@ -641,7 +642,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     bool portraitOnly = hudOnly && impl->portrait && impl->preview;
 
     bool hudEditing = hudOnly && impl->ui.hudEditing();
-    if (hudOnly && !portraitOnly && !hudEditing && !impl->debugOverlay) return;
+    if (hudOnly && !portraitOnly && !hudEditing && !impl->debugOverlay && !impl->ui.showsLoading()) return;
     if(!impl->frames.claim()){++impl->skippedViews;return;}
 
     std::optional<uiframe::FrameTimerScope> frameTimer;
@@ -738,7 +739,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
             }
 
         auto const& hudScene=impl->ui.draw(impl->width,impl->height);
-        hudOverlay.assign(hudScene.paint.begin(),hudScene.paint.end());
+        hudOverlay.assign(hudScene.paint.begin(), hudScene.paint.begin() + std::min(hudScene.overlayStart, hudScene.paint.size()));
     }
     if (hudOnly && impl->debugOverlay) {
         auto lines = animation.debugLines();
@@ -751,6 +752,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     }
 
     transientScene.overlayStart=transientScene.paint.size();
+    if (hudOnly) impl->ui.drawLoadingOverlay(transientScene, impl->width, impl->height);
     auto const& scene=*activeScene;
 
     bool sceneChanged=impl->sceneGate.changed(scene.revision,hudOnly);

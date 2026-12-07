@@ -12,7 +12,7 @@
 namespace ysm::ui {
 
 enum class PageId {
-    Closed, Models, Textures, Info, Settings, Preview, Roulette, Forms, Players, Import, Appearance, Controls, OtherSettings
+    Closed, Models, Textures, Info, Settings, Preview, Roulette, Forms, Players, Import, Appearance, Controls, OtherSettings, Download, ExtraPlayerConfig, OpenModelFolder
 };
 
 struct PageText {
@@ -38,6 +38,9 @@ inline PageText const& pageText(PageId page) {
         {"按键与兼容", "Controls & Compatibility", "修改按键绑定，并调整第三方枪械模组兼容。",
          "Change key bindings and third-party gun mod compatibility."},
         {"其他设置", "Other Settings", "", ""},
+        {"下载与房间同步", "Downloads and room sync", "", ""},
+        {"纸娃娃设置", "HUD avatar settings", "", ""},
+        {"模型文件夹", "Model folder", "", ""},
     };
     auto index = static_cast<std::size_t>(page);
     return index < std::size(table) ? table[index] : table[0];

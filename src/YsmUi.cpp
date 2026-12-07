@@ -58,12 +58,12 @@ void YsmUi::update(UiSnapshot value) {
         }
     }
     if (value == data) return;
-    if (!sceneDirty && page!=Page::Players && page!=Page::Forms && page!=Page::Roulette &&
+    if (!sceneDirty && page!=Page::Download && page!=Page::Forms && page!=Page::Roulette &&
         value.generation==data.generation && value.source==data.source && value.texture==data.texture &&
         value.message==data.message && value.locale==data.locale && value.descriptor==data.descriptor &&
         value.language==data.language && value.catalog==data.catalog && value.settings==data.settings &&
         value.renderer==data.renderer && value.authorAvatars==data.authorAvatars && value.textures==data.textures && value.clips==data.clips && value.browsing==data.browsing &&
-        value.browseLoading==data.browseLoading && value.enabled==data.enabled && value.loading==data.loading &&
+        value.browseLoading==data.browseLoading && value.modelsFolder==data.modelsFolder && value.enabled==data.enabled && value.loading==data.loading &&
         value.debugOverlay==data.debugOverlay && value.tacz==data.tacz && value.taczState==data.taczState) {
         data.players=std::move(value.players);data.room=std::move(value.room);data.values=std::move(value.values);return;
     }
