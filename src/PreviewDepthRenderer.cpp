@@ -187,6 +187,7 @@ struct PreviewDepthRenderer::Impl {
         check(device->CreateBlendState(&bd, &blend), "transparent blend");
     }
 
+    std::uint64_t targetAllocations = 0;
     void resize(unsigned targetWidth, unsigned targetHeight) {
         if (targetWidth == width && targetHeight == height) return;
         if (!targetWidth || !targetHeight || targetWidth > 1024 || targetHeight > 1024)
@@ -203,6 +204,7 @@ struct PreviewDepthRenderer::Impl {
         check(device->CreateDepthStencilView(z.Get(), nullptr, depth.ReleaseAndGetAddressOf()), "depth target");
         D3D11_VIEWPORT viewport{0, 0, float(targetWidth), float(targetHeight), 0, 1};
         ctx->RSSetViewports(1, &viewport);
+        ++targetAllocations;
         width = targetWidth;
         height = targetHeight;
     }
@@ -307,13 +309,15 @@ struct PreviewDepthRenderer::Impl {
         ctx->PSSetShader(translucentShader.Get(), nullptr, 0);
         ctx->Draw(count, 0);
     }
-    void batch(std::span<PreviewRigDraw const> draws, unsigned w, unsigned h, Staging& stage,
-               bool streaming = false) {
-        unsigned count = UINT(draws.size()), cols = std::min(count, w == 108 ? 2u : 5u);
-        if (!cols || count > 10 || !w || !h || w > 1024 || h > 1024)
+    void batch(std::span<PreviewRigDraw const> draws, unsigned w, unsigned h, Staging& stage) {
+        // Card grids stay resident across synchronous interaction edges and streaming frames.
+        // The large menu preview has its own full-size single viewport.
+        bool home = w == 104 && h == 140, tiles = w == 108 && h == 164;
+        if (draws.empty() || draws.size() > (tiles ? 4u : 10u) || !w || !h || w > 1024 || h > 1024)
             throw std::invalid_argument("Invalid rig batch");
-        if (streaming) cols = w == 108 && count <= 4 ? 2u : 5u;
-        unsigned rows = streaming ? 2u : (count + cols - 1) / cols;
+        auto count = static_cast<unsigned>(draws.size());
+        unsigned cols = home ? 5u : tiles ? 2u : std::min(5u, count);
+        unsigned rows = home || tiles ? 2u : (count + cols - 1) / cols;
         resize(cols * w, rows * h);
         ctx->OMSetRenderTargets(1, target.GetAddressOf(), depth.Get());
         constexpr float clear[4]{};
@@ -402,6 +406,7 @@ PreviewDepthRenderer::PreviewDepthRenderer() : impl(std::make_unique<Impl>()) {}
 PreviewDepthRenderer::~PreviewDepthRenderer() = default;
 std::uint64_t PreviewDepthRenderer::skinUploadCount() const { return impl->skinUploads; }
 std::uint64_t PreviewDepthRenderer::geometryUploadCount() const { return impl->rigUploads; }
+std::uint64_t PreviewDepthRenderer::targetAllocationCount() const { return impl->targetAllocations; }
 TextureImage PreviewDepthRenderer::renderRigged(PreviewRigDraw const& draw, unsigned w, unsigned h) {
     auto images = renderRiggedBatch({&draw, 1}, w, h);
     return std::move(images.front());
@@ -413,7 +418,7 @@ std::vector<TextureImage> PreviewDepthRenderer::renderRiggedBatch(std::span<Prev
 }
 bool PreviewDepthRenderer::submitRiggedBatch(std::span<PreviewRigDraw const> draws, unsigned w, unsigned h) {
     if (impl->pending == 2) return false;
-    impl->batch(draws, w, h, impl->stages[(impl->head + impl->pending) % 2], true);
+    impl->batch(draws, w, h, impl->stages[(impl->head + impl->pending) % 2]);
     impl->ctx->Flush();
     ++impl->pending;
     return true;

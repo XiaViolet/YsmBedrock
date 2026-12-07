@@ -1258,6 +1258,7 @@ int wmain(int argc, wchar_t** argv) {
             for (auto const& event : options.at("events")) {
                 double t = event.at("time");
                 state.update(event.value("hover", false), event.value("focus", false), t);
+                if (!event.value("sample", true)) continue; // Input edges can arrive between worker samples.
                 auto image = ysm::cardart::render(actor, renderer, pack.selectedTexture, t, options.value("tile", false), state, {},
                     options.value("skip_static", false) ? &previousPose : nullptr);
                 bool reused = !image && lastFrame;
@@ -1273,6 +1274,45 @@ int wmain(int argc, wchar_t** argv) {
                 if (image) for (std::size_t i = 3; i < image->rgba.size(); i += 4) visible += image->rgba[i] != 0;
                 result["frames"].push_back({{"pixels", visible}, {"rgba", digest(image)}});
                 if (options.value("skip_static", false)) result["frames"].back()["reused"] = reused;
+            }
+            if (options.value("inspect_artwork", false)) {
+                auto pixels = [](auto const& image) -> ysm::Json {
+                    if (!image) return nullptr;
+                    return {{"size", {image->width, image->height}}, {"first", {image->rgba[0], image->rgba[1],
+                        image->rgba[2], image->rgba[3]}}, {"digest", ysm::contentSha256(image->rgba)}};
+                };
+                result["manifest"] = pack.descriptor;
+                result["background"] = pixels(pack.previewBackground);
+                result["foreground"] = pixels(pack.previewForeground);
+                result["thumbnail"] = pixels(pack.thumbnail);
+                result["icon"] = pixels(pack.icon);
+                result["avatars"] = ysm::Json::array();
+                for (auto const& avatar : pack.authorAvatars) result["avatars"].push_back(pixels(avatar));
+                result["card_background"] = pixels(ysm::cardart::decoration(pack.previewBackground));
+                result["card_foreground"] = pixels(ysm::cardart::decoration(pack.previewForeground));
+            }
+            if (options.value("check_card_targets", false)) {
+                for (bool tile : {false, true}) {
+                    unsigned w = tile ? 108 : 104, h = tile ? 164 : 140;
+                    auto pose = actor.catalogPose(pack.selectedTexture, 0., tile, -1, -1, -1);
+                    auto draw = actor.catalogRigDraw(pack.selectedTexture, pose, w / 2.f, h / 2.f);
+                    std::vector batch(tile ? 4 : 10, draw);
+                    ysm::PreviewDepthRenderer gpu;
+                    for (int edge = 0; edge < 3; ++edge) {
+                        gpu.renderRiggedBatch(std::span(batch).first(1), w, h);
+                        for (int i = 0; i < 2; ++i)
+                            if (!gpu.submitRiggedBatch(batch, w, h)) throw std::runtime_error("Card ring unexpectedly full");
+                        if (gpu.submitRiggedBatch(batch, w, h)) throw std::runtime_error("Card ring overwrote a pending frame");
+                        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                        for (int i = 0; i < 2; ++i) {
+                            while (gpu.pollRiggedBatch().empty()) {
+                                if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("Card readback timeout");
+                                std::this_thread::yield();
+                            }
+                        }
+                    }
+                    result["target_allocations"].push_back(gpu.targetAllocationCount());
+                }
             }
             if (options.value("compare_rig", false)) {
                 ysm::PreviewDepthRenderer compare;

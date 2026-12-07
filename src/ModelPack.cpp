@@ -233,7 +233,7 @@ bool ModelPack::isSourceDirectory(std::filesystem::path const& path) {
 
 namespace {
 constexpr std::uint32_t legacyCacheMagic = 0x59334D56u;
-constexpr std::uint32_t legacyCacheVersion = 1;
+constexpr std::uint32_t legacyCacheVersion = 2;
 constexpr std::uint64_t legacyCacheLimit = 256u << 20;
 
 constexpr std::uint64_t legacyCacheWriteLimit = 64u << 20;

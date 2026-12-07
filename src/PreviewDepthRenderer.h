@@ -15,6 +15,7 @@ public:
     std::uint64_t skinUploadCount() const;
 
     std::uint64_t geometryUploadCount() const;
+    std::uint64_t targetAllocationCount() const;
     TextureImage renderRigged(PreviewRigDraw const& draw, unsigned width, unsigned height);
     std::vector<TextureImage> renderRiggedBatch(std::span<PreviewRigDraw const> draws, unsigned width, unsigned height);
     bool submitRiggedBatch(std::span<PreviewRigDraw const> draws, unsigned width, unsigned height);

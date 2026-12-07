@@ -177,18 +177,23 @@ PreviewPose ModelPreview::catalogPose(std::size_t texture, double time, bool til
     auto base = samplePose(tile || catalogClip.empty() ? "idle" : catalogClip, time, texture, nullptr, false);
     PreviewPose pose{base.bones, base.visuals};
     std::vector<AnimationLayer> layers;
-    auto layer = [&](char const* clip, double start) {
-        if (start < 0 || !sampler->hasClip(clip)) return;
+    auto layer = [&](char const* clip, double start, double& previousStart, AnimationLoop loop) {
+        if (start < 0) {
+            if (previousStart >= 0) evaluation.timelineCursors.erase(std::string("catalog:") + clip);
+            previousStart = -1;
+            return;
+        }
+        if (!sampler->hasClip(clip)) return;
         AnimationLayer item{clip, std::max(0., time - start), false, std::string("catalog:") + clip};
-        item.loop = AnimationLoop::Authored;
+        item.restart = previousStart != start;
+        item.loop = loop;
+        previousStart = start;
         layers.push_back(std::move(item));
     };
-    if (!tile) {
-        if (hoverStart >= 0) layer("hover", hoverStart);
-        else if (fadeStart >= 0 && time - fadeStart < catalogFadeSeconds())
-            layer("hover_fadeout", fadeStart);
-        layer("focus", focusStart);
-    }
+    bool fading = !tile && hoverStart < 0 && fadeStart >= 0 && time - fadeStart < catalogFadeSeconds();
+    layer("hover", tile ? -1 : hoverStart, lastHoverStart, AnimationLoop::Loop);
+    layer("hover_fadeout", fading ? fadeStart : -1, lastFadeStart, AnimationLoop::Hold);
+    layer("focus", tile ? -1 : focusStart, lastFocusStart, AnimationLoop::Loop);
     if (!layers.empty()) {
         sampler->applyLayers(pose.bones, layers, time, evaluation);
         pose.visuals = evaluation.expressions.boneVisuals;

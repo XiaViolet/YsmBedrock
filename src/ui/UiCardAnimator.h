@@ -82,6 +82,7 @@ public:
             else { slot.serial = ++serial; slot.start = now; }
             if (card.hover != slot.card.hover || card.focus != slot.card.focus) {
                 slot.state.update(card.hover, card.focus, now - slot.start);
+                ++slot.interactionRevision;
                 slot.nextDue = 0.; slot.retry = 0.;
                 if (card.hover || card.focus) slot.failed = false;
             }
@@ -123,7 +124,7 @@ private:
     double lastBatchMs=0,poseMs=0,gpuMs=0;
     struct Slot {
         Card card;
-        std::uint64_t serial = 0;
+        std::uint64_t serial = 0, interactionRevision = 0;
         double start = 0., nextDue = 0., retry = 0.;
         cardart::Interaction state;
         bool active = false, failed = false;

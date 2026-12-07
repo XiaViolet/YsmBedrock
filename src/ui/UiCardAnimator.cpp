@@ -55,8 +55,7 @@ void UiCardAnimator::run() {
         bool changed = false;
         for (std::size_t i = 0; i < images.size(); ++i) {
             auto it = findSlot(jobs[i].serial);
-            if (it == slots.end() || it->state.hover != jobs[i].state.hover ||
-                it->state.fade != jobs[i].state.fade || it->state.focus != jobs[i].state.focus)
+            if (it == slots.end() || it->interactionRevision != jobs[i].interactionRevision)
                 continue;
             auto& image = images[i];
             if (!it->card.tiles) {
@@ -192,6 +191,14 @@ void UiCardAnimator::run() {
         now = seconds();
         double next = loads.empty() && pending.empty() ? std::numeric_limits<double>::infinity() : now + .002;
         constexpr int normal[]{24, 30, 60}, active[]{30, 60, 60};
+        const bool ringFull = pending.size() >= 2;
+        auto needsImmediate = [](Slot const& s) { return !s.image || s.nextDue == 0.; };
+        if (ringFull && std::none_of(slots.begin(), slots.end(), [&](Slot const& s) {
+                return !s.failed && actors.contains(s.serial) && s.nextDue <= now && needsImmediate(s);
+            })) {
+            wait(now + .002);
+            continue;
+        }
         std::vector<Slot> jobs;
         bool immediate = false;
         for (auto& s : slots) {
@@ -201,21 +208,12 @@ void UiCardAnimator::run() {
                 continue;
             }
             next = std::min(next, s.nextDue);
-            if (s.nextDue > now) continue;
+            if (s.nextDue > now || (ringFull && !needsImmediate(s))) continue;
             jobs.push_back(s);
-            immediate |= !s.image || s.nextDue == 0.;
-            auto period = 1. / std::min(fpsLimit, (s.card.hover || s.card.focus) ? active[level] : normal[level]);
-            if (s.nextDue > 0 && now - s.nextDue < period * 2) {
-                s.nextDue += period;
-                if (s.nextDue <= now) s.nextDue += period;
-            } else {
-                // The synchronous edge already produced a frame; reserve a full period before its next one.
-                auto tick = std::ceil((now - phaseOrigin) / period);
-                s.nextDue = phaseOrigin + (tick + 1) * period;
-            }
+            immediate |= needsImmediate(s);
+            if (jobs.size() == (s.card.tiles ? 4u : 10u)) break;
         }
         if (jobs.empty()) { wait(next); continue; }
-        if (pending.size()==2 && !immediate) continue;
         if (immediate && !pending.empty()) {
             renderer->discardPendingBatches();
             for (auto const& list:pending) for (auto const& s:list)
@@ -225,6 +223,7 @@ void UiCardAnimator::run() {
         lock.unlock();
         std::vector<PreviewRigDraw> draws;
         std::vector<Slot> changed;
+        std::vector<cardart::FrameKey> keys;
         std::vector<std::uint64_t> failures;
         auto begin = seconds();
         for (auto const& s : jobs) {
@@ -238,9 +237,10 @@ void UiCardAnimator::run() {
                 cardart::FrameKey key{a.player->sampledPoseDigest(), a.texture, s.state.hover >= 0,
                                       s.state.fade >= 0 && time - s.state.fade < a.player->catalogFadeSeconds(),
                                       s.state.focus >= 0};
+                if (s.nextDue == 0.) a.previous.reset(); // show() signaled an interaction edge.
                 if (a.previous == key) continue;
                 draws.push_back(a.player->catalogRigDraw(a.texture, pose, tile ? 54.f : 52.f, tile ? 82.f : 70.f));
-                a.previous = key;
+                keys.push_back(key);
                 changed.push_back(s);
             } catch (std::exception const&) {
                 failures.push_back(s.serial);
@@ -248,17 +248,32 @@ void UiCardAnimator::run() {
         }
         auto gpuStart = seconds();
         std::vector<TextureImage> images;
-        if (!draws.empty()) try {
+        bool submitted = false, rendererFailed = false;
+        if (!draws.empty()) {
+            try {
                 if (!renderer) renderer = std::make_unique<PreviewDepthRenderer>();
                 bool tile = bool(changed.front().card.tiles);
                 unsigned w = tile ? 108 : 104, h = tile ? 164 : 140;
-                if (immediate)
+                if (immediate) {
                     images = renderer->renderRiggedBatch(draws, w, h);
-                else if (renderer->submitRiggedBatch(draws, w, h))
+                    submitted = images.size() == draws.size();
+                } else if (renderer->submitRiggedBatch(draws, w, h)) {
                     pending.push_back(changed);
+                    submitted = true;
+                }
             } catch (std::exception const&) {
-                for (auto const& s : changed) failures.push_back(s.serial);
+                // A replaced D3D device also invalidates both outstanding readbacks.
+                rendererFailed = true;
+                renderer.reset();
+                pending.clear();
+                for (auto& [id, actor] : actors) actor.previous.reset();
             }
+            for (std::size_t i = 0; i < changed.size(); ++i) {
+                auto& previous = actors.at(changed[i].serial).previous;
+                if (submitted) previous = keys[i];
+                else previous.reset();
+            }
+        }
         auto end = seconds();
         for (auto id : failures) actors.erase(id);
         lock.lock();
@@ -267,10 +282,27 @@ void UiCardAnimator::run() {
                 it->active = false;
                 it->failed = true;
             }
+        for (auto const& job : jobs) {
+            auto slot = findSlot(job.serial);
+            if (slot == slots.end() || slot->interactionRevision != job.interactionRevision) continue;
+            auto& s = *slot;
+            if (!submitted && std::any_of(changed.begin(), changed.end(), [&](auto const& c) { return c.serial == s.serial; }))
+                continue;
+            auto period = 1. / std::min(fpsLimit, (s.card.hover || s.card.focus) ? active[level] : normal[level]);
+            if (s.nextDue > 0 && now - s.nextDue < period * 2) {
+                s.nextDue += period;
+                if (s.nextDue <= now) s.nextDue += period;
+            } else {
+                // The synchronous edge already produced a frame; reserve a full period before its next one.
+                auto tick = std::ceil((now - phaseOrigin) / period);
+                s.nextDue = phaseOrigin + (tick + 1) * period;
+            }
+        }
         if (!images.empty()) publish(changed, std::move(images));
         poseSamples += jobs.size();
         poseMs += (gpuStart - begin) * 1000;
-        if (!draws.empty()) {
+        if (!draws.empty() && !submitted && seen == revision && !stop) wait(seconds() + (rendererFailed ? .1 : .002));
+        if (submitted) {
             ++batches;
             lastBatchMs = (end - begin) * 1000;
             gpuMs += (end - gpuStart) * 1000;

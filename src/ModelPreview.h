@@ -39,6 +39,7 @@ class ModelPreview {
     std::shared_ptr<Json const> geometry, controllerDocument;
     std::set<std::string> previewFields;
     std::string catalogClip;
+    mutable double lastHoverStart = -1, lastFadeStart = -1, lastFocusStart = -1;
     std::vector<ModelTexture> textures;
     std::shared_ptr<TextureImage const> background, foreground;
 

@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -32,7 +33,7 @@ inline constexpr unsigned contentHeight = 140;
 inline constexpr std::size_t bytes = static_cast<std::size_t>(width) * height * 4;
 
 inline constexpr std::size_t maxEntries = 64;
-inline constexpr std::size_t byteBudget = 8u << 20;
+inline constexpr std::size_t byteBudget = 24u << 20;
 
 inline constexpr std::size_t loadSlots = 3;
 
@@ -43,13 +44,40 @@ inline std::filesystem::path pathOf(std::string const& text) {
 
 // Full-resolution decoration is kept by the large preview. The ten visible thumbnails must fit the card cache.
 inline std::shared_ptr<TextureImage const> decoration(std::shared_ptr<TextureImage const> source) {
-    if (!source || (source->width <= width && source->height <= height && source->encoded.empty())) return source;
-    if (source->rgba.size() != static_cast<std::size_t>(source->width) * source->height * 4) return {};
-    auto w = std::min(width, source->width), h = std::min(height, source->height);
-    TextureImage item{source->path, w, h, {}, std::vector<unsigned char>(std::size_t(w) * h * 4), "RGBA"};
-    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
-        auto from = std::size_t(y * source->height / h) * source->width + x * source->width / w;
-        std::copy_n(source->rgba.data() + from * 4, 4, item.rgba.data() + (std::size_t(y) * w + x) * 4);
+    if (!source || !source->width || !source->height ||
+        source->rgba.size() != std::size_t(source->width) * source->height * 4) return {};
+    auto sw = source->width, sh = source->height;
+    double scale = std::min({1., double(2 * width) / sw, double(2 * height) / sh});
+    auto w = std::max(1u, unsigned(std::lround(sw * scale)));
+    auto h = std::max(1u, unsigned(std::lround(sh * scale)));
+    if (w == sw && h == sh && source->encoded.empty()) return source;
+    TextureImage item{source->path, w, h, {}, {}, "RGBA"};
+    if (w == sw && h == sh) {
+        item.rgba = source->rgba;
+        return std::make_shared<TextureImage const>(std::move(item));
+    }
+    item.rgba.resize(std::size_t(w) * h * 4);
+    // Integrate each texel's covered area in premultiplied alpha so transparent borders cannot tint fine lettering.
+    for (unsigned y = 0; y < h; ++y) {
+        auto top = y * sh, bottom = top + sh;
+        for (unsigned x = 0; x < w; ++x) {
+            auto left = x * sw, right = left + sw;
+            std::uint64_t alpha = 0, rgb[3]{};
+            for (auto sy = top / h; sy * h < bottom; ++sy) {
+                auto dy = std::min(bottom, (sy + 1) * h) - std::max(top, sy * h);
+                for (auto sx = left / w; sx * w < right; ++sx) {
+                    auto dx = std::min(right, (sx + 1) * w) - std::max(left, sx * w);
+                    auto pixel = &source->rgba[(std::size_t(sy) * sw + sx) * 4];
+                    auto weight = std::uint64_t(dx) * dy * pixel[3];
+                    alpha += weight;
+                    for (int c = 0; c < 3; ++c) rgb[c] += weight * pixel[c];
+                }
+            }
+            auto pixel = &item.rgba[(std::size_t(y) * w + x) * 4];
+            auto area = std::uint64_t(sw) * sh;
+            pixel[3] = static_cast<unsigned char>((alpha + area / 2) / area);
+            if (alpha) for (int c = 0; c < 3; ++c) pixel[c] = static_cast<unsigned char>((rgb[c] + alpha / 2) / alpha);
+        }
     }
     return std::make_shared<TextureImage const>(std::move(item));
 }
@@ -89,7 +117,7 @@ struct PackInfo {
     std::uint64_t lastUse = 0;
 };
 
-inline constexpr std::uint64_t cardCacheVersion = 4;
+inline constexpr std::uint64_t cardCacheVersion = 5;
 inline std::uint64_t cardCacheKey(std::string const& source, std::uint64_t mtime, std::uint64_t size) {
     std::uint64_t hash = 1469598103934665603ull;
     hash ^= cardCacheVersion; hash *= 1099511628211ull;

@@ -623,7 +623,7 @@ class UiTests(unittest.TestCase):
                 with self.subTest(tile=tile):
                     baseline = measure(reference, tile)
                     hidden = measure(mixed, tile)
-                    self.assertEqual(hidden['version'], 4)
+                    self.assertEqual(hidden['version'], 5)
                     self.assertEqual(hidden, baseline)
                     frames = hidden['frames']
                     self.assertTrue(all(f['pixels'] > 0 for f in frames))
@@ -739,7 +739,7 @@ class UiTests(unittest.TestCase):
         revisions = [f['card_frame_revision'] for f in frames]
         self.assertTrue(0 < revisions[0] < revisions[1] < revisions[2], revisions)
 
-    def test_authored_cover_hover_focus_tail_and_frame_reuse(self):
+    def test_java_catalog_predicates_loop_for_every_authored_mode(self):
         builder = library_tests.ModelLibraryTests()
         builder.setUp()
         self.addCleanup(builder.doCleanups)
@@ -763,14 +763,92 @@ class UiTests(unittest.TestCase):
                                         json.dumps(dict(events=events, skip_static=True))], encoding='utf-8'))
                     frames = result['frames']
                     self.assertNotEqual(frames[1]['rgba'], frames[2]['rgba'])
-                    if loop == 'hold_on_last_frame':
-                        self.assertNotEqual(frames[2]['rgba'], frames[3]['rgba'])
-                        self.assertTrue(all(f['reused'] and f['rgba'] == frames[3]['rgba'] for f in frames[4:]))
-                    elif loop is True or (clip == 'idle') or (clip == 'portrait' and loop is None):
-                        self.assertNotEqual(frames[-2]['rgba'], frames[-1]['rgba'])
-                    else:
-                        self.assertEqual(frames[-1]['rgba'], frames[0]['rgba'])
-                        self.assertTrue(frames[-1]['reused'])
+                    for first, second in [(1,4),(2,5),(1,6),(2,7)]:
+                        self.assertEqual(frames[first]['rgba'], frames[second]['rgba'])
+                    self.assertFalse(frames[-1]['reused'])
+
+    def test_reentering_hover_restarts_its_timeline_and_fade_expires(self):
+        builder = library_tests.ModelLibraryTests()
+        builder.setUp()
+        self.addCleanup(builder.doCleanups)
+        folder = builder.source('repeat-hover', folder=True)
+        geo = json.loads((folder / 'main.json').read_text())
+        geo['minecraft:geometry'][0]['bones'][0]['cubes'] = [dict(origin=[-2,2,-2], size=[4,12,4], uv=[0,0])]
+        (folder / 'main.json').write_text(json.dumps(geo))
+        clips = dict(idle=dict(loop=True), hover=dict(loop=False, animation_length=1,
+                     timeline={'0':'v.taps += 1;'}, bones=dict(root=dict(position=['v.taps * 2',0,0]))),
+                     hover_fadeout=dict(loop=False, animation_length=.3,
+                     bones=dict(root=dict(position={'0':[4,0,0],'.2':[10,0,0]}))))
+        (folder / 'animation.json').write_text(json.dumps(dict(animations=clips)))
+        events = [dict(time=0), dict(time=.1,hover=True), dict(time=.2,hover=True),
+                  dict(time=.25,sample=False), dict(time=.3,hover=True,sample=False), dict(time=.45,hover=True),
+                  dict(time=.5), dict(time=.72), dict(time=.79), dict(time=.81), dict(time=.9,hover=True)]
+        r = json.loads(subprocess.check_output([EXE,'--catalog-frames',folder,json.dumps(dict(events=events))]))
+        idle, first, held, second, fade, tail, held_tail, after, third = [f['rgba'] for f in r['frames']]
+        self.assertEqual(first, held)
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(second, third)
+        self.assertNotEqual(fade, tail)
+        self.assertEqual(tail, held_tail)
+        self.assertNotEqual(tail, after)
+        self.assertEqual(idle, after)
+
+    def test_card_targets_and_antialiased_artwork(self):
+        builder = library_tests.ModelLibraryTests()
+        builder.setUp()
+        self.addCleanup(builder.doCleanups)
+        folder = builder.source('cover', folder=True)
+        # Alternating opaque red and transparent blue must resolve to half-alpha red with no blue fringe.
+        def chunk(tag, payload):
+            return struct.pack('>I',len(payload)) + tag + payload + struct.pack('>I',zlib.crc32(tag + payload))
+        header = struct.pack('>2I5B',416,720,8,6,0,0,0)
+        rows = (b'\0' + bytes([255,0,0,255,0,0,255,0])*208)*720
+        (folder/'cover.png').write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR',header) +
+                                         chunk(b'IDAT',zlib.compress(rows)) + chunk(b'IEND',b''))
+        (folder/'banner.png').write_bytes(png(416,20))
+        doc = json.loads((folder/'ysm.json').read_text())
+        doc['properties'].update(gui_background='cover.png', gui_foreground='banner.png')
+        (folder/'ysm.json').write_text(json.dumps(doc))
+        opts = dict(events=[],inspect_artwork=True,check_card_targets=True)
+        result = json.loads(subprocess.check_output([EXE,'--catalog-frames',folder,json.dumps(opts)],timeout=20))
+        self.assertEqual(result['target_allocations'], [1,1])
+        self.assertEqual(result['version'], 5)
+        self.assertEqual(result['card_background']['size'], [208,360])
+        self.assertEqual(result['card_background']['digest'], hashlib.sha256(bytes([255,0,0,128])*208*360).hexdigest())
+        self.assertEqual(result['card_foreground']['size'], [208,10])
+
+    def test_legacy_v3_artwork_properties_and_v1_cache_replacement(self):
+        # Synthetic v3 container (inner version 32). Only the second author has a named avatar.
+        with tempfile.TemporaryDirectory() as tmp:
+            models = pathlib.Path(tmp) / 'models'
+            models.mkdir()
+            path = models / 'artwork.ysm'
+            path.write_bytes((PROJECT / 'tests/fixtures/LegacyCardArtwork.ysm').read_bytes())
+            def inspect():
+                return json.loads(subprocess.check_output([EXE,'--catalog-frames',path,
+                                  json.dumps(dict(events=[],inspect_artwork=True))],timeout=20))
+            r = inspect()
+            props = r['manifest']['properties']
+            for flag in ('render_layers_first','all_cutout','disable_preview_rotation','gui_no_lighting','merge_multiline_expr'):
+                self.assertIs(props[flag], True, flag)
+            for index, (name, key, stem) in enumerate([('background','gui_background','gui/background'),
+                    ('foreground','gui_foreground','gui/foreground'), ('thumbnail','thumbnail','gui/thumb-button'),
+                    ('icon','icon','gui/thumb-icon')],3):
+                self.assertTrue(props[key].startswith(stem + '.'), props[key])
+                self.assertEqual(r[name]['first'], [index*24,32,48,255], name)
+            self.assertEqual(r['card_background'],r['background'])  # 1x1 artwork is never enlarged.
+            self.assertIsNone(r['avatars'][0])
+            self.assertEqual(r['avatars'][1]['first'], [48,32,48,255])
+            self.assertTrue(r['manifest']['metadata']['authors'][1]['avatar'].startswith('avatars/1.'))
+            self.assertEqual(r['manifest']['export'], dict(timestamp=123456,extra='Stage 8'))
+            self.assertEqual(r['manifest']['hash'],'000102030405060708090a0b0c0d0e0f')
+            cache, = (models.parent / 'cache/model-load').glob('*.v3')
+            contents = bytearray(cache.read_bytes())
+            self.assertEqual(struct.unpack_from('<I',contents,4)[0], 2)
+            struct.pack_into('<I',contents,4,1)
+            cache.write_bytes(contents)
+            self.assertEqual(inspect(), r)
+            self.assertEqual(struct.unpack_from('<I',cache.read_bytes(),4)[0], 2)
 
     def test_rigged_gpu_pixels_and_immutable_buffers(self):
         with tempfile.TemporaryDirectory() as tmp:

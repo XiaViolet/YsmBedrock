@@ -4,6 +4,7 @@
 #include <v3/container/decoder.h>
 #include <codec/image.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -207,7 +208,9 @@ Json descriptor(legacy::LegacyModel const& model) {
     auto const& input = model.info.properties;
     auto& props = desc["properties"];
     props = {{"height_scale", input.height_scale}, {"width_scale", input.width_scale}, {"free", input.free},
-        {"default_texture", input.default_texture}, {"preview_animation", input.preview_animation},
+        {"render_layers_first", input.render_layers_first}, {"all_cutout", input.all_cutout},
+        {"disable_preview_rotation", input.disable_preview_rotation}, {"gui_no_lighting", input.gui_no_lighting},
+        {"merge_multiline_expr", input.merge_multiline_expr}, {"default_texture", input.default_texture}, {"preview_animation", input.preview_animation},
         {"extra_animation", object(input.extra_animation)}, {"originVer", std::to_string(model.info.origin_version)}};
     for (auto const& button : input.extra_animation_buttons) {
         Json forms = Json::array();
@@ -225,6 +228,37 @@ Json descriptor(legacy::LegacyModel const& model) {
 void writeModel(legacy::LegacyModel const& model, Writer const& out) {
     if (!model.player) throw std::runtime_error("Legacy YSM has no player model");
     auto manifest = descriptor(model);
+    if (model.export_info)
+        manifest["export"] = {{"timestamp", model.export_info->timestamp}, {"extra", model.export_info->extra}};
+    if (!model.info.hash.empty()) {
+        auto const& hash = model.info.hash;
+        if (std::ranges::all_of(hash, [](unsigned char c) { return c >= 32 && c < 127; })) {
+            manifest["hash"] = hash;
+        } else {
+            constexpr char digits[] = "0123456789abcdef";
+            std::string hex;
+            for (unsigned char c : hash) { hex += digits[c >> 4]; hex += digits[c & 15]; }
+            manifest["hash"] = std::move(hex);
+        }
+    }
+    for (auto const& [role, image] : model.info.gui_images) {
+        if (image.bytes.empty()) continue;
+        if (role == "gui_background") manifest["properties"][role] = out.image("gui/background", image);
+        else if (role == "gui_foreground") manifest["properties"][role] = out.image("gui/foreground", image);
+        else if (role == "thumb-button") manifest["properties"]["thumbnail"] = out.image("gui/thumb-button", image);
+        else if (role == "thumb-icon") manifest["properties"]["icon"] = out.image("gui/thumb-icon", image);
+    }
+    if (model.info.metadata) {
+        auto const& avatars = model.info.author_avatars;
+        auto& authors = manifest["metadata"]["authors"];
+        for (std::size_t i = 0; i < authors.size(); ++i) {
+            auto avatar = std::ranges::find_if(avatars, [&](auto const& entry) {
+                return entry.first == model.info.metadata->authors[i].name;
+            });
+            if (avatar != avatars.end() && !avatar->second.bytes.empty())
+                authors[i]["avatar"] = out.image("avatars/" + std::to_string(i), avatar->second);
+        }
+    }
     auto& files = manifest["files"];
     auto& player = files["player"];
     for (auto const& [kind, data] : model.player->geo_models) {
