@@ -52,7 +52,9 @@ class ModelPreview {
     mutable AnimationEvaluation evaluation;
     mutable EntityQueries queries;
     mutable Pose lastPose;
-    mutable std::optional<std::set<std::string>> catalogBones;
+    std::shared_ptr<PreviewRigGeometry const> rigGeometry;
+    PreviewRigDraw rigDraw(std::size_t texture, PreviewPoseView pose, glm::dmat4 const& root,
+        glm::dvec3& low, glm::dvec3& high) const;
 
     mutable std::uint64_t lastPoseDigest = 0;
     GeometryFaces collect(std::string const& clip, double time, PreviewCamera const& view,
@@ -74,6 +76,10 @@ public:
     double catalogFadeSeconds() const;
     PreviewPose catalogPose(std::size_t texture, double time, bool tile, double hoverStart,
                             double fadeStart, double focusStart) const;
+    PreviewRigDraw catalogRigDraw(std::size_t texture, PreviewPose const& pose, float width=52, float height=70) const;
+    PreviewRigDraw libraryRigDraw(std::string const& clip, double time, PreviewCamera const& view, std::size_t texture) const;
+    PreviewRigDraw frameRigDraw(std::string const& clip, double time, PreviewCamera const& view, std::size_t texture,
+        float aspect, bool javaFraming) const;
     PreviewMesh catalogFrame(std::size_t texture, double time, bool tile, double hoverStart,
                              double fadeStart, double focusStart) const;
     PreviewPoseView samplePose(std::string const& clip, double time, std::size_t texture,

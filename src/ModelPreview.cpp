@@ -8,6 +8,9 @@
 #include "ui/UiCatalogProjection.h"
 #include "ui/UiPreviewFrame.h"
 #include <glm/glm.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <cfloat>
+#include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
@@ -108,6 +111,7 @@ std::uint64_t ModelPreview::poseDigest(Pose const& bones, BoneVisuals const& vis
 
     return hash ? hash : 1;
 }
+static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool cutout);
 ModelPreview::ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSampler const> bodySampler)
     : geometry(std::make_shared<Json const>(source.mainGeometry)), controllerDocument(std::make_shared<Json const>(source.controllers)),
       catalogClip(source.descriptor.at("properties").value("preview_animation", std::string{})), textures(source.textures),
@@ -119,6 +123,7 @@ ModelPreview::ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSam
       catalogWidthScale(source.widthScale), catalogHeightScale(source.heightScale),
       sampler(bodySampler ? std::move(bodySampler) : std::make_shared<AnimationSampler const>(source.bodyAnimations(), *geometry)),
       controllers(source.controllers,ControllerPolicy::SourcePackage) {
+    rigGeometry = bakeRig(geometry->at("minecraft:geometry").at(0), forceCutout);
     evaluation.expressions.physics=std::make_shared<MolangPhysics>();
     auto fields=controllers.roamingFields(*sampler,false,RoamingLimit::LocalOnly);auto uiFields=ModelUiBindings(source.descriptor).roamingFields();fields.insert(uiFields.begin(),uiFields.end());
     previewFields = std::move(fields);
@@ -146,7 +151,7 @@ std::size_t ModelPreview::cardStateBytes(bool ownsAssets) const {
     // Each actor owns controller and pose state. Tile actors share the model's immutable geometry, tracks and skins.
     auto bytes = sizeof(*this) + bones.size() * 2048 + documentBytes(*controllerDocument);
     if (ownsAssets) {
-        bytes += documentBytes(*geometry) + documentBytes(*controllerDocument) + sampler->compiledTrackBytes();
+        bytes += rigGeometry->approxBytes() + documentBytes(*geometry) + documentBytes(*controllerDocument) + sampler->compiledTrackBytes();
         for (auto const& skin : textures) if (skin.uv) bytes += skin.uv->rgba.capacity();
     }
     return bytes;
@@ -159,7 +164,7 @@ ModelPreview::ModelPreview(ModelPreview const& assets, CardCopy)
       catalogClip(assets.catalogClip), textures(assets.textures), noLighting(assets.noLighting),
       forceCutout(assets.forceCutout), catalogFixedRotation(assets.catalogFixedRotation),
       catalogWidthScale(assets.catalogWidthScale), catalogHeightScale(assets.catalogHeightScale),
-      sampler(assets.sampler), controllers(*controllerDocument, ControllerPolicy::SourcePackage) {
+      sampler(assets.sampler), controllers(*controllerDocument, ControllerPolicy::SourcePackage), rigGeometry(assets.rigGeometry) {
     evaluation.expressions.physics = std::make_shared<MolangPhysics>();
     evaluation.expressions.roaming.emplace(previewFields, RoamingRole::Producer, RoamingLimit::LocalOnly);
 }
@@ -189,13 +194,15 @@ PreviewPose ModelPreview::catalogPose(std::size_t texture, double time, bool til
         pose.visuals = evaluation.expressions.boneVisuals;
     }
     // Default controllers also drive vanilla bones absent from the author's geometry. They cannot move this card.
-    if (!catalogBones) {
-        catalogBones.emplace();
-        for (auto const& bone : geometry->at("minecraft:geometry").at(0).at("bones"))
-            catalogBones->insert(bone.at("name").get<std::string>());
-    }
-    std::erase_if(pose.bones, [&](auto const& item) { return !catalogBones->contains(item.first); });
-    std::erase_if(pose.visuals, [&](auto const& item) { return !catalogBones->contains(item.first); });
+    auto filter = [&](auto& values) {
+        auto name = rigGeometry->sortedBoneNames.begin();
+        std::erase_if(values, [&](auto const& entry) {
+            while (name != rigGeometry->sortedBoneNames.end() && name->first < entry.first) ++name;
+            return name == rigGeometry->sortedBoneNames.end() || name->first != entry.first;
+        });
+    };
+    filter(pose.bones);
+    filter(pose.visuals);
     lastPoseDigest = poseDigest(pose.bones, pose.visuals);
     return pose;
 }
@@ -238,7 +245,7 @@ struct GeometryFaces {
     void append(Json const& model, Pose const& pose, BoneVisuals const& visuals, glm::dmat4 const& transformRoot,
         TextureImage const& skin, bool cullFaces, bool forceCutout, ShoulderMounts* mounts,
         ClientGeometry const* arms = nullptr, std::string_view carrier = {}, glm::dvec3* palm = nullptr,
-        PreviewHandGrips* grips = nullptr) {
+        PreviewHandGrips* grips = nullptr, PreviewRigGeometry* bake = nullptr) {
         auto const& bones = model.at("bones");
         std::map<std::string,Json const*> byName;std::map<std::string,glm::dmat4> transforms;std::set<std::string> visiting;
         for(auto const& b:bones)byName[b.at("name").get<std::string>()]=&b;
@@ -270,7 +277,38 @@ struct GeometryFaces {
             BoneVisual visual;
             if(auto v=visuals.find(name);v!=visuals.end())visual=v->second;
             if(visual.alpha==0)continue;
-            auto transform = world(name);
+            auto transform = bake ? glm::dmat4(1) : world(name);
+            std::uint32_t index = 0;
+            if (bake)
+                index = std::lower_bound(bake->sortedBoneNames.begin(), bake->sortedBoneNames.end(), name,
+                                         [](auto const& entry, auto const& key) { return entry.first < key; })
+                            ->second;
+            auto emit = [&](Face const& face, bool poly, bool closed) {
+                if (!bake) {
+                    faces.push_back(face);
+                    return;
+                }
+                if (bake->vertices.size() >= 200000 * 6)
+                    throw std::runtime_error("Preview geometry exceeds face limit");
+                auto& bone = bake->bones[index];
+                auto n = glm::normalize(glm::cross(face.p[1] - face.p[0], face.p[2] - face.p[0]));
+                for (int k : {0, 1, 2, 0, 2, 3}) {
+                    auto const& p = face.p[k];
+                    bake->vertices.push_back({float(p.x), float(p.y), float(p.z), float(face.uv[k].x / tw),
+                                              float(face.uv[k].y / th), poly ? -1.f : float(face.light), float(n.x),
+                                              float(n.y), float(n.z), index, poly ? 2u : unsigned(closed)});
+                    for (int axis = 0; axis < 3; ++axis) {
+                        float x = float(p[axis]);
+                        if (!bone.hasGeometry)
+                            bone.minBounds[axis] = bone.maxBounds[axis] = x;
+                        else {
+                            bone.minBounds[axis] = std::min(bone.minBounds[axis], x);
+                            bone.maxBounds[axis] = std::max(bone.maxBounds[axis], x);
+                        }
+                    }
+                    bone.hasGeometry = true;
+                }
+            };
 
             auto zero = glm::dvec4(0.0);
             if (transform[0] == zero && transform[1] == zero && transform[2] == zero) continue;
@@ -305,7 +343,7 @@ struct GeometryFaces {
                     }
                     face.light = .75 + .2 * std::abs(glm::normalize(normal).z);
                     face.visual = visual;
-                    face.image = &skin; face.tw = tw; face.th = th; faces.push_back(face);
+                    face.image = &skin; face.tw = tw; face.th = th; emit(face, true, false);
                 }
             }
             if (cubes == b.end()) continue;
@@ -350,7 +388,7 @@ struct GeometryFaces {
                     auto u1=u0+uw;
                     if(cubeMirror)std::swap(u0,u1);
                     face.uv[0]={u0,v0};face.uv[1]={u1,v0};face.uv[2]={u1,v0+vh};face.uv[3]={u0,v0+vh};
-                    face.light=f==4?1:f==5?.6:f==1?.94:.8;face.visual=visual;face.image = &skin; face.tw = tw; face.th = th; faces.push_back(face);
+                    face.light=f==4?1:f==5?.6:f==1?.94:.8;face.visual=visual;face.image = &skin; face.tw = tw; face.th = th; emit(face, false, bake && (forceCutout || signedClosedCube(cube,boneInflate)));
                 }
             }
         }
@@ -395,6 +433,149 @@ struct GeometryFaces {
         }
     }
 };
+
+static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool cutout) {
+    auto rig = std::make_shared<PreviewRigGeometry>();
+    auto const& src = model.at("bones");
+    std::map<std::string, std::size_t> byName;
+    for (std::size_t i = 0; i < src.size(); ++i) byName.emplace(src[i].at("name").get<std::string>(), i);
+    std::vector<int> index(src.size(), -1);
+    for (std::size_t start = 0; start < src.size(); ++start) {
+        std::vector<std::size_t> chain;
+        int parent = -1;
+        for (auto i = start; index[i] < 0;) {
+            if (index[i] == -2) break;
+            chain.push_back(i);
+            index[i] = -2;
+            auto found = byName.find(src[i].value("parent", std::string{}));
+            if (found == byName.end()) break;
+            i = found->second;
+            parent = index[i];
+        }
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            auto const& b = src[*it];
+            auto p = sourcePoint(triple(field(b, "pivot"))), r = sourceAngle(triple(field(b, "rotation")));
+            auto id = static_cast<int>(rig->bones.size());
+            auto name = b.at("name").get<std::string>();
+            rig->bones.push_back({name,
+                                  std::max(-1, parent),
+                                  {float(p.x), float(p.y), float(p.z)},
+                                  {float(r.x), float(r.y), float(r.z)}});
+            rig->sortedBoneNames.emplace_back(name, id);
+            parent = index[*it] = id;
+        }
+    }
+    std::sort(rig->sortedBoneNames.begin(), rig->sortedBoneNames.end());
+    GeometryFaces faces;
+    static TextureImage const unused{};
+    faces.append(model, {}, {}, glm::dmat4(1), unused, false, cutout, nullptr, nullptr, {}, nullptr, nullptr,
+                 rig.get());
+    return rig;
+}
+
+PreviewRigDraw ModelPreview::rigDraw(std::size_t texture, PreviewPoseView pose, glm::dmat4 const& root,
+                                     glm::dvec3& low, glm::dvec3& high) const {
+    PreviewRigDraw draw;
+    draw.geometry = rigGeometry;
+    if (!textures.empty()) draw.skin = textures[std::min(texture, textures.size() - 1)].uv;
+    draw.noLighting = noLighting;
+    draw.bones.resize(rigGeometry->bones.size());
+    std::vector<BonePose const*> inputs(draw.bones.size());
+    auto p = pose.bones.begin();
+    auto v = pose.visuals.begin();
+    for (auto const& [name, i] : rigGeometry->sortedBoneNames) {
+        while (p != pose.bones.end() && p->first < name) ++p;
+        while (v != pose.visuals.end() && v->first < name) ++v;
+        if (p != pose.bones.end() && p->first == name) inputs[i] = &p->second;
+        BoneVisual visual{};
+        if (v != pose.visuals.end() && v->first == name) visual = v->second;
+        auto& f = draw.bones[i];
+        f.color =
+            std::uint32_t(visual.alpha) << 24 | visual.color[0] << 16 | visual.color[1] << 8 | visual.color[2];
+        f.flags = visual.alpha == 0 ? 1 : f.color == 0xffffffff ? 2 : 0;
+        draw.anyBoneTranslucent |= visual.alpha != 0 && visual.alpha != 255;
+    }
+    for (std::size_t i = 0; i < draw.bones.size(); ++i) {
+        auto const& b = rigGeometry->bones[i];
+        auto& f = draw.bones[i];
+        glm::dvec3 pivot(b.pivot[0], b.pivot[1], b.pivot[2]),
+            r(b.restRotation[0], b.restRotation[1], b.restRotation[2]);
+        glm::dvec3 pos(0), scale(1);
+        if (auto* input = inputs[i]) {
+            pos = sourcePoint(vec(input->position));
+            r += sourceAngle(vec(input->rotation));
+            scale = vec(input->scale);
+        }
+        glm::dmat4 parent = b.parent < 0 ? root : glm::dmat4(glm::make_mat4(draw.bones[b.parent].world));
+        auto world = glm::translate(parent, pivot + pos) * rotate(r) * glm::scale(glm::dmat4(1), scale);
+        world = glm::translate(world, -pivot);
+        glm::mat4 matrix(world);
+        std::memcpy(f.world, glm::value_ptr(matrix), sizeof(f.world));
+        if (world[0] == glm::dvec4(0) && world[1] == glm::dvec4(0) && world[2] == glm::dvec4(0)) f.flags |= 1;
+        if (!b.hasGeometry || (f.flags & 1)) continue;
+        // Center plus absolute transformed half-extents equals the extrema of all eight AABB corners.
+        glm::dvec3 lo(b.minBounds[0], b.minBounds[1], b.minBounds[2]),
+            hi(b.maxBounds[0], b.maxBounds[1], b.maxBounds[2]);
+        glm::dvec3 center(world * glm::dvec4((hi + lo) * .5, 1)), half = (hi - lo) * .5;
+        auto extent = glm::abs(glm::dvec3(world[0])) * half.x + glm::abs(glm::dvec3(world[1])) * half.y +
+                      glm::abs(glm::dvec3(world[2])) * half.z;
+        low = glm::min(low, center - extent);
+        high = glm::max(high, center + extent);
+    }
+    draw.projZ[0] = high.z >= low.z ? float(high.z) : 0.f;
+    draw.projZ[1] = high.z > low.z ? float(1. / (high.z - low.z)) : 0.f;
+    return draw;
+}
+
+PreviewRigDraw ModelPreview::catalogRigDraw(std::size_t texture, PreviewPose const& pose, float width,
+                                            float height) const {
+    namespace card = ui::catalogProjection;
+    auto root = glm::scale(glm::dmat4(1), glm::dvec3(-1)) * rotate({card::pitch(catalogFixedRotation), 0, 0}) *
+                rotate({0, 180. - card::bodyYaw(catalogFixedRotation), 0});
+    root = glm::translate(root, {0, .01 * card::modelUnitsPerBlock, 0});
+    root = glm::scale(root, {catalogWidthScale, catalogHeightScale, catalogWidthScale});
+    glm::dvec3 low(DBL_MAX), high(-DBL_MAX);
+    auto d = rigDraw(texture, {pose.bones, pose.visuals}, root, low, high);
+    d.projXY[0] = float(2 * card::pixelsPerBlock / card::modelUnitsPerBlock / width);
+    d.projXY[1] = float(-2 * card::pixelsPerBlock / card::modelUnitsPerBlock / height);
+    d.projXY[3] = float(-(card::nameSpace + 40. + 2 * card::yOffset(catalogFixedRotation)) / height);
+    return d;
+}
+
+PreviewRigDraw ModelPreview::libraryRigDraw(std::string const& clip, double time, PreviewCamera const& view,
+                                            std::size_t texture) const {
+    auto root = glm::scale(glm::dmat4(1), glm::dvec3(-1)) * rotate({view.pitch, 0, 0}) * rotate({0, view.yaw, 0});
+    root = glm::translate(root, {0, ui::javaLibraryModelLiftBlocks * ui::javaLibraryModelUnitsPerBlock, 0});
+    root = glm::scale(root, {catalogWidthScale, catalogHeightScale, catalogWidthScale});
+    glm::dvec3 low(DBL_MAX), high(-DBL_MAX);
+    auto d = rigDraw(texture, samplePose(clip, time, texture, &view), root, low, high);
+    auto origin = ui::javaLibraryProject(view, {0, 0, 0}), unit = ui::javaLibraryProject(view, {1, 1, 0}) - origin;
+    d.projXY[0] = float(2 * unit.x);
+    d.projXY[1] = float(-2 * unit.y);
+    d.projXY[2] = float(2 * origin.x - 1);
+    d.projXY[3] = float(1 - 2 * origin.y);
+    return d;
+}
+
+PreviewRigDraw ModelPreview::frameRigDraw(std::string const& clip, double time, PreviewCamera const& view,
+                                          std::size_t texture, float aspect, bool javaFraming) const {
+    glm::dvec3 low(DBL_MAX), high(-DBL_MAX);
+    auto d = rigDraw(texture, samplePose(clip, time, texture),
+                     rotate({10. - view.pitch, 0, 0}) * rotate({0, 180. + view.yaw, 0}), low, high);
+    d.cullOneSided = true;
+    if (high.x < low.x) return d;
+    auto c = (low + high) * .5;
+    auto fill = javaFraming ? std::min(double(ui::javaPreviewFill) * view.zoom, double(ui::javaPreviewMaxFill))
+                            : FrameFill * view.zoom;
+    aspect = aspect > 0 ? aspect : 1.f;
+    double k = 2 * fill / std::max({1., high.y - low.y, (high.x - low.x) / aspect});
+    auto pan = javaFraming && view.zoom > 0 ? fill / (FrameFill * view.zoom) : 1.;
+    d.projXY[0] = float(k / aspect);
+    d.projXY[1] = float(k);
+    d.projXY[2] = float(2 * view.panX * pan - c.x * k / aspect);
+    d.projXY[3] = float(-2 * view.panY * pan - c.y * k - (javaFraming ? 2 * ui::javaPreviewCenterY - 1 : 0));
+    return d;
+}
 
 std::vector<GunArmVertex> gunArmVertices(ClientGeometry const& geometry, bool left) {
     auto const& model = geometry.document.at("minecraft:geometry").at(0);

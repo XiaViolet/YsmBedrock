@@ -29,6 +29,27 @@ Pixel transform(Vertex v) {
     o.tint = float4((c >> 16) & 255, (c >> 8) & 255, c & 255, c >> 24) / 255.0;
     return o;
 }
+Texture2D<float4> palette : register(t1);
+cbuffer Projection : register(b0) { float4 xy; float2 zRange; uint unlit; uint cullClosed; };
+struct RigVertex { float3 p : POSITION; float2 uv : TEXCOORD0; float light : TEXCOORD1;
+    float3 normal : NORMAL; uint bone : BLENDINDICES; uint flags : TEXCOORD2; };
+Pixel skinVertex(RigVertex v) {
+    float3 a = palette.Load(int3(0,v.bone,0)).xyz, b = palette.Load(int3(1,v.bone,0)).xyz;
+    float3 c = palette.Load(int3(2,v.bone,0)).xyz, t = palette.Load(int3(3,v.bone,0)).xyz;
+    float4 meta = palette.Load(int3(4,v.bone,0));
+    // Cofactors transform the oriented cross product even for mirrored or singular scales.
+    float3 n = cross(b,c)*v.normal.x + cross(c,a)*v.normal.y + cross(a,b)*v.normal.z;
+    float3 p = a*v.p.x+b*v.p.y+c*v.p.z+t;
+    uint flags = uint(meta.z);
+    uint color = uint(meta.x) | (uint(meta.y)<<16);
+    Pixel o;
+    o.p = float4(p.xy*xy.xy+xy.zw,zRange.y==0 ? .5 : saturate((zRange.x-p.z)*zRange.y),1);
+    if ((flags&1) || ((v.flags&1) && (flags&2) && cullClosed && n.z>=0)) o.p=float4(0,0,-1,1);
+    float light = unlit ? 1 : v.light<0 ? .75+.2*abs(n.z)*rsqrt(max(dot(n,n),1.e-30)) : v.light;
+    o.uv=v.uv;
+    o.tint=float4(floor(float3((color>>16)&255,(color>>8)&255,color&255)*light+.00001),color>>24)/255.;
+    return o;
+}
 float4 opaque(Pixel p) : SV_Target {
     float4 c = skin.Sample(atlasSampler, p.uv) * p.tint;
     if (c.a < 0.9999) discard;
@@ -82,6 +103,24 @@ struct PreviewDepthRenderer::Impl {
     unsigned width = 0, height = 0;
     bool skinTranslucent = false;
 
+    ComPtr<ID3D11VertexShader> rigShader;
+    ComPtr<ID3D11InputLayout> rigLayout;
+    ComPtr<ID3D11Texture2D> palette;
+    ComPtr<ID3D11ShaderResourceView> paletteView;
+    ComPtr<ID3D11Buffer> projection;
+    unsigned paletteRows = 0;
+    struct CachedRig {
+        std::weak_ptr<PreviewRigGeometry const> owner;
+        ComPtr<ID3D11Buffer> buffer;
+    };
+    std::vector<CachedRig> rigs;
+    std::uint64_t rigUploads = 0;
+    struct Staging {
+        ComPtr<ID3D11Texture2D> image;
+        unsigned width = 0, height = 0, cols = 0, count = 0, targetWidth = 0, targetHeight = 0;
+    };
+    Staging stages[2];
+    unsigned head = 0, pending = 0;
     Impl() {
         check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                 &device, nullptr, &ctx), "D3D11 device");
@@ -99,12 +138,31 @@ struct PreviewDepthRenderer::Impl {
             {"COLOR", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(PreviewMeshVertex,color), D3D11_INPUT_PER_VERTEX_DATA, 0}
         };
         check(device->CreateInputLayout(fields, 3, vs->GetBufferPointer(), vs->GetBufferSize(), &layout), "vertex layout");
+        auto code = compile("skinVertex", "vs_4_0");
+        check(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &rigShader),
+              "rig shader");
+        D3D11_INPUT_ELEMENT_DESC rigFields[] = {
+            {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"BLENDINDICES", 0, DXGI_FORMAT_R32_UINT, 0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 2, DXGI_FORMAT_R32_UINT, 0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0}};
+        static_assert(sizeof(PreviewRigVertex) == 44);
+        check(device->CreateInputLayout(rigFields, 6, code->GetBufferPointer(), code->GetBufferSize(), &rigLayout),
+              "rig layout");
+        D3D11_BUFFER_DESC cb{};
+        cb.ByteWidth = 32;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cb.Usage = D3D11_USAGE_DYNAMIC;
+        cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        check(device->CreateBuffer(&cb, nullptr, &projection), "projection");
         ctx->IASetInputLayout(layout.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->VSSetShader(vertexShader.Get(), nullptr, 0);
 
         D3D11_RASTERIZER_DESC rs{};
-        rs.FillMode = D3D11_FILL_SOLID; rs.CullMode = D3D11_CULL_NONE; rs.DepthClipEnable = TRUE;
+        rs.FillMode = D3D11_FILL_SOLID; rs.CullMode = D3D11_CULL_NONE; rs.DepthClipEnable = TRUE; rs.ScissorEnable = TRUE;
         ComPtr<ID3D11RasterizerState> raster;
         check(device->CreateRasterizerState(&rs, &raster), "rasterizer");
         ctx->RSSetState(raster.Get());
@@ -176,6 +234,146 @@ struct PreviewDepthRenderer::Impl {
         ++skinUploads;
     }
 
+    void rig(PreviewRigDraw const& draw) {
+        if (!draw.geometry || !draw.skin || draw.geometry->vertices.empty() || draw.bones.empty()) return;
+        bindSkin(draw.skin);
+        std::erase_if(rigs, [](auto const& e) { return e.owner.expired(); });
+        auto hit =
+            std::find_if(rigs.begin(), rigs.end(), [&](auto const& e) { return e.owner.lock() == draw.geometry; });
+        if (hit == rigs.end()) {
+            auto const& data = draw.geometry->vertices;
+            D3D11_BUFFER_DESC desc{};
+            desc.Usage = D3D11_USAGE_IMMUTABLE;
+            desc.ByteWidth = UINT(data.size() * sizeof(data.front()));
+            desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+            D3D11_SUBRESOURCE_DATA init{data.data(), 0, 0};
+            ComPtr<ID3D11Buffer> buffer;
+            check(device->CreateBuffer(&desc, &init, &buffer), "static rig VB");
+            if (rigs.size() == 16) rigs.erase(rigs.begin());
+            rigs.push_back({draw.geometry, std::move(buffer)});
+            ++rigUploads;
+        } else
+            std::rotate(hit, hit + 1, rigs.end());
+        UINT stride = sizeof(PreviewRigVertex), offset = 0;
+        ctx->IASetVertexBuffers(0, 1, rigs.back().buffer.GetAddressOf(), &stride, &offset);
+        if (draw.bones.size() > paletteRows) {
+            auto desc =
+                textureDesc(5, UINT(draw.bones.size()), DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+            desc.Usage = D3D11_USAGE_DYNAMIC;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            check(device->CreateTexture2D(&desc, nullptr, palette.ReleaseAndGetAddressOf()), "bone palette");
+            check(device->CreateShaderResourceView(palette.Get(), nullptr, paletteView.ReleaseAndGetAddressOf()),
+                  "bone palette SRV");
+            paletteRows = desc.Height;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(palette.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "bone upload");
+        for (unsigned i = 0; i < draw.bones.size(); ++i) {
+            auto const& bone = draw.bones[i];
+            auto* row =
+                reinterpret_cast<float*>(static_cast<unsigned char*>(mapped.pData) + size_t(i) * mapped.RowPitch);
+            std::memcpy(row, bone.world, 64);
+            row[16] = float(bone.color & 65535);
+            row[17] = float(bone.color >> 16);
+            row[18] = float(bone.flags);
+            row[19] = 0;
+        }
+        ctx->Unmap(palette.Get(), 0);
+        struct Constants {
+            float xy[4], z[2];
+            UINT unlit, cull;
+        } constants;
+        std::copy_n(draw.projXY, 4, constants.xy);
+        std::copy_n(draw.projZ, 2, constants.z);
+        constants.unlit = draw.noLighting;
+        constants.cull = draw.cullOneSided;
+        check(ctx->Map(projection.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "rig projection");
+        std::memcpy(mapped.pData, &constants, sizeof(constants));
+        ctx->Unmap(projection.Get(), 0);
+        ctx->VSSetConstantBuffers(0, 1, projection.GetAddressOf());
+        ctx->VSSetShaderResources(1, 1, paletteView.GetAddressOf());
+        ctx->VSSetShader(rigShader.Get(), nullptr, 0);
+        ctx->IASetInputLayout(rigLayout.Get());
+        passes(UINT(draw.geometry->vertices.size()), skinTranslucent || draw.anyBoneTranslucent);
+    }
+    void passes(UINT count, bool translucent) {
+        ctx->OMSetDepthStencilState(writeDepth.Get(), 0);
+        ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+        ctx->PSSetShader(opaqueShader.Get(), nullptr, 0);
+        ctx->Draw(count, 0);
+        if (!translucent) return;
+        ctx->OMSetDepthStencilState(readDepth.Get(), 0);
+        ctx->OMSetBlendState(blend.Get(), nullptr, UINT_MAX);
+        ctx->PSSetShader(translucentShader.Get(), nullptr, 0);
+        ctx->Draw(count, 0);
+    }
+    void batch(std::span<PreviewRigDraw const> draws, unsigned w, unsigned h, Staging& stage,
+               bool streaming = false) {
+        unsigned count = UINT(draws.size()), cols = std::min(count, w == 108 ? 2u : 5u);
+        if (!cols || count > 10 || !w || !h || w > 1024 || h > 1024)
+            throw std::invalid_argument("Invalid rig batch");
+        if (streaming) cols = w == 108 && count <= 4 ? 2u : 5u;
+        unsigned rows = streaming ? 2u : (count + cols - 1) / cols;
+        resize(cols * w, rows * h);
+        ctx->OMSetRenderTargets(1, target.GetAddressOf(), depth.Get());
+        constexpr float clear[4]{};
+        ctx->ClearRenderTargetView(target.Get(), clear);
+        ctx->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+        for (unsigned i = 0; i < count; ++i) {
+            D3D11_VIEWPORT vp{float(i % cols * w), float(i / cols * h), float(w), float(h), 0, 1};
+            D3D11_RECT clip{LONG(i % cols * w), LONG(i / cols * h), LONG((i % cols + 1) * w),
+                            LONG((i / cols + 1) * h)};
+            ctx->RSSetViewports(1, &vp);
+            ctx->RSSetScissorRects(1, &clip);
+            rig(draws[i]);
+        }
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        if (!stage.image || stage.targetWidth != width || stage.targetHeight != height) {
+            auto desc = textureDesc(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            check(device->CreateTexture2D(&desc, nullptr, stage.image.ReleaseAndGetAddressOf()), "batch staging");
+        }
+        stage.targetWidth = width;
+        stage.targetHeight = height;
+        stage.cols = cols;
+        stage.width = w;
+        stage.height = h;
+        stage.count = count;
+        ctx->CopyResource(stage.image.Get(), color.Get());
+    }
+    std::vector<TextureImage> read(Staging const& stage, bool nonblocking) {
+        std::vector<TextureImage> result(stage.count);
+        D3D11_MAPPED_SUBRESOURCE pixels{};
+        auto hr =
+            ctx->Map(stage.image.Get(), 0, D3D11_MAP_READ, nonblocking ? D3D11_MAP_FLAG_DO_NOT_WAIT : 0, &pixels);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return {};
+        check(hr, "batch readback");
+        struct Unmap {
+            ID3D11DeviceContext* ctx;
+            ID3D11Texture2D* tex;
+            ~Unmap() { ctx->Unmap(tex, 0); }
+        } guard{ctx.Get(), stage.image.Get()};
+        for (unsigned i = 0; i < stage.count; ++i) {
+            auto& out = result[i];
+            out.width = stage.width;
+            out.height = stage.height;
+            out.rgba.resize(size_t(out.width) * out.height * 4);
+            for (unsigned y = 0; y < out.height; ++y) {
+                auto src = static_cast<unsigned char const*>(pixels.pData) +
+                           size_t(i / stage.cols * out.height + y) * pixels.RowPitch +
+                           i % stage.cols * out.width * 4;
+                auto dst = out.rgba.data() + size_t(y) * out.width * 4;
+                std::memcpy(dst, src, out.width * 4);
+                for (unsigned x = 0; x < out.width; ++x, dst += 4)
+                    if (unsigned a = dst[3]; a && a != 255)
+                        for (int c = 0; c < 3; ++c)
+                            dst[c] = static_cast<unsigned char>(std::min(255u, (dst[c] * 255u + a / 2) / a));
+            }
+        }
+        return result;
+    }
+    Staging sync;
     void draw(std::span<PreviewMeshVertex const> data) {
         if (data.empty()) return;
         if (data.size_bytes() > std::numeric_limits<UINT>::max()) throw std::runtime_error("Preview mesh too large");
@@ -193,33 +391,59 @@ struct PreviewDepthRenderer::Impl {
         ctx->Unmap(vertices.Get(), 0);
         UINT stride = sizeof(PreviewMeshVertex), offset = 0;
         ctx->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &stride, &offset);
-        ctx->OMSetDepthStencilState(writeDepth.Get(), 0);
-        ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
-        ctx->PSSetShader(opaqueShader.Get(), nullptr, 0);
-        ctx->Draw(static_cast<UINT>(data.size()), 0);
-        if (skinTranslucent || std::any_of(data.begin(),data.end(),[](auto const& vertex){auto alpha=vertex.color>>24;return alpha>0 && alpha<255;})) {
-            ctx->OMSetDepthStencilState(readDepth.Get(), 0);
-            ctx->OMSetBlendState(blend.Get(), nullptr, UINT_MAX);
-            ctx->PSSetShader(translucentShader.Get(), nullptr, 0);
-            ctx->Draw(static_cast<UINT>(data.size()), 0);
-        }
+        ctx->IASetInputLayout(layout.Get()); ctx->VSSetShader(vertexShader.Get(),nullptr,0);
+        passes(UINT(data.size()),skinTranslucent || std::any_of(data.begin(),data.end(),[](auto const& vertex){
+            auto alpha=vertex.color>>24; return alpha>0 && alpha<255;
+        }));
     }
 };
 
 PreviewDepthRenderer::PreviewDepthRenderer() : impl(std::make_unique<Impl>()) {}
 PreviewDepthRenderer::~PreviewDepthRenderer() = default;
 std::uint64_t PreviewDepthRenderer::skinUploadCount() const { return impl->skinUploads; }
+std::uint64_t PreviewDepthRenderer::geometryUploadCount() const { return impl->rigUploads; }
+TextureImage PreviewDepthRenderer::renderRigged(PreviewRigDraw const& draw, unsigned w, unsigned h) {
+    auto images = renderRiggedBatch({&draw, 1}, w, h);
+    return std::move(images.front());
+}
+std::vector<TextureImage> PreviewDepthRenderer::renderRiggedBatch(std::span<PreviewRigDraw const> draws, unsigned w,
+                                                                  unsigned h) {
+    impl->batch(draws, w, h, impl->sync);
+    return impl->read(impl->sync, false);
+}
+bool PreviewDepthRenderer::submitRiggedBatch(std::span<PreviewRigDraw const> draws, unsigned w, unsigned h) {
+    if (impl->pending == 2) return false;
+    impl->batch(draws, w, h, impl->stages[(impl->head + impl->pending) % 2], true);
+    impl->ctx->Flush();
+    ++impl->pending;
+    return true;
+}
+std::vector<TextureImage> PreviewDepthRenderer::pollRiggedBatch() {
+    if (!impl->pending) return {};
+    auto result = impl->read(impl->stages[impl->head], true);
+    if (!result.empty()) {
+        impl->head ^= 1;
+        --impl->pending;
+    }
+    return result;
+}
+void PreviewDepthRenderer::discardPendingBatches() {
+    impl->pending = 0;
+    impl->head = 0;
+}
 void PreviewDepthRenderer::clearFrame() {
     auto& g = *impl;
     if (!g.width && !g.height && !g.atlas && !g.vertices && !g.color) return;
     ID3D11ShaderResourceView* emptyAtlas = nullptr;
     g.ctx->PSSetShaderResources(0, 1, &emptyAtlas);
+    g.ctx->VSSetShaderResources(1, 1, &emptyAtlas);
     ID3D11Buffer* emptyBuffer = nullptr;
     UINT zero = 0;
     g.ctx->IASetVertexBuffers(0, 1, &emptyBuffer, &zero, &zero);
     g.ctx->OMSetRenderTargets(0, nullptr, nullptr);
     g.atlas.Reset();
-    g.skins.clear();
+    g.skins.clear(); g.rigs.clear(); g.sync={}; g.stages[0]={}; g.stages[1]={}; discardPendingBatches();
+    g.palette.Reset(); g.paletteView.Reset(); g.paletteRows=0;
     g.vertices.Reset();
     g.capacity = 0;
     g.target.Reset();
@@ -235,6 +459,9 @@ TextureImage PreviewDepthRenderer::render(PreviewMesh const& mesh, unsigned side
 TextureImage PreviewDepthRenderer::render(PreviewMesh const& mesh, unsigned width, unsigned height) {
     auto& g = *impl;
     g.resize(width, height);
+    D3D11_VIEWPORT vp{0,0,float(width),float(height),0,1}; g.ctx->RSSetViewports(1,&vp);
+    D3D11_RECT clip{0,0,LONG(width),LONG(height)};
+    g.ctx->RSSetScissorRects(1,&clip);
     g.bindSkin(mesh.skin);
     g.ctx->OMSetRenderTargets(1, g.target.GetAddressOf(), g.depth.Get());
     constexpr float clear[4]{};

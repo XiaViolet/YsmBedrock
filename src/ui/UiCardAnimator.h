@@ -32,12 +32,11 @@ inline std::shared_ptr<TextureImage const> render(ModelPreview const& player, Pr
     FrameKey key{player.sampledPoseDigest(), texture, state.hover >= 0,
                  state.fade >= 0 && time - state.fade < player.catalogFadeSeconds(), state.focus >= 0};
     if (previous && *previous == key) return {};
-    auto mesh = player.meshInCatalogCard(texture, pose, tile ? 54.f : 52.f, tile ? 82.f : 70.f);
-    if (!mesh.skin) return {};
+    auto draw = player.catalogRigDraw(texture, pose, tile ? 54.f : 52.f, tile ? 82.f : 70.f);
+    if (!draw.skin) return {};
     unsigned w = tile ? 108 : 104, h = tile ? 164 : 140;
-    // An authored pose may hide every bone for one frame. Publish that transparent frame to clear the preceding pose.
-    auto image = mesh.vertices.empty() ? TextureImage{source, w, h, {}, std::vector<unsigned char>(w * h * 4), "RGBA"}
-                                       : renderer.render(mesh, w, h);
+    // Publishing a transparent frame also clears the preceding pose when every bone is hidden.
+    auto image = renderer.renderRigged(draw,w,h);
     if (!tile) { image.height = 180; image.rgba.resize(104 * 180 * 4); }
     if (previous) *previous = key;
     image.path = source;
@@ -95,7 +94,7 @@ public:
         level = std::clamp(quality, 0, 2);
         if (!slots.empty() && !worker.joinable()) worker = std::thread([this] { run(); });
         ++revision;
-        cv.notify_one();
+        wake();
     }
     std::shared_ptr<TextureImage const> image(Card const& card) {
         std::scoped_lock lock(mutex);
@@ -108,16 +107,20 @@ public:
         std::size_t active = 0, failed = 0;
         for (auto const& slot : slots) { active += slot.active; failed += slot.failed; }
         return {{"visible", slots.size()}, {"active", active}, {"failed", failed},
-                {"evictions", evictions}, {"updates", version()}};
+                {"evictions", evictions}, {"updates", version()}, {"loading",loading}, {"batches",batches},
+                {"last_batch_ms",lastBatchMs}, {"avg_pose_ms",poseSamples ? poseMs/poseSamples : 0.},
+                {"avg_gpu_ms",batches ? gpuMs/batches : 0.}};
     }
     static double seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
     static std::string dots() { return std::string(1 + static_cast<int>(std::fmod(seconds() * 4., 3.)), '.'); }
-    ~UiCardAnimator() {
-        { std::scoped_lock lock(mutex); stop = true; }
-        cv.notify_one();
-        if (worker.joinable()) worker.join();
-    }
+    ~UiCardAnimator();
 private:
+    UiCardAnimator();
+    void wake();
+    void* wakeEvent = nullptr;
+    std::size_t loading=0;
+    std::uint64_t batches=0, poseSamples=0;
+    double lastBatchMs=0,poseMs=0,gpuMs=0;
     struct Slot {
         Card card;
         std::uint64_t serial = 0;

@@ -250,27 +250,13 @@ void modelTooltip(ui::Context& ctx, UiRect rect, ui_catalog::Card const& card, s
     ctx.tooltip(rect, std::move(lines));
 }
 
-void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot, bool showId) {
-    auto const& data = ctx.data;
-    UiRect const r = cardRect(slot);
-    std::string const id = "select:" + card.source;
-    auto const& row = *card.row;
-    auto error = textField(row, "error");
-    if (error.empty()) error = uiCatalogWorker().loadError(card.source);
-    if (textField(row, "status") == "invalid" || !error.empty()) {
-        j::fill(ctx, r, 0xff5c3131);
-        j::centeredText(ctx, {r.x, r.y + 18, r.w, 12}, "!", 0xffff5555);
-        cardName(ctx, r, card.name, 0xffffaaaa, false);
-        ctx.builder.hit(r, "failed_card");
-        if (ctx.builder.hovered(r)) modelTooltip(ctx, r, card, error);
-        return;
-    }
-    j::fill(ctx, r, j::cardFill);
-    UiRect const content{r.x, r.y, r.w, contentH};
+void modelBackground(ui::Context& ctx, ui_catalog::Card const& card, UiRect r) {
+    j::fill(ctx,r,j::cardFill);
+    if (auto cover=uiCatalogWorker().cover(card.source)) j::imageClipped(ctx,r,r,cover,{0.f,0.f,1.f,1.f});
+}
 
-    auto const cover = uiCatalogWorker().cover(card.source);
-    if (cover) j::imageClipped(ctx, r, r, cover, {0.f, 0.f, 1.f, 1.f});
-
+void modelArt(ui::Context& ctx, ui_catalog::Card const& card,UiRect r) {
+    UiRect const content{r.x,r.y,r.w,contentH};
     auto art = UiCardAnimator::instance().image({card.source});
     if (!art) art = uiCatalogWorker().art(card.source);
     if (art) {
@@ -281,6 +267,20 @@ void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot,
         j::centeredText(ctx, {r.x, r.y + 30, r.w, 10}, UiCardAnimator::dots(), j::textColor);
     }
 
+}
+
+void modelForeground(ui::Context& ctx, ui_catalog::Card const& card, UiRect r, bool showId, std::string const& error) {
+    auto const& data=ctx.data;
+    auto id="select:"+card.source;
+    auto const& row = *card.row;
+    if (textField(row, "status") == "invalid" || !error.empty()) {
+        j::fill(ctx, r, 0xff5c3131);
+        j::centeredText(ctx, {r.x, r.y + 18, r.w, 12}, "!", 0xffff5555);
+        cardName(ctx, r, card.name, 0xffffaaaa, false);
+        ctx.builder.hit(r, "failed_card");
+        if (ctx.builder.hovered(r)) modelTooltip(ctx, r, card, error);
+        return;
+    }
     auto const foreground = uiCatalogWorker().foreground(card.source);
     if (foreground) j::imageClipped(ctx, r, r, foreground, {0.f, 0.f, 1.f, 1.f});
 
@@ -354,11 +354,22 @@ void cardGrid(ui::Context& ctx, std::vector<ui_catalog::PackEntry> const& packs,
 
     uiCatalogWorker().request(visible);
     uiCatalogWorker().animate(frames, ctx.data.settings.value("preview_quality", 1), ctx.data.settings.value("preview_fps", 60));
-    for (std::size_t slot = 0; slot < static_cast<std::size_t>(pageSize); ++slot) {
-        auto const index = base + slot;
-        if (index < packs.size()) packCard(ctx, packs[index], slot);
-        else if (index - packs.size() < cards.size()) modelCard(ctx, cards[index - packs.size()], slot, showId);
+    struct Cell { ui_catalog::Card const& card; UiRect rect; std::string error; bool valid; };
+    std::vector<Cell> cells;
+    for (std::size_t slot=0;slot<static_cast<std::size_t>(pageSize);++slot) {
+        auto index=base+slot;
+        if (index<packs.size()) { packCard(ctx,packs[index],slot); continue; }
+        if (index-packs.size()>=cards.size()) break;
+        auto const& card=cards[index-packs.size()];
+        auto error=textField(*card.row,"error");
+        if (error.empty()) error=uiCatalogWorker().loadError(card.source);
+        bool valid=error.empty() && textField(*card.row,"status")!="invalid";
+        cells.push_back({card,cardRect(slot),std::move(error),valid});
     }
+    // Disjoint card rectangles let all portraits share one binding without crossing their own decorations.
+    for (auto const& cell:cells) if (cell.valid) modelBackground(ctx,cell.card,cell.rect);
+    for (auto const& cell:cells) if (cell.valid) modelArt(ctx,cell.card,cell.rect);
+    for (auto const& cell:cells) modelForeground(ctx,cell.card,cell.rect,showId,cell.error);
 }
 }
 

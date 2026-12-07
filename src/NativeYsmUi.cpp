@@ -299,6 +299,12 @@ struct NativeYsmUi::Impl {
     };
     std::map<void const*, ImageTexture> imageTextures;
     std::array<ImageTexture, 10> cardTextures;
+    ImageTexture cardAtlas;
+    bool atlasValid=false;
+    std::shared_ptr<TextureImage> atlasPixels;
+    std::array<std::weak_ptr<TextureImage const>,10> atlasSources;
+    std::uint64_t cardAtlasUploads=0,cardAtlasUploadUs=0;
+    static constexpr int atlasSlot=-2;
     uiframe::WriteThrottle catalogImageReport;
     std::unique_ptr<ResourceLocation> textLocation;
     std::shared_ptr<BedrockTextureData const> textTexture;
@@ -376,7 +382,7 @@ struct NativeYsmUi::Impl {
         std::shared_ptr<mce::TextureGroup> const& group, int cardSlot = -1) {
         if (!image || !image->width || !image->height ||
             image->rgba.size() != std::size_t(image->width) * image->height * 4) return {};
-        auto& entry = cardSlot >= 0 ? cardTextures.at(cardSlot) : imageTextures[image.get()];
+        auto& entry = cardSlot==atlasSlot ? cardAtlas : cardSlot>=0 ? cardTextures.at(cardSlot) : imageTextures[image.get()];
         auto matches = [&] {
             return liveImage(entry, group) && entry.texture->mTextureDescription->mWidth == image->width &&
                 entry.texture->mTextureDescription->mHeight == image->height;
@@ -390,14 +396,14 @@ struct NativeYsmUi::Impl {
         };
         if (matches()) {
             if (entry.owner.lock() == image) return entry.texture;
-            if (cardSlot >= 0 && group->updateTextureInPlace(*entry.location, makeImage()) && matches()) {
+            if (cardSlot != -1 && group->updateTextureInPlace(*entry.location, makeImage()) && matches()) {
                 entry.owner = image;
                 ++frameStats.imageUploads;
                 return entry.texture;
             }
         }
         releaseImage(entry);
-        auto path = cardSlot >= 0 ? "textures/ysm_ui/card_slot_" + std::to_string(cardSlot)
+        auto path = cardSlot==atlasSlot ? std::string("textures/ysm_ui/card_atlas") : cardSlot >= 0 ? "textures/ysm_ui/card_slot_" + std::to_string(cardSlot)
                                   : "textures/ysm_ui/image_" + std::to_string(++imageId);
         entry.location = std::make_unique<ResourceLocation>(Core::PathView(path));
         entry.group = group;
@@ -406,6 +412,51 @@ struct NativeYsmUi::Impl {
         entry.owner = image;
         ++frameStats.imageUploads;
         return entry.texture;
+    }
+
+    bool prepareCardAtlas(UiScene const& scene, std::shared_ptr<mce::TextureGroup> const& group, bool changed) {
+        auto const& slots = scene.cardFrames;
+        if (slots.empty() || slots.size() > atlasSources.size()) return false;
+        if (!changed && atlasValid && liveImage(cardAtlas, group)) return true;
+        atlasValid = false;
+        bool tiles = bool(slots.front().tiles);
+        unsigned w = tiles ? 108 : 104, h = tiles ? 164 : 140, cols = tiles ? 2 : 5;
+        unsigned width = cols * w, height = 2 * h;
+        if (slots.size() > cols * 2) return false;
+        for (auto const& slot : slots) {
+            auto const& image = scene.paint[slot.paintIndex].image;
+            if (!image || image->width != w || image->height != (tiles ? 164 : 180) ||
+                image->rgba.size() != size_t(w) * image->height * 4)
+                return false;
+        }
+        if (!atlasPixels || atlasPixels->width != width || atlasPixels->height != height) {
+            atlasPixels = std::make_shared<TextureImage>(TextureImage{
+                "card_atlas", width, height, {}, std::vector<unsigned char>(size_t(width) * height * 4), "RGBA"});
+            atlasSources = {};
+        }
+        bool dirty = false;
+        auto start = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+            auto const& image = scene.paint[slots[i].paintIndex].image;
+            if (atlasSources[i].lock() == image) continue;
+            for (unsigned row = 0; row < h; ++row) {
+                auto offset = ((i / cols * h + row) * width + i % cols * w) * 4;
+                std::memcpy(atlasPixels->rgba.data() + offset, image->rgba.data() + size_t(row) * w * 4, w * 4);
+            }
+            atlasSources[i] = image;
+            dirty = true;
+        }
+        if (!dirty && liveImage(cardAtlas, group)) {
+            atlasValid = true;
+            return true;
+        }
+        cardAtlas.owner
+            .reset(); // Same CPU buffer, new pixels. Force the resident texture to consume the changed tiles.
+        if (!resolveImageTexture(atlasPixels, group, atlasSlot)) return false;
+        atlasValid = true;
+        ++cardAtlasUploads;
+        cardAtlasUploadUs += elapsedUs(start);
+        return true;
     }
 
     void pruneImageTextures(bool all = false) {
@@ -421,6 +472,7 @@ struct NativeYsmUi::Impl {
         imageSlots.clear();
         cardSlotAt.clear();
         imageSlotsGroup.reset();
+        releaseImage(cardAtlas); atlasPixels.reset(); atlasSources={};
         for (auto& entry : cardTextures) releaseImage(entry);
         pruneImageTextures(true);
     }
@@ -813,6 +865,9 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                 impl->imageSlotsGroup = group;
                 ++impl->frameStats.paintScans;impl->frameStats.paintItemsScanned+=scene.paint.size();
             }
+            bool useCardAtlas=false;
+            try { useCardAtlas=impl->prepareCardAtlas(scene,group,rebuildSlots || scene.cardFrameRevision!=impl->drawnCardRevision); }
+            catch (std::exception const&) { Impl::releaseImage(impl->cardAtlas); }
             auto const catalogPage = impl->ui.currentPage() == YsmUi::Page::Models;
             auto const sampleCatalog = catalogPage && !impl->frameDiagnostics.empty() &&
                 impl->catalogImageReport.due(std::chrono::steady_clock::now());
@@ -836,6 +891,26 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
 
                 // Bedrock binds one texture per flush; uploading a new image can also change that binding.
                 int cardSlot = impl->cardSlotAt[index];
+                if (cardSlot >= 0 && useCardAtlas) {
+                    bool tile = bool(scene.cardFrames[cardSlot].tiles);
+                    unsigned cols = tile ? 2 : 5;
+                    auto const& uv = paint.uv;
+                    float yScale = tile ? 1.f : 180.f / 140.f;
+                    auto const& texture = impl->cardAtlas.texture;
+                    if (pendingTexture != texture.get()) flushBatch();
+                    context.drawImage(*texture->mClientTexture, {paint.rect.x, paint.rect.y},
+                                      {paint.rect.w, paint.rect.h},
+                                      {(cardSlot % cols + uv[0]) / cols, (cardSlot / cols + uv[1] * yScale) / 2},
+                                      {(uv[2] - uv[0]) / cols, (uv[3] - uv[1]) * yScale / 2}, false);
+                    ++impl->frameStats.imageDraws;
+                    pendingTexture = texture.get();
+                    if (sampleCatalog)
+                        catalogImages.push_back({{"path", paint.image->path},
+                                                 {"size", {paint.image->width, paint.image->height}},
+                                                 {"rect", {paint.rect.x, paint.rect.y, paint.rect.w, paint.rect.h}},
+                                                 {"submitted", true}});
+                    continue;
+                }
                 bool frameChanged = cardSlot < 0 || rebuildSlots || scene.cardFrameRevision != impl->drawnCardRevision;
                 auto const& entry = cardSlot >= 0 ? impl->cardTextures.at(cardSlot) : impl->imageTextures[paint.image.get()];
                 if (!resolved.texture || resolved.texture != entry.texture || (frameChanged && resolved.image != paint.image) || !Impl::liveImage(entry, group)) {
@@ -1074,7 +1149,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
             auto workerStats = impl->previewWorkerStats;
             auto work = impl->previewWorker->submit([renderer, clip=scene.previewClip, camera=scene.previewCamera,
                 textureIndex, time, jobNative, pose=std::move(pose), shoulders=std::move(shoulders), jobWidth, jobHeight, jobAspect,
-                prime=impl->primeCandidate, workerStats, menuPreview=!liveMode, modelsPage, captureGrips](std::unique_ptr<PreviewDepthRenderer>& gpu) -> Impl::PreviewWorkerFrame {
+                scanBounds=!impl->frameDiagnostics.empty() || !impl->diagnostics.empty(), prime=impl->primeCandidate, workerStats, menuPreview=!liveMode, modelsPage, captureGrips](std::unique_ptr<PreviewDepthRenderer>& gpu) -> Impl::PreviewWorkerFrame {
                 auto const jobStart = std::chrono::steady_clock::now();
                 Impl::PreviewWorkerFrame frame;
                 frame.native = jobNative;
@@ -1082,14 +1157,22 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                     if (!modelsPage && prime && !pose) renderer->samplePose(clip, 0, textureIndex);
                     if (!gpu) gpu = std::make_unique<PreviewDepthRenderer>();
                     auto const meshStart = std::chrono::steady_clock::now();
-                    auto mesh = modelsPage ? renderer->meshInLibrary(clip, time, camera, textureIndex)
-                        : renderer->meshInFrame(clip, time, camera, textureIndex, jobAspect, pose.get());
-                    if (!modelsPage && menuPreview) ui::applyJavaPreviewFraming(mesh, camera.zoom);
+                    PreviewRigDraw draw;
+                    PreviewMesh mesh;
+                    if (!pose) {
+                        draw = modelsPage ? renderer->libraryRigDraw(clip, time, camera, textureIndex)
+                                          : renderer->frameRigDraw(clip, time, camera, textureIndex, jobAspect,
+                                                                   menuPreview);
+                        frame.vertices = draw.geometry->vertices.size();
+                    } else {
+                        mesh = renderer->meshInFrame(clip, time, camera, textureIndex, jobAspect, pose.get());
+                        if (menuPreview) ui::applyJavaPreviewFraming(mesh, camera.zoom);
+                        frame.vertices = mesh.vertices.size();
+                    }
                     workerStats->mesh(elapsedUs(meshStart));
-                    frame.vertices = mesh.vertices.size();
                     frame.poseDigest = pose ? ModelPreview::poseDigest(pose->bones, pose->visuals) : renderer->sampledPoseDigest();
                     auto const offscreenStart = std::chrono::steady_clock::now();
-                    frame.bitmap = gpu->render(mesh, jobWidth, jobHeight);
+                    frame.bitmap = pose ? gpu->render(mesh,jobWidth,jobHeight) : gpu->renderRigged(draw,jobWidth,jobHeight);
                     workerStats->offscreen(elapsedUs(offscreenStart));
                 } else {
                     auto const rasterStart = std::chrono::steady_clock::now();
@@ -1104,7 +1187,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                 frame.rtWidth = static_cast<unsigned>(frame.bitmap.width);
                 frame.rtHeight = static_cast<unsigned>(frame.bitmap.height);
                 int minX = static_cast<int>(frame.bitmap.width), minY = static_cast<int>(frame.bitmap.height), maxX = -1, maxY = -1;
-                for (std::size_t y = 0; y < frame.bitmap.height; ++y) {
+                if (scanBounds) for (std::size_t y = 0; y < frame.bitmap.height; ++y) {
                     for (std::size_t x = 0; x < frame.bitmap.width; ++x) {
                         if (!frame.bitmap.rgba[(y * frame.bitmap.width + x) * 4 + 3]) continue;
                         ++frame.modelPixels;
@@ -1113,6 +1196,10 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                         minY = std::min(minY, static_cast<int>(y));
                         maxY = std::max(maxY, static_cast<int>(y));
                     }
+                }
+                if (!scanBounds && captureGrips) {
+                    for (size_t a=3;a<frame.bitmap.rgba.size();a+=4)
+                        if (frame.bitmap.rgba[a]) { frame.modelPixels=1; break; }
                 }
                 if (maxX >= 0) frame.modelBBox = {minX, minY, maxX + 1, maxY + 1};
                 workerStats->busy(elapsedUs(jobStart));
@@ -1306,6 +1393,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
         auto const window=impl->frameStats.minus(impl->reportedStats);
         try {
             Json report{{"session",impl->menuSession}, {"card_animator", UiCardAnimator::instance().diagnostics()},
+                {"card_atlas_uploads",impl->cardAtlasUploads},{"card_atlas_upload_us",impl->cardAtlasUploadUs},
                 {"totals",{{"frames",impl->frameStats.frames},{"scene_changes",impl->frameStats.sceneChanges},
                     {"mesh_rebuilds",impl->frameStats.meshBuilds},{"mesh_cache_hits",impl->frameStats.meshCacheHits},
                     {"atlas_rebuilds",impl->frameStats.atlasBuilds},{"atlas_uploads",impl->frameStats.atlasUploads},

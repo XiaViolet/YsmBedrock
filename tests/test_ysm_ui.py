@@ -22,6 +22,31 @@ def run(mode, value):
     return json.loads(result.stdout)
 
 
+def rig_fixture(root, mesh=False, hidden=False, translucent=False):
+    root.mkdir(exist_ok=True)
+    bone = dict(name='root')
+    if mesh:
+        points, uvs, polys = [], [[0,0],[1,0],[0,1]], []
+        for i in range(15000):
+            x, y, z = (i % 100) * .12 - 6, (i // 100) * .13, (i % 17) * .02
+            j = len(points)
+            points.extend([[x,y,z],[x+.14,y+.18,z+.04],[x+.16,y,z]])
+            polys.append([[j,0,0],[j+1,0,1],[j+2,0,2]])
+        bone['poly_mesh'] = dict(normalized_uvs=True, positions=points, normals=[[0,0,1]], uvs=uvs, polys=polys)
+    else:
+        bone['cubes'] = [dict(origin=[i%40*.3-6, (i//40)*.32, i%7*.15],size=[.34,.38,.45],uv=[0,0])
+                         for i in range(2400)]
+    geo = {'minecraft:geometry':[dict(description=dict(texture_width=2,texture_height=2),bones=[bone])]}
+    manifest = dict(spec=2, properties=dict(preview_animation='idle'), files=dict(player=dict(
+        model=dict(main='geo.json',arm='geo.json'), animation=dict(main='anim.json'),texture=['skin.png'])))
+    anim = dict(loop='hold_on_last_frame' if translucent else True,animation_length=1,bones=dict(root=dict(
+        scale=0 if hidden else [1,.9,1.2], rotation={'0':[0,-30,0],'1':[0,85,0]})))
+    for name, doc in [('geo.json',geo),('ysm.json',manifest),('anim.json',dict(animations=dict(idle=anim)))]:
+        (root/name).write_text(json.dumps(doc))
+    (root/'skin.png').write_bytes(png(rgba=(220,80,40,160 if translucent else 255)))
+    return root
+
+
 class UiTests(unittest.TestCase):
     def test_wearer_form_snapshot_restores_face_scalars_without_rerunning_labels(self):
         forms = [dict(type="radio", value="v.pants_change8", labels={"smile": "v.pants_change8=4;v.t8=6;v.roaming.other=9"}),
@@ -746,6 +771,46 @@ class UiTests(unittest.TestCase):
                     else:
                         self.assertEqual(frames[-1]['rgba'], frames[0]['rgba'])
                         self.assertTrue(frames[-1]['reused'])
+
+    def test_rigged_gpu_pixels_and_immutable_buffers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            mesh=rig_fixture(root/'poly',mesh=True,translucent=True)
+            hidden=rig_fixture(root/'hidden',hidden=True)
+            for path in (PROJECT/'assets/ysm-wine-fox.zip',PROJECT/'assets/ysm-magical-wine-fox.zip',mesh,hidden):
+                with self.subTest(model=path.name):
+                    opts=dict(events=[],compare_rig=True)
+                    r=json.loads(subprocess.check_output([EXE,'--catalog-frames',path,json.dumps(opts)],timeout=40))
+                    self.assertEqual((r['geometry_uploads'],r['skin_uploads']),(1,1))
+                    for frame in r['comparison']+r['batch_comparison']+r['library_comparison']:
+                        self.assertEqual(frame['visible']==0,path==hidden)
+                        self.assertLessEqual(frame['mask_errors'],max(1,frame['visible']*.001))
+                        self.assertLess(frame['mae'],1.0)
+
+    def test_rigged_high_face_time_and_ten_card_scheduling(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            cubes=rig_fixture(root/'cubes')
+            mesh=rig_fixture(root/'mesh',mesh=True)
+            for path in (cubes,mesh):
+                r=json.loads(subprocess.check_output([EXE,'--catalog-frames',path,
+                    json.dumps(dict(events=[],bench_frames=50))],timeout=30))
+                self.assertLess(r['median_ms'],2.0,path)
+            sources=[cubes.name]
+            for i in range(1,10):
+                sources.append(shutil.copytree(cubes,root/f'home{i}').name)
+            opts=dict(events=[],home_sources=sources,card_rates=[60,8],settle_ms=1600,load_while_playing=sources[:6])
+            r=json.loads(subprocess.check_output([EXE,'--catalog-frames',cubes,json.dumps(opts)],timeout=40))
+            regular,limited=r['card_rates']
+            self.assertGreaterEqual(regular[0],40,regular)
+            self.assertGreaterEqual(min(regular[1:]),22,regular)
+            self.assertTrue(all(5<=f<=8 for f in limited),limited)
+            self.assertEqual(r['rate_diagnostics'][0]['active'],10)
+            load=r['loading_test']
+            self.assertGreater(load['warm_updates'],0,load)
+            self.assertTrue(1<=load['peak']<=3,load)
+            self.assertEqual(load['final']['active'],7)
 
     def test_visible_texture_worker_animates_then_releases_page(self):
         builder = library_tests.ModelLibraryTests()

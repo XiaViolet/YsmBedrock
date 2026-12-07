@@ -1274,6 +1274,63 @@ int wmain(int argc, wchar_t** argv) {
                 result["frames"].push_back({{"pixels", visible}, {"rgba", digest(image)}});
                 if (options.value("skip_static", false)) result["frames"].back()["reused"] = reused;
             }
+            if (options.value("compare_rig", false)) {
+                ysm::PreviewDepthRenderer compare;
+                auto oldLibrary = actor.forkForCard(), newLibrary = actor.forkForCard();
+                for (int i = 0; i < 20; ++i) {
+                    auto pose = actor.catalogPose(pack.selectedTexture, i * .1, false, -1, -1, -1);
+                    auto draw = actor.catalogRigDraw(pack.selectedTexture, pose);
+                    auto ref = renderer.render(actor.meshInCatalogCard(pack.selectedTexture, pose), 104, 140);
+                    auto image = compare.renderRigged(draw, 104, 140);
+                    auto hidden = draw;
+                    for (auto& bone : hidden.bones) bone.flags |= 1;
+                    std::array batch{draw, hidden, draw};
+                    auto both = compare.renderRiggedBatch(batch, 104, 140);
+                    auto difference = [&](ysm::TextureImage const& candidate) {
+                        double error = 0;
+                        unsigned visible = 0, mask = 0;
+                        for (size_t j = 0; j < ref.rgba.size(); j += 4) {
+                            int a = ref.rgba[j + 3], b = candidate.rgba[j + 3];
+                            visible += bool(a || b);
+                            mask += bool(a) != bool(b);
+                            for (int c = 0; c < 3; ++c)
+                                error += std::abs(ref.rgba[j + c] * a - candidate.rgba[j + c] * b) / 255.;
+                            error += std::abs(a - b);
+                        }
+                        return ysm::Json{{"visible", visible},
+                                         {"mask_errors", mask},
+                                         {"mae", error / (4 * std::max(1u, visible))}};
+                    };
+                    result["comparison"].push_back(difference(image));
+                    for (auto tile : {0, 2}) result["batch_comparison"].push_back(difference(both[tile]));
+                    if (std::any_of(both[1].rgba.begin(), both[1].rgba.end(), [](auto c) { return c != 0; }))
+                        throw std::runtime_error("Visible rig crossed into hidden atlas slot");
+                    ysm::PreviewCamera camera;
+                    camera.headYaw = 12;
+                    camera.headPitch = -7;
+                    ref = renderer.render(oldLibrary->meshInLibrary("idle", i * .1, camera, pack.selectedTexture),
+                                          144, 171);
+                    auto library = compare.renderRigged(
+                        newLibrary->libraryRigDraw("idle", i * .1, camera, pack.selectedTexture), 144, 171);
+                    result["library_comparison"].push_back(difference(library));
+                }
+                result["geometry_uploads"] = compare.geometryUploadCount();
+                result["skin_uploads"] = compare.skinUploadCount();
+            }
+            if (auto count = options.value("bench_frames", 0); count > 0) {
+                std::vector<double> times;
+                for (int i = -5; i < count; ++i) {
+                    auto start = std::chrono::steady_clock::now();
+                    auto pose = actor.catalogPose(pack.selectedTexture, (i + 5) / 60., false, -1, -1, -1);
+                    renderer.renderRigged(actor.catalogRigDraw(pack.selectedTexture, pose), 104, 140);
+                    if (i >= 0)
+                        times.push_back(
+                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                                .count());
+                }
+                std::sort(times.begin(), times.end());
+                result["median_ms"] = times[times.size() / 2];
+            }
             if (options.value("skin_cache", false)) {
                 auto mesh = actor.catalogFrame(pack.selectedTexture, 0., true, -1, -1, -1);
                 auto skin = mesh.skin;
@@ -1296,11 +1353,23 @@ int wmain(int argc, wchar_t** argv) {
                 auto model = std::make_shared<ysm::ModelPreview>(pack);
                 auto& worker = ysm::UiCardAnimator::instance();
                 std::vector<ysm::UiCardAnimator::Card> cards;
-                for (int i = 0; i < 5; ++i) cards.push_back({std::to_string(i), 0, model, i == 0});
+                if (options.contains("home_sources")) {
+                    for (auto const& source : options["home_sources"]) {
+                        ysm::UiCardAnimator::Card c;
+                        c.source = source.get<std::string>();
+                        c.hover = cards.empty();
+                        cards.push_back(std::move(c));
+                    }
+                } else {
+                    for (int i = 0; i < options.value("card_count", 5); ++i)
+                        cards.push_back({std::to_string(i), 0, model, i == 0});
+                }
                 for (int cap : *rates) {
-                    worker.show(cards, 1, {}, cap);
+                    worker.show(cards, 1, path.parent_path(),cap);
                     std::vector<std::shared_ptr<ysm::TextureImage const>> seen(cards.size());
                     std::vector<int> counts(cards.size());
+                    std::this_thread::sleep_for(std::chrono::milliseconds(options.value("settle_ms", 0)));
+                    for (std::size_t i = 0; i < cards.size(); ++i) seen[i] = worker.image(cards[i]);
                     auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
                     while (std::chrono::steady_clock::now() < end) {
                         for (std::size_t i = 0; i < cards.size(); ++i) {
@@ -1309,9 +1378,39 @@ int wmain(int argc, wchar_t** argv) {
                         }
                         std::this_thread::sleep_for(std::chrono::milliseconds(2));
                     }
+                    result["rate_diagnostics"].push_back(worker.diagnostics());
                     worker.show({}, 1);
                     result["card_rates"].push_back(counts);
                 }
+            }
+            if (auto cold = options.find("load_while_playing"); cold != options.end()) {
+                auto model = std::make_shared<ysm::ModelPreview>(pack);
+                auto& worker = ysm::UiCardAnimator::instance();
+                ysm::UiCardAnimator::Card warm{"warm", 0, model, true};
+                auto end = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+                worker.show({warm}, 1, path.parent_path());
+                while (!worker.image(warm) && std::chrono::steady_clock::now() < end)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                auto previous = worker.image(warm);
+                std::vector<ysm::UiCardAnimator::Card> cards{warm};
+                for (auto const& source : *cold) cards.push_back({source.get<std::string>()});
+                worker.show(cards, 1, path.parent_path());
+                unsigned updates = 0, peak = 0;
+                bool sawLoading = false;
+                while (std::chrono::steady_clock::now() < end) {
+                    auto stats = worker.diagnostics();
+                    auto loading = stats.at("loading").get<unsigned>();
+                    peak = std::max(loading, peak);
+                    auto image = worker.image(warm);
+                    if (loading && image && image != previous) ++updates;
+                    previous = std::move(image);
+                    sawLoading |= loading != 0;
+                    if (sawLoading && stats.at("active") == cards.size()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                result["loading_test"] = {
+                    {"warm_updates", updates}, {"peak", peak}, {"final", worker.diagnostics()}};
+                worker.show({}, 1);
             }
             if (liveModel || options.value("live_tiles", false)) {
                 auto& worker = ysm::UiCardAnimator::instance();
