@@ -181,13 +181,16 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
     nextData.mSkinImage->mAlphaUsage = mce::AlphaUsage::Transparent;
     bool fullSizeValid = next->isValid();
     phase("serialize_ms", serializeStarted);
-    auto trace = Json{{"incoming_id", nextData.mId}, {"full_id", nextData.mFullId},
+    bool const diagnose = skinDiagnosticsWanted();
+    Json trace;
+    if (diagnose) trace = Json{{"incoming_id", nextData.mId}, {"full_id", nextData.mFullId},
         {"geometry", nextData.mDefaultGeometryName}, {"resource_patch", nextData.mResourcePatch},
         {"image_width", nextData.mSkinImage->mWidth}, {"image_height", nextData.mSkinImage->mHeight},
         {"image_depth", nextData.mSkinImage->mDepth}, {"image_bytes", nextData.mSkinImage->mImageBytes.size()},
         {"skin_valid", fullSizeValid}};
-    auto diagnostics = paths::diagnostics(ll::mod::NativeMod::current()->getModDir()) / "skin-diagnostics.json";
-    if (skinDiagnosticsWanted()) std::ofstream(diagnostics) << trace.dump(2);
+    std::filesystem::path diagnostics;
+    if (diagnose) diagnostics = paths::diagnostics(ll::mod::NativeMod::current()->getModDir()) / "skin-diagnostics.json";
+    if (diagnose) std::ofstream(diagnostics) << trace.dump(2);
     if (!fullSizeValid) {
         mce::Image reduced(128, 128, 1, mce::ImageFormat::RGBA8Unorm, mce::ImageUsage::SRGB);
         reduced.mAlphaUsage = mce::AlphaUsage::Transparent;
@@ -208,14 +211,16 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
         trial->setFullId(reducedId);
         trial->setProfileHash(reducedId);
         bool reducedValid = trial->isValid();
-        trace["trial_128_valid"] = reducedValid;
+        if (diagnose) trace["trial_128_valid"] = reducedValid;
         if (reducedValid) {
             next = std::move(trial);
             reducedTransport.emplace(std::move(reduced));
-            trace["skin_transport_texture_size"] = 128;
-            trace["reused_serialized_geometry"] = reuseGeometry;
+            if (diagnose) {
+                trace["skin_transport_texture_size"] = 128;
+                trace["reused_serialized_geometry"] = reuseGeometry;
+            }
         }
-        if (skinDiagnosticsWanted()) std::ofstream(diagnostics) << trace.dump(2);
+        if (diagnose) std::ofstream(diagnostics) << trace.dump(2);
         if (!reducedValid) throw std::runtime_error("Game rejected serialized skin; see skin-diagnostics.json");
     }
     auto nextId = *next->mSkinImpl->mObject.mId;
@@ -241,7 +246,7 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
     nextBinding->addonHands = NativeAddonHands::publish(geometryName, *next);
     nextBinding->addonHands->setSkinColor(nextSet.color);
     phase("addon_hands_ms", handsStarted);
-    trace["reused_owner_upload"] = reused;
+    if (diagnose) trace["reused_owner_upload"] = reused;
     auto oldActive = active;
     auto oldImage = std::move(renderImage);
     auto oldResources = std::move(resources);
@@ -287,20 +292,23 @@ void SkinRuntime::apply(IClientInstance& client, Player& player, ModelPack const
     }
     activeKey = std::move(key);
     if (oldActive) ClientSkinSystem::remove(client, oldId);
-    if (player.mSkin) trace["player_skin_id"] = player.mSkin->mSkinImpl->mObject.mId;
-    trace["skin_initialized"] = ClientSkinSystem::isAnySkinOfNameInitialized(client, *next->mSkinImpl->mObject.mId);
-    trace["transport_image_width"] = transportImage->mWidth;
-    trace["native_geometry_parse_count"] = parseCount;
-    trace["prepared_geometry_parse_ms"] = prepared ? prepared->parseMs : 0.;
-    trace["native_geometry_parse_ms"] = std::chrono::duration<double, std::milli>(parseTime).count();
-    trace["render_image_width"] = renderImage->mWidth;
-    trace["texture_name"] = pack.currentTexture().name;
-    trace["texture_set_layers"] = uploadedTexture.color->mTextureSetDescription->mLayerInfo->size();
-    trace["material_layout"] = !uploadedTexture.material ? "none" : uploadedTexture.hasSubsurfaceChannel ? "MERS" : "MER";
-    trace["pbr_normal_uploaded"] = static_cast<bool>(uploadedTexture.normal);
-    trace["pbr_material_uploaded"] = static_cast<bool>(uploadedTexture.material);
-    if (skinDiagnosticsWanted()) std::ofstream(diagnostics) << trace.dump(2);
+    if (diagnose) {
+        if (player.mSkin) trace["player_skin_id"] = player.mSkin->mSkinImpl->mObject.mId;
+        trace["skin_initialized"] = ClientSkinSystem::isAnySkinOfNameInitialized(client, *next->mSkinImpl->mObject.mId);
+        trace["transport_image_width"] = transportImage->mWidth;
+        trace["native_geometry_parse_count"] = parseCount;
+        trace["prepared_geometry_parse_ms"] = prepared ? prepared->parseMs : 0.;
+        trace["native_geometry_parse_ms"] = std::chrono::duration<double, std::milli>(parseTime).count();
+        trace["render_image_width"] = renderImage->mWidth;
+        trace["texture_name"] = pack.currentTexture().name;
+        trace["texture_set_layers"] = uploadedTexture.color->mTextureSetDescription->mLayerInfo->size();
+        trace["material_layout"] = !uploadedTexture.material ? "none" : uploadedTexture.hasSubsurfaceChannel ? "MERS" : "MER";
+        trace["pbr_normal_uploaded"] = static_cast<bool>(uploadedTexture.normal);
+        trace["pbr_material_uploaded"] = static_cast<bool>(uploadedTexture.material);
+        std::ofstream(diagnostics) << trace.dump(2);
+    }
     applied = std::move(next);
+    refreshBudget.published();
 }
 
 bool SkinRuntime::updateRenderTexture(IClientInstance& client, ClientSkinInfoData& skin, SerializedSkinRef const& serialized) {
@@ -333,8 +341,9 @@ bool SkinRuntime::updateRenderTexture(IClientInstance& client, ClientSkinInfoDat
     return true;
 }
 
-bool SkinRuntime::refreshIfReplaced(IClientInstance& client, Player& player) {
-    if (!active || !applied || !player.mSkin || *player.mSkin->mSkinImpl->mObject.mId == renderId) return false;
+bool SkinRuntime::refreshIfReplaced(IClientInstance& client, Player& player, std::uint64_t frame) {
+    if (!active || !applied || !player.mSkin) return false;
+    if (!refreshBudget.allow(frame, *player.mSkin->mSkinImpl->mObject.mId != renderId)) return false;
 
     if (!player.mSkin->mSkinImpl->mObject.mId->starts_with("ysm.client."))
         *original = *player.mSkin;
@@ -380,6 +389,7 @@ void SkinRuntime::reset() {
     textureBinding.store({}, std::memory_order_release);
     active = false;
     applied.reset();
+    refreshBudget = {};
     original.reset();
     renderImage.reset();
     uploadedTexture = {};

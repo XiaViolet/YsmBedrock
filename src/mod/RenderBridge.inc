@@ -41,8 +41,9 @@ void Mod::updateRenderTexture(ClientSkinInfoData& skin, SerializedSkinRef const&
     try {
         if (auto client = ll::service::getClientInstance()) {
             relay.updateTexture(*client, skin, serialized);
-            runtime.updateRenderTexture(*client, skin, serialized);
-            animation.setRenderTexture(runtime.renderTexture(), runtime.textureName());
+            // Always bind the engine's skin/PBR handles. The active publisher owns the single animation update.
+            if (runtime.updateRenderTexture(*client, skin, serialized) && skinPublishDepth.load() == 0)
+                animation.setRenderTexture(runtime.renderTexture(), runtime.textureName());
         }
     } catch (std::exception const& error) { self->getLogger().warn("Using fallback skin texture: {}", error.what()); }
 }
@@ -177,7 +178,7 @@ void Mod::prepareAnimationForRender(ActorRenderData& data, AnimationComponent& c
     if (data.mActor && data.mActor->isPlayer() && !data.mIsInUI) observeShoulderPassengers(*data.mActor, targetResources, relay.shoulderSeats(*data.mActor));
     relay.prepareForRender(data, component);
     if (targetRenderingEnabled) targetResources.prepareFrame(*component.mRenderParams,
-        paths::diagnostics(self->getModDir()) / "target-render-probe-status.json");
+        debugOverlay ? paths::diagnostics(self->getModDir()) / "target-render-probe-status.json" : std::filesystem::path{});
     if (debugOverlay && runtime.isActive() && lastPlayer && (data.mIsInUI || UiRenderContextTracker::isActive()) && uiRenderContexts.size() < 8) {
         uiRenderContexts.push_back({{"same_actor", data.mActor == lastPlayer},
             {"native_ui_flag", static_cast<bool>(data.mIsInUI)}, {"ui_context", UiRenderContextTracker::isActive()},

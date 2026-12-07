@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ModelPack.h"
+#include "ModelTypes.h"
 #include <string>
 
 namespace ysm::ui {

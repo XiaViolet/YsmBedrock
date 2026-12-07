@@ -97,7 +97,7 @@ bool Mod::drawTarget(ActorRenderer& original, BaseActorRenderContext& context, A
 }
 
 void Mod::probeActorRenderer(Actor& actor, std::shared_ptr<ActorRenderer> const& renderer) {
-    if (!targetRenderingEnabled || !renderer || targetRendererTypes.size() >= 32) return;
+    if (!debugOverlay || !targetRenderingEnabled || !renderer || targetRendererTypes.size() >= 32) return;
     auto id = actor.getActorIdentifier().mCanonicalName->getString();
     if (!targetRendererTypes.insert(id).second) return;
     auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(L"Minecraft.Windows.exe"));

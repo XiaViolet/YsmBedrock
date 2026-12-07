@@ -5,7 +5,7 @@
 #include <string_view>
 #include <vector>
 #include <memory>
-#include <nlohmann/json.hpp>
+#include "ModelTypes.h"
 #include "ImageCodec.h"
 #include "PbrChannels.h"
 #include "ModelAudio.h"
@@ -17,7 +17,6 @@ namespace ysm {
 void setBackgroundParsingAllowed(bool allowed);
 bool backgroundParsingAllowed();
 
-using Json = nlohmann::ordered_json;
 void validateGeometry(Json const& document, std::size_t& boneCount, std::size_t& cubeCount);
 std::string modelLocale(std::string locale);
 Json modelLanguage(Json const& languages, std::string_view locale);
@@ -25,8 +24,6 @@ struct ModelTexture {
     std::string name;
     std::shared_ptr<TextureImage const> uv, normal, specular;
 };
-enum class ReplacedModelKind { Vehicle, Projectile };
-std::string_view replacedModelKindName(ReplacedModelKind kind);
 struct ReplacedModelTarget {
     std::string id;
     ReplacedModelKind kind = ReplacedModelKind::Projectile;

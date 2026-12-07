@@ -1,7 +1,9 @@
 #pragma once
 
-#include "ModelPreview.h"
-#include "ui/UiScene.h"
+#include "PreviewTypes.h"
+#include "ui/UiTypes.h"
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 #include <algorithm>
 #include <cmath>
 
@@ -21,7 +23,7 @@ inline constexpr float javaPreviewMaxFill = .95f;
 inline void applyJavaPreviewFraming(PreviewMesh& mesh, float zoom = 1.f) {
     if (mesh.vertices.empty()) return;
     float const scale = std::isfinite(zoom) && zoom > 0.f ? zoom : 1.f;
-    float const current = ModelPreview::FrameFill * scale;
+    float const current = previewFrameFill * scale;
     float const target = std::min(javaPreviewFill * scale, javaPreviewMaxFill);
     if (!(current > 0.f)) return;
     float const k = target / current;

@@ -8,7 +8,7 @@
 #include "Molang.h"
 #include "LegacyBundle.h"
 #include "JavaVanillaInputs.h"
-#include "mod/ModelWarnings.h"
+#include "ModelWarningSink.h"
 #include <algorithm>
 #include <fstream>
 #include <map>

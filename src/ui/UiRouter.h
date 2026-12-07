@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ui/UiScene.h"
+#include "ui/UiTypes.h"
 #include <string>
 #include <vector>
 

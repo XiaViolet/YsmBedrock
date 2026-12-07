@@ -174,6 +174,8 @@ struct Mod {
     bool cardPrewarmed = false;
     AnimationRuntime::Prepared startupAnimation;
     SkinRuntime runtime;
+    std::atomic_uint skinPublishDepth{0};
+    std::atomic_uint64_t skinFrame{0};
     AnimationRuntime animation;
     NativeModelRelay relay;
     std::shared_ptr<NativeReplacedResources> targetStorage = std::make_shared<NativeReplacedResources>();
@@ -198,7 +200,7 @@ struct Mod {
     NativeYsmUi ui;
     Json uiSettings = YsmUi::defaultSettings();
     std::optional<std::chrono::steady_clock::time_point> settingsSaveAt;
-    bool debugOverlay = false;
+    std::atomic_bool debugOverlay{false};
     std::atomic<bool> arkeShaderEnabled{false};
     std::chrono::steady_clock::time_point nextArkeCheck{};
     void refreshArkeShader() {

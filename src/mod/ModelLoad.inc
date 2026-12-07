@@ -10,7 +10,10 @@ void Mod::cycleTexture(IClientInstance& client, Player& player, std::string cons
     else if (!pack->selectTexture(selected)) throw std::runtime_error("Unknown UI texture");
     try {
         if (runtime.isActive()) {
-            runtime.apply(client, player, *pack, {}, animation.skinGeometry());
+            {
+                ScopedSkinPublish publish(skinPublishDepth);
+                runtime.apply(client, player, *pack, {}, animation.skinGeometry());
+            }
             animation.setRenderTexture(runtime.renderTexture(), runtime.textureName());
             animation.attach(player);
         }
@@ -191,10 +194,10 @@ void Mod::publishModel(IClientInstance& client, Player& player, std::shared_ptr<
             animation.swap(previous);
             swapped = true;
             animation.setHostInputs(input.keys.glfwKeys(), client.getTopScreenName() == "hud_screen", input.modVersions);
-            animation.attach(player);
         }
         {
             [[maybe_unused]] auto scope = loadprofile::Scope("apply", "skin_apply_ms");
+            ScopedSkinPublish publish(skinPublishDepth);
             runtime.apply(client, player, incoming, {}, animation.skinGeometry(), {}, std::move(skin));
         }
         publishedSkin = true;
@@ -206,7 +209,6 @@ void Mod::publishModel(IClientInstance& client, Player& player, std::shared_ptr<
         roaming.activate(std::move(restore));
         if (targetRenderingEnabled) {
             [[maybe_unused]] auto scope = loadprofile::Scope("apply", "targets_ms");
-            targetResources.observeMount(player);
             targetResources.updateOwner(player.getOrCreateUniqueID().rawID, source, animation.roamingSnapshot());
             targetResources.observeMount(player);
         }
@@ -216,6 +218,7 @@ void Mod::publishModel(IClientInstance& client, Player& player, std::shared_ptr<
     } catch (...) {
         if (publishedSkin) {
             try {
+                ScopedSkinPublish publish(skinPublishDepth);
                 if (wasActive && pack) runtime.apply(client, player, *pack, {}, previous.skinGeometry());
                 else runtime.restore(client, player);
             } catch (...) { runtime.reset(); }

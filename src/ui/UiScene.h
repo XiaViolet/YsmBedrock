@@ -1,11 +1,8 @@
 #pragma once
+#include "ModelTypes.h"
+#include "PreviewTypes.h"
+#include "ui/UiTypes.h"
 #include <array>
-#include <memory>
-
-namespace ysm { struct TextureImage; }
-
-#include "ModelPack.h"
-#include "ModelPreview.h"
 #include "UiIcons.h"
 #include <cstdint>
 #include <memory>
@@ -14,10 +11,7 @@ namespace ysm { struct TextureImage; }
 #include <vector>
 
 namespace ysm {
-struct UiRect {
-    float x = 0, y = 0, w = 0, h = 0;
-    bool contains(float px, float py) const { return px >= x && py >= y && px < x+w && py < y+h; }
-};
+class ModelPreview;
 
 struct UiPaint {
     UiRect rect;

@@ -3,6 +3,7 @@
 #include "HandSlotBinding.h"
 #include "ShieldBlockReaction.h"
 #include "IndexedBodyPose.h"
+#include "SkinPublication.h"
 
 #include <algorithm>
 #include <array>
@@ -182,7 +183,37 @@ void addonReloadArmFaces() {
     require(current == original && previous == originalPrevious, "a later draw must see both original palettes");
 }
 
+void skinPublication() {
+    std::atomic_uint depth{0};
+    {
+        ScopedSkinPublish outer(depth);
+        struct Rollback {};
+        try {
+            ScopedSkinPublish nested(depth);
+            require(depth == 2, "nested skin publication");
+            throw Rollback{};
+        } catch (Rollback const&) {}
+        require(depth == 1, "rollback preserves outer publisher");
+    }
+    require(depth == 0, "normal texture callbacks resume");
+
+    SkinRefreshBudget local, peer;
+    for (unsigned frame = 0; frame < SkinRefreshBudget::maxConsecutive; ++frame) {
+        require(local.allow(frame, true), "first overwrite in frame");
+        require(!local.allow(frame, false) && !local.allow(frame, true), "callback cannot rearm same frame");
+    }
+    require(!local.allow(100, true) && !local.allow(101, true), "persistent overwrites are bounded");
+    require(peer.allow(101, true), "independent peer budget");
+    require(!local.allow(102, false) && local.allow(103, true), "stable skin rearms budget");
+    local.published();
+    require(!local.allow(103, true) && local.allow(104, true), "republish respects the frame limit");
+    for (unsigned n = 1; n < SkinRefreshBudget::maxConsecutive; ++n)
+        require(local.allow(104 + n, true), "fresh skin has a full consecutive budget");
+    require(!local.allow(200, true), "new skin is still bounded");
+}
+
 int main() {
+    skinPublication();
     ShieldBlockReaction reaction;
     require(!reaction.sample(100, false, 75, 0), "old shield hit is not replayed");
     require(reaction.sample(101, true, 112, 0), "blocked hit");

@@ -1,5 +1,7 @@
 #pragma once
-#include "ModelPack.h"
+#include "ModelTypes.h"
+#include <string>
+#include <vector>
 
 namespace ysm {
 

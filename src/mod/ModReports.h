@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ModPaths.h"
+#include "ModelTypes.h"
 #include "ll/api/mod/NativeMod.h"
 #include <filesystem>
 #include <fstream>

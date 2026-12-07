@@ -12,6 +12,7 @@ void Mod::status(std::string const& stage) {
 }
 
 void Mod::geometryStatus(ClientSkin const& skin, SerializedSkinRef const& serialized) {
+    if (!debugOverlay) return;
     Json report = {{"initialized", skin.mInitialized}, {"loading", skin.mIsLoadingGeometry},
         {"valid_texture", skin.mSkinInfoData->mValid},
         {"full_id", serialized.mSkinImpl->mObject.mFullId}};

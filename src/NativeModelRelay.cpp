@@ -194,15 +194,20 @@ struct NativeModelRelay::Impl {
         auto found = map->actors.find(actor);
         return found == map->actors.end() || !actor || found->second->actorId!=actor->getOrCreateUniqueID().rawID ? nullptr : found->second;
     }
-    void status() const {
+    Json lastStatus;
+    void status() {
         if (root.empty()) return;
         auto connected = native ? endpointsConfirmed && view && view->connected : lastReply != Clock::time_point{};
         auto posed = std::count_if(peers.begin(), peers.end(), [](auto const& entry) { return entry.second->worldPoseReported; });
-        std::ofstream(paths::diagnostics(root) / "relay-status.json") << Json{{"connected", connected},
+        Json report{{"connected", connected},
             {"role", native ? (room.host() ? "host" : "guest") : (level ? "external" : "none")},
             {"native_peer_confirmed", endpointsConfirmed}, {"remote_player_states", latest.players.size()},
             {"local_model_approved", latest.approved}, {"bound_remote_models", peers.size()}, {"visible_remote_models", posed},
-            {"available_models", latest.assets.size()}, {"last_error", error}}.dump(2);
+            {"available_models", latest.assets.size()}, {"last_error", error}};
+        // Polls with the same externally visible state do not need another disk write.
+        if (report == lastStatus) return;
+        std::ofstream out(paths::diagnostics(root) / "relay-status.json");
+        if (out && (out << report.dump(2)).flush()) lastStatus = std::move(report);
     }
     void terminate(IClientInstance* client) {
         drawing.store({}, std::memory_order_release);
@@ -247,6 +252,7 @@ NativeModelRelay::NativeModelRelay() : impl(std::make_unique<Impl>()) {}
 NativeModelRelay::~NativeModelRelay() = default;
 void NativeModelRelay::configure(std::filesystem::path directory) {
     impl->root = std::move(directory);
+    impl->lastStatus = {};
     impl->measure=std::filesystem::exists(paths::config(impl->root)/"room-metrics.enable");
     try { impl->transport = ModelRelay::readConfig(paths::config(impl->root) / "relay.json"); }
     catch (std::exception const& error) { impl->error = error.what(); }
@@ -436,7 +442,7 @@ Json NativeModelRelay::playerRows(Player const* local) const {
     }
     return rows;
 }
-void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack const* model, AnimationRuntime& local, NativeReplacedResources const& resources) {
+void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack const* model, AnimationRuntime& local, NativeReplacedResources const& resources, std::uint64_t frame) {
     auto& data = *impl;
 
     auto now = Clock::now();
@@ -592,7 +598,7 @@ void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack c
         } else {
             if (now>=entry->nextSkinCheck && actor->mSkin) {
                 entry->nextSkinCheck=now+std::chrono::seconds(1);
-                try { if (entry->skin.refreshIfReplaced(client,*actor)) ++data.skinReapplications; }
+                try { if (entry->skin.refreshIfReplaced(client, *actor, frame)) ++data.skinReapplications; }
                 catch(std::exception const& error){data.error=error.what();data.status();}
             }
 

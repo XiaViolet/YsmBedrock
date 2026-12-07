@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ModelPack.h"
+#include "ModelWarningSink.h"
 #include "ModReports.h"
 #include <algorithm>
 #include <cstddef>
@@ -111,7 +111,7 @@ inline void logLoad(std::string const& source, std::vector<std::string> const& w
 }
 }
 
-inline void record(std::filesystem::path const& source, std::vector<std::string> const& warnings) {
+inline void reportLoad(std::filesystem::path const& source, std::vector<std::string> const& warnings) {
     auto const& channel = report::warningChannel();
 
     if (channel.root.empty() && !channel.log) return;

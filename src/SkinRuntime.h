@@ -1,5 +1,6 @@
 #pragma once
 #include "ModelPack.h"
+#include "SkinPublication.h"
 #include "NativeTextureSet.h"
 #include "mc/deps/json/Value.h"
 #include <atomic>
@@ -42,6 +43,7 @@ class SkinRuntime {
     std::string renderName;
     NativeTextureSet uploadedTexture;
     std::atomic<std::shared_ptr<TextureBindingState>> textureBinding;
+    SkinRefreshBudget refreshBudget;
     bool active = false;
 public:
 
@@ -62,7 +64,7 @@ public:
     void apply(IClientInstance& client, Player& player, ModelPack const& pack, std::string_view owner = {},
         std::string const* preparedGeometry = nullptr, std::shared_ptr<SkinTextureResources> shared = {}, Prepared prepared = {});
     bool updateRenderTexture(IClientInstance& client, ClientSkinInfoData& skin, SerializedSkinRef const& serialized);
-    bool refreshIfReplaced(IClientInstance& client, Player& player);
+    bool refreshIfReplaced(IClientInstance& client, Player& player, std::uint64_t frame);
     void restore(IClientInstance& client, Player& player);
     bool isActive() const { return active; }
     NativeTextureSet renderTexture() const { return uploadedTexture; }

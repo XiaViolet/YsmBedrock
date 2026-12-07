@@ -4,9 +4,6 @@
 #include <algorithm>
 
 namespace ysm {
-std::string_view replacedModelKindName(ReplacedModelKind kind) {
-    return kind == ReplacedModelKind::Vehicle ? "vehicle" : "projectile";
-}
 bool ReplacedModelTarget::matchesEntity(std::string_view entityId, std::span<std::string const> registryTypeTags, int boatVariant) const {
     auto id = canonicalRegistryId(entityId);
     if (id.empty()) return false;

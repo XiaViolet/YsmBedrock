@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/UiTypes.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -10,10 +11,6 @@
 #include <vector>
 
 namespace ysm::ui {
-
-enum class PageId {
-    Closed, Models, Textures, Info, Settings, Preview, Roulette, Forms, Players, Import, Appearance, Controls, OtherSettings, Download, ExtraPlayerConfig, OpenModelFolder
-};
 
 struct PageText {
     char const* zhTitle;

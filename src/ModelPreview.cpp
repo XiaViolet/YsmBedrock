@@ -4,7 +4,7 @@
 #include "HandAnimationController.h"
 #include "LocatorRules.h"
 #include "MolangPhysics.h"
-#include "YsmUi.h"
+#include "ui/ModelUiBindings.h"
 #include "ui/UiCatalogProjection.h"
 #include "ui/UiPreviewFrame.h"
 #include <glm/glm.hpp>

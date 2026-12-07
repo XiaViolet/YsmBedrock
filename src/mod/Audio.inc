@@ -4,7 +4,7 @@
 namespace ysm {
 
 void Mod::recordAudio(IClientInstance& client, SoundCue const& cue, std::string const& result) {
-    if (audio.audioHistory.size() >= 64) return;
+    if (!debugOverlay || audio.audioHistory.size() >= 64) return;
     auto engine = client.getSoundEngine();
     Json active = Json::array();
     for (auto const& voice : audio.voices) {

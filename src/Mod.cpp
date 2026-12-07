@@ -1,4 +1,5 @@
 #include "mod/ModCore.h"
+#include "mod/ModelWarnings.h"
 #include "ui/UiImeInput.h"
 #include "ui/rewrite/ScreenKit.h"
 
@@ -39,6 +40,7 @@ void removeHooks() {
 bool Mod::load() {
     self = ll::mod::NativeMod::current().get();
     reports.attach(self->getModDir());
+    modelwarnings::sink.store(&modelwarnings::reportLoad, std::memory_order_release);
 
     paths::migrate(self->getModDir());
     relay.configure(self->getModDir());
@@ -86,6 +88,7 @@ bool Mod::load() {
 }
 
 bool Mod::enable() {
+    modelwarnings::sink.store(&modelwarnings::reportLoad, std::memory_order_release);
     input.keys.reset();
     input.modVersions.clear();
     for (auto& mod : ll::mod::ModManagerRegistry::getInstance().mods()) {
@@ -145,6 +148,7 @@ bool Mod::enable() {
 }
 
 bool Mod::disable() {
+    modelwarnings::sink.store(nullptr, std::memory_order_release);
     if(settingsSaveAt)saveUiSettings();
     if (auto client = ll::service::getClientInstance()) ui.close(&*client);
     NativeMenuTouch::shutdown();

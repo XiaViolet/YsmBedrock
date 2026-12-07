@@ -1034,6 +1034,7 @@ void NativeReplacedResources::prepareFrame(RenderParams& params, std::filesystem
     }
     auto previousInput = playback.inputSnapshot;
     playback.pose = playback.sample(*params.mActor, params, *owned.assignment, owned.blockContact);
+    if (path.empty()) return;  // The sampling and binding above run even when frame diagnostics are off.
     auto const& pose = playback.pose;
     auto applied = playback.lastApplied;
     bool first = impl->framesInspected.insert(model.get()).second;

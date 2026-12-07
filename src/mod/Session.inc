@@ -5,6 +5,7 @@ namespace ysm {
 
 void Mod::frameUpdate(IClientInstance& client) {
     ui.maintainMouse(client);
+    ++skinFrame;
     ui.beginFrame();
     relay.frame();
     if (targetRenderingEnabled)
@@ -86,7 +87,7 @@ void Mod::tick(IClientInstance& client) {
 
 void Mod::tickWithoutPlayer(IClientInstance& client) {
     if (lastPlayer) { resetBrowse(); resetModelParticleTransitions(); }
-    relay.tick(client, nullptr, nullptr, animation, targetResources);
+    relay.tick(client, nullptr, nullptr, animation, targetResources, skinFrame.load());
     ui.close(&client); queuedModel.reset();
     stopModelAudio(client, true);
     input.keys.reset();
@@ -159,18 +160,17 @@ void Mod::tickPlayerSwitch(IClientInstance& client, Player* player) {
     if (runtime.isActive()) {
         drainRoaming(animation);
         animation.setPaused(client.isShowingPauseScreen() && client.isEligibleForPauseFeature());
+        if (runtime.refreshIfReplaced(client, *player, skinFrame.load())) {
+            if (skinOverwriteRefreshes++ < 3)
+                self->getLogger().warn("Player skin was replaced after entry; re-applied YSM skin");
+            loadprofile::setValue("world_entry", "skin_refresh_count", static_cast<double>(skinOverwriteRefreshes));
+        }
         animation.attach(*player);
         if (uiSettings.value("show_hud_avatar", false)) {
             observeShoulderPassengers(*player, targetResources);
         }
     }
 
-    if (runtime.isActive() && skinOverwriteRefreshes < 8 && runtime.refreshIfReplaced(client, *player)) {
-        if (skinOverwriteRefreshes++ < 3)
-            self->getLogger().warn("Player skin was replaced after entry; re-applied YSM skin");
-        loadprofile::setValue("world_entry", "skin_refresh_count", static_cast<double>(skinOverwriteRefreshes));
-        animation.attach(*player);
-    }
     if (client.getTopScreenName() != "hud_screen") input.keys.reset();
 }
 
@@ -210,7 +210,7 @@ void Mod::tickModelTick(IClientInstance& client, Player* player) {
                     input->mFlagValues->test(static_cast<int>(MoveInputComponent::Flag::Sneaking)));
         }
     }
-    relay.tick(client, player, runtime.isActive() && pack ? &*pack : nullptr, animation, targetResources);
+    relay.tick(client, player, runtime.isActive() && pack ? &*pack : nullptr, animation, targetResources, skinFrame.load());
     if (targetRenderingEnabled) relay.updateEntityOwners(targetResources, *player);
     if (runtime.isActive() && library && !relay.canSelect(library->source())) {
         endModel(client, *player);

@@ -28,7 +28,7 @@ public:
     void roomCommand(std::string command);
     Json roomInfo() const;
     ModelLoadProgress loadingProgress() const;
-    void tick(IClientInstance& client, Player* player, ModelPack const* model, AnimationRuntime& local, NativeReplacedResources const& resources);
+    void tick(IClientInstance& client, Player* player, ModelPack const* model, AnimationRuntime& local, NativeReplacedResources const& resources, std::uint64_t frame);
     std::array<std::int64_t,2> shoulderSeats(Actor const& owner) const;
     void stop(IClientInstance* client);
     SharedModelCatalog modelChoices() const;

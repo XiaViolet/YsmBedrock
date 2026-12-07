@@ -1,4 +1,4 @@
-"""Check cyclic local C++ include dependencies against the 5adaa22 baseline."""
+"""Check cyclic local C++ include dependencies against the maintained baseline."""
 
 import argparse
 from pathlib import Path
@@ -83,7 +83,7 @@ def main():
         for source, target in sorted(known):
             print(f"baseline: {source} -> {target}")
     components = cyclic_components(graph)
-    print(f"Baseline 5adaa22; {len(graph)} modules, {len(components)} cyclic SCCs")
+    print(f"Phase 3 baseline; {len(graph)} modules, {len(components)} cyclic SCCs")
     current = set()
     for component in components:
         print(f"  [{len(component)}] " + ", ".join(component))

@@ -11,10 +11,6 @@ namespace ysm::ui {
 inline constexpr std::size_t wheelSlots = 8;
 inline constexpr std::size_t maxWheelDepth = 5;
 
-struct WheelEntry {
-    std::string key, label, description, form;
-};
-
 inline std::vector<WheelEntry> wheelEntries(UiSnapshot const& data, std::string const& category) {
     auto const& properties = props(data.descriptor);
     auto list = properties.value("extra_animation", Json::object());

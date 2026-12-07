@@ -2,6 +2,7 @@
 #include "AnimationSampler.h"
 #include "AnimationControllers.h"
 #include "EntityQueries.h"
+#include "PreviewTypes.h"
 #include <cstdint>
 #include <memory>
 #include <glm/mat4x4.hpp>
@@ -13,11 +14,6 @@ struct GeometryFaces;
 struct GunArmVertex { glm::vec3 position, normal; glm::vec2 uv; };
 std::vector<GunArmVertex> gunArmVertices(ClientGeometry const& geometry, bool left);
 
-struct PreviewCamera {
-    float yaw = 15, pitch = -7, zoom = 1, panX = 0, panY = 0;
-    float headYaw = 0, headPitch = 0;
-    bool operator==(PreviewCamera const&) const = default;
-};
 struct PreviewShoulders {
     static Json readJson(std::string_view bytes);
     static TextureImage readSkin(std::string path, std::string_view bytes);
@@ -37,15 +33,6 @@ struct PreviewPose {
 struct PreviewPoseView {
     Pose const& bones;
     BoneVisuals const& visuals;
-};
-
-struct PreviewMeshVertex {
-    float x, y, z, u, v;
-    std::uint32_t color;
-};
-struct PreviewMesh {
-    std::vector<PreviewMeshVertex> vertices;
-    std::shared_ptr<TextureImage const> skin, background, foreground;
 };
 
 class ModelPreview {
@@ -72,7 +59,7 @@ class ModelPreview {
 public:
     static constexpr int BodyFramePixels = 224;
 
-    static constexpr double FrameFill = 0.86;
+    static constexpr double FrameFill = previewFrameFill;
     explicit ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSampler const> bodySampler = {});
     PreviewPoseView samplePose(std::string const& clip, double time, std::size_t texture,
         PreviewCamera const* inventoryView = nullptr) const;

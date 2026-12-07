@@ -1,6 +1,10 @@
 #pragma once
 
-#include "YsmUi.h"
+#include "ModelTypes.h"
+#include "PreviewTypes.h"
+#include <cctype>
+#include <iomanip>
+#include <sstream>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

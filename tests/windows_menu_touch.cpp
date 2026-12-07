@@ -75,7 +75,7 @@ int main() try {
             POINT p{LONG(item.rect.x*2+item.rect.w),LONG(item.rect.y*2+item.rect.h)};
             ClientToScreen(window,&p); return p;
         }
-        throw std::runtime_error("missing control");
+        throw std::runtime_error("missing control: " + std::string(name));
     };
     auto sample=[&](HWND target,UINT msg,unsigned id,POINT p,bool primary=true) {
         UINT flags=primary ? POINTER_MESSAGE_FLAG_PRIMARY : 0;
@@ -87,7 +87,13 @@ int main() try {
         if(ui.isOpen()) scene=ui.draw(960,540);
         return batch.size();
     };
-    POINT p=label("本地设置");
+    // The Java toolbar uses icons. The 920-wide design is centered in our 960-wide, 2x GUI.
+    auto toolbarPoint = [&](int x, int y) {
+        POINT point{2 * (20 + x), 2 * y};
+        ClientToScreen(window, &point);
+        return point;
+    };
+    POINT p=toolbarPoint(656,166);
     check(sample(other,WM_POINTERDOWN,1,p)==WM_POINTERDOWN,"another window consumed");
     check(sample(window,WM_POINTERDOWN,9,p)==WM_POINTERDOWN,"physical mouse consumed as touch");
     check(sample(child,WM_POINTERDOWN,3,p)==WM_NULL,"touch down leaked to game");
@@ -100,13 +106,18 @@ int main() try {
           !NativeMenuTouch::alreadyHandled(p,time+121),"unrelated input suppressed");
     check(deliver()==2 && ui.currentPage()==YsmUi::Page::Settings,"tap missed settings");
 
-    p=label("动作预览");
-    fixture.dwID=4; fixture.x=p.x*100; fixture.y=p.y*100;
-    for(auto flag:{TOUCHEVENTF_DOWN,TOUCHEVENTF_UP}) {
-        fixture.dwFlags=flag|TOUCHEVENTF_PRIMARY; closedHandle=false;
-        check(post(window,WM_TOUCH,1,123)==WM_NULL && closedHandle,"WM_TOUCH ownership");
-    }
-    check(deliver()==2 && ui.currentPage()==YsmUi::Page::Preview,"WM_TOUCH tap missed preview");
+    auto touchTap = [&](POINT point) {
+        fixture.dwID=4; fixture.x=point.x*100; fixture.y=point.y*100;
+        for(auto flag:{TOUCHEVENTF_DOWN,TOUCHEVENTF_UP}) {
+            fixture.dwFlags=flag|TOUCHEVENTF_PRIMARY; closedHandle=false;
+            check(post(window,WM_TOUCH,1,123)==WM_NULL && closedHandle,"WM_TOUCH ownership");
+        }
+        check(deliver()==2,"WM_TOUCH down and up");
+    };
+    touchTap(label("返回"));
+    check(ui.currentPage()==YsmUi::Page::Models,"WM_TOUCH tap missed return");
+    touchTap(toolbarPoint(317,168));
+    check(ui.currentPage()==YsmUi::Page::Textures,"WM_TOUCH tap missed texture preview");
     check(scene.preview.has_value(),"preview missing");
     auto r=*scene.preview;
     POINT start{LONG(2*r.x+r.w),LONG(2*r.y+r.h)};
@@ -118,11 +129,12 @@ int main() try {
     check(deliver()==3 && std::abs(ui.report()["preview_camera"][0].get<float>()-60)<.01f,"drag or capture loss");
     check(NativeMenuTouch::take().empty(),"poll replayed old tap");
 
-    p=label("本地设置");
+    p=label("返回");
     sample(window,WM_POINTERDOWN,3,p);
     NativeMenuTouch::focusLost();
-    check(deliver()==1 && ui.currentPage()==YsmUi::Page::Preview,"stale touch after focus loss");
+    check(deliver()==1 && ui.currentPage()==YsmUi::Page::Textures,"stale touch after focus loss");
 
+    ui.takeCommands(); // Isolate the wheel action from the preview camera settings.
     ui.open(true); scene=ui.draw(960,540); p=label("招手");
     sample(window,WM_POINTERDOWN,3,p);
     check(deliver()==1 && !ui.isOpen(),"wheel should close on action");

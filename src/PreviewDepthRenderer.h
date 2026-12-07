@@ -1,5 +1,6 @@
 #pragma once
-#include "ModelPreview.h"
+#include "PreviewTypes.h"
+#include "ImageCodec.h"
 
 namespace ysm {
 

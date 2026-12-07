@@ -1,6 +1,6 @@
 #include "mod/ModCore.h"
 #include "mod/RenderSupport.h"
-#include "mod/ModelWarnings.h"
+#include "ModelWarningSink.h"
 #include "ui/UiCatalogWorker.h"
 
 namespace ysm {
