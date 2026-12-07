@@ -1,0 +1,304 @@
+
+#include "YsmUi.h"
+#include "YsmUiCatalog.h"
+#include "ui/UiCatalogProjection.h"
+#include "ui/UiCatalogWorker.h"
+#include "ui/UiContext.h"
+#include "ui/UiJava.h"
+#include "ui/UiJson.h"
+#include "ui/UiPreviewFrame.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace ysm {
+namespace {
+namespace j = ui::java;
+
+constexpr float panelX = 250.f;
+constexpr float panelY = 152.5f;
+constexpr float pageSize = 10.f;
+constexpr std::size_t columns = 5;
+constexpr float cardStepX = 55.f;
+constexpr float cardStepY = 93.f;
+namespace catalog = ui::catalogProjection;
+constexpr float cardW = catalog::cardWidth, cardH = catalog::cardHeight;
+constexpr float contentH = catalog::clipHeight;
+
+constexpr float uvInfo = 80, uvInfoRow = 16;
+constexpr float uvCube = 32, uvCubeRow = 16;
+constexpr float uvStar = 16, uvStarRow = 0;
+constexpr float uvPerson = 0, uvPersonRow = 0;
+constexpr float uvKey = 48, uvKeyRow = 0;
+constexpr float uvGrid = 32, uvGridRow = 0;
+constexpr float uvFolder = 80, uvFolderRow = 0;
+constexpr float uvDownload = 0, uvDownloadRow = 16;
+constexpr float uvWrench = 16, uvWrenchRow = 16;
+constexpr float uvBack = 0, uvBackRow = 32;
+
+UiRect cardRect(std::size_t slot) {
+    return {panelX + 143.f + cardStepX * static_cast<float>(slot % columns),
+            panelY + 28.f + cardStepY * static_cast<float>(slot / columns), cardW, cardH};
+}
+
+void panels(ui::Context& ctx) {
+    j::fill(ctx, {panelX, panelY, 135.f, 235.f}, j::panel);
+    j::fill(ctx, {panelX + 138.f, panelY, 282.f, 235.f}, j::panel);
+    j::fill(ctx, {panelX + 351.f, panelY + 7.f, 1.f, 14.f}, j::textColor);
+}
+
+void searchField(ui::Context& ctx) {
+    UiRect const box{panelX + 144.f, panelY + 6.f, 140.f, 16.f};
+    j::editBox(ctx, box, "search", ctx.search, ctx.searchFocused);
+    if (ctx.search.empty() && !ctx.searchFocused)
+        j::textClipped(ctx, {panelX, panelY, 420.f, 235.f}, panelX + 148.f, panelY + 10.f,
+                       ctx.tr("搜索模型……", "Search models..."), j::searchHint);
+}
+
+void previewStage(ui::Context& ctx) {
+    ctx.preview(ui::javaPreviewRect(panelX, panelY));
+}
+
+void previewName(ui::Context& ctx) {
+    if (!ctx.data.browseLoading.empty() || ctx.modelName.empty()) return;
+    auto const lines = j::split(ctx.modelName, 125.f, 2);
+
+    bool const applyButtonRow = ctx.candidate != nullptr && ctx.data.browseLoading.empty();
+    float const nameTop = panelY + 205.f - (applyButtonRow && lines.size() > 1 ? 10.f : 0.f);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (lines[i].empty()) continue;
+        j::textClipped(ctx, {panelX, panelY, 135.f, 235.f}, panelX, nameTop + 10.f * i, lines[i],
+                       j::textColor, 1.f, true);
+    }
+    if (lines.size() != 1 || ctx.candidate) return;
+    std::string author;
+    auto authors = ctx.metadata.value("authors", Json::array());
+    if (!authors.empty() && authors.front().is_object()) author = ui::str(authors.front(), "name", "");
+    if (author.empty()) author = ctx.tr("未知作者", "unknown");
+    j::textClipped(ctx, {panelX, panelY, 135.f, 235.f}, panelX, panelY + 215.f, author, 0xff8f9890, 1.f, true);
+}
+
+void applyModelButton(ui::Context& ctx) {
+    auto const& data = ctx.data;
+    if (ctx.candidate == nullptr || !data.browseLoading.empty()) return;
+    bool const inUse = data.enabled && ctx.candidate->source == data.source;
+    UiRect const row{panelX + 5.f, panelY + 215.f, 125.f, 13.f};
+    if (inUse) {
+        j::fill(ctx, row, j::buttonFill);
+        j::text(ctx, {row.x + 2.f, row.y + 2.f, row.w - 4.f, j::javaLineHeight},
+                ctx.tr("已使用", "In use"), j::muted, 1.f, true);
+        return;
+    }
+    j::flatButton(ctx, row, ctx.tr("使用此模型", "Use this model"), "wear", false);
+}
+
+struct TooltipSpec {
+    UiRect anchor;
+    std::string text;
+};
+
+void toolbar(ui::Context& ctx, std::vector<TooltipSpec>& tips) {
+    auto tip = [&](UiRect rect, char const* zh, char const* en) { tips.push_back({rect, ctx.tr(zh, en)}); };
+    UiRect const infoRect{panelX + 5.f, panelY + 5.f, 20.f, 20.f};
+    j::iconButton(ctx, infoRect, "info", uvInfo, uvInfoRow);
+    tip(infoRect, "打开详情界面", "Open Info GUI");
+    UiRect const textureRect{panelX + 28.f, panelY + 5.f, 79.f, 20.f};
+    j::iconButton(ctx, textureRect, "textures", uvCube, uvCubeRow);
+    tip(textureRect, "打开预览界面", "Open Preview GUI");
+
+    std::string const favoriteSource = ctx.candidate ? ctx.candidate->source : ctx.data.source;
+    auto const& favorites = ctx.data.settings.value("favorites", Json::array());
+    bool const starred = !favoriteSource.empty() &&
+        std::find(favorites.begin(), favorites.end(), favoriteSource) != favorites.end();
+    UiRect const favoriteRect{panelX + 110.f, panelY + 5.f, 20.f, 20.f};
+    j::iconButton(ctx, favoriteRect, "favorite:" + favoriteSource, starred ? uvStar : uvPerson,
+                  starred ? uvStarRow : uvPersonRow);
+    tip(favoriteRect, "收藏当前模型", "Star Current Model");
+    if (!ctx.currentPack.empty()) {
+        UiRect const backRect{panelX + 110.f, panelY + 27.f, 20.f, 20.f};
+        j::iconButton(ctx, backRect, "pack_up", uvBack, uvBackRow);
+        tip(backRect, "返回", "Back");
+    }
+
+    j::checkbox(ctx, panelX + 5.f, panelY - 22.f, ctx.tr("优先显示模型 ID", "Show Model ID First"),
+                "setting:show_model_id_first", ctx.data.settings.value("show_model_id_first", false));
+
+    std::size_t sortMode = 1;
+    auto readSort = [&](char const* key) {
+        auto it = ctx.data.settings.find(key);
+        return it != ctx.data.settings.end() && it->is_number_integer() ? it->get<int>() : -1;
+    };
+    int stored = readSort("hud_catalog_sort");
+    if (stored < 0) stored = readSort("catalog_sort");
+    if (stored >= 0) sortMode = static_cast<std::size_t>(std::clamp(stored, 0, 2));
+    float const sortIconU = sortMode == 0 ? uvPerson : sortMode == 1 ? uvKey : uvGrid;
+    float const sortIconV = sortMode == 0 ? uvPersonRow : sortMode == 1 ? uvKeyRow : uvGridRow;
+    j::iconButton(ctx, {panelX + 288.f, panelY + 5.f, 18.f, 18.f}, "cycle:catalog_sort", sortIconU, sortIconV);
+    UiRect const starFilterRect{panelX + 328.f, panelY + 5.f, 18.f, 18.f};
+    j::iconButton(ctx, starFilterRect, "favorite_filter", ctx.favoritesOnly ? uvStar : uvPerson,
+                  ctx.favoritesOnly ? uvStarRow : uvPersonRow);
+    tip(starFilterRect, "收藏模型", "Star Models");
+    UiRect const importRect{panelX + 357.f, panelY + 5.f, 18.f, 18.f};
+    j::iconButton(ctx, importRect, "import", uvFolder, uvFolderRow);
+    tip(importRect, "打开模型文件夹", "Open Model Folder");
+    UiRect const downloadRect{panelX + 377.f, panelY + 5.f, 18.f, 18.f};
+    j::iconButton(ctx, downloadRect, "reload", uvDownload, uvDownloadRow);
+    tip(downloadRect, "打开下载界面", "Open Download GUI");
+    UiRect const configRect{panelX + 397.f, panelY + 5.f, 18.f, 18.f};
+    j::iconButton(ctx, configRect, "settings", uvWrench, uvWrenchRow);
+    tip(configRect, "打开配置界面", "Open Config GUI");
+}
+
+void cardHover(ui::Context& ctx, UiRect r, std::string const& id, bool pack) {
+    if (!ctx.builder.hovered(r) && ctx.builder.focus != id) return;
+    auto makeSwatch = [](std::uint32_t color) {
+        auto byte = [color](int shift) { return static_cast<unsigned char>(color >> shift); };
+        return std::make_shared<TextureImage const>(TextureImage{"", 1, 1, {},
+            {byte(16), byte(8), byte(0), byte(24)}, "RGBA"});
+    };
+    static auto const modelSwatch = makeSwatch(j::hoverBorder);
+    static auto const packSwatch = makeSwatch(j::packHover);
+    auto const& swatch = pack ? packSwatch : modelSwatch;
+    auto edge = [&](UiRect rect) { j::image(ctx, rect, swatch, {0.f, 0.f, 1.f, 1.f}); };
+    edge({r.x, r.y, r.w, 1.f});
+    edge({r.x, r.y + 1.f, 1.f, r.h - 2.f});
+    edge({r.x + r.w - 1.f, r.y + 1.f, 1.f, r.h - 2.f});
+    edge({r.x, r.y + r.h - 1.f, r.w, 1.f});
+}
+
+void cardName(ui::Context& ctx, UiRect card, std::string const& name, std::uint32_t textColor, bool shadow) {
+    auto const lines = j::split(name, 45.f, 2);
+    for (std::size_t i = 0; i < lines.size() && i < 2; ++i) {
+        if (lines[i].empty()) continue;
+        float const y = card.y + card.h - (lines.size() > 1 ? (19.f - 9.f * i) : 15.f);
+        j::textClipped(ctx, card, card.x, y, lines[i], textColor, 1.f, true, shadow);
+    }
+}
+
+void packCard(ui::Context& ctx, ui_catalog::PackEntry const& entry, std::size_t slot) {
+    UiRect const r = cardRect(slot);
+    std::string const id = "pack:" + entry.path;
+    j::fill(ctx, r, j::packFill);
+    auto const info = uiCatalogWorker().packInfo(entry.path);
+    auto const cover = info.cover ? info.cover : ctx.data.uiDefaultCard;
+    if (cover)
+        j::imageClipped(ctx, r, r, cover, {0.f, 0.f, 1.f, 1.f});
+    auto const& preferred = chineseLocale(ctx.data.locale) ? info.nameZh : info.nameEn;
+    std::string const label = preferred.empty() ? entry.label : preferred;
+    cardName(ctx, r, label, j::packNameText, false);
+    cardHover(ctx, r, id, true);
+    ctx.builder.hit(r, id);
+}
+
+void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot, bool showId) {
+    auto const& data = ctx.data;
+    UiRect const r = cardRect(slot);
+    std::string const id = "select:" + card.source;
+    j::fill(ctx, r, j::cardFill);
+    UiRect const content{r.x, r.y, r.w, contentH};
+
+    auto const cover = uiCatalogWorker().cover(card.source);
+    if (cover) j::imageClipped(ctx, r, r, cover, {0.f, 0.f, 1.f, 1.f});
+
+    auto const art = uiCatalogWorker().art(card.source);
+    if (art) j::imageClipped(ctx, content, r, art, {0.f, 0.f, 1.f, 1.f});
+
+    auto const foreground = uiCatalogWorker().foreground(card.source);
+    if (foreground) j::imageClipped(ctx, r, r, foreground, {0.f, 0.f, 1.f, 1.f});
+
+    auto label = showId || card.name == card.source ? ui_catalog::displayId(card.source) : card.name;
+    cardName(ctx, r, label, j::textColor, true);
+    cardHover(ctx, r, id, false);
+
+    UiRect const star{r.x + r.w - 14.f, r.y, 16.f, 16.f};
+    if (data.uiIcons) j::image(ctx, star, data.uiIcons, {card.starred ? 1.f / 16.f : 0.f, 0.f,
+                                                           card.starred ? 1.f / 8.f : 1.f / 16.f, 1.f / 16.f});
+    ctx.builder.hit(r, id);
+    ctx.builder.hit(star, "favorite:" + card.source);
+}
+
+std::string sortKey(ui_catalog::Card const& card, std::size_t mode) {
+    if (mode == 0) return ui_catalog::foldAscii(card.name);
+    if (mode == 2) {
+        auto const author = card.row ? textField(*card.row, "author") : std::string{};
+        return ui_catalog::foldAscii(author.empty() ? card.name : author);
+    }
+    return ui_catalog::foldAscii(card.source);
+}
+
+void footer(ui::Context& ctx, std::size_t pages) {
+    auto const label = std::to_string(ctx.listPage + 1) + "/" + std::to_string(pages ? pages : 1);
+    j::centeredText(ctx, {panelX + 138.f, panelY + 219.f, 282.f, j::javaLineHeight}, label, j::textColor);
+    j::textClipped(ctx, {panelX, panelY, 135.f, 235.f}, panelX + 2.f, panelY + 226.f, "YsmBedrock 0.29.49",
+                   j::darkGray);
+    if (ctx.currentPack.empty()) return;
+    auto const lines = j::split("📂 " + ctx.currentPack, 270.f, std::numeric_limits<std::size_t>::max());
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (lines[i].empty()) continue;
+        float const y = panelY - static_cast<float>((lines.size() - i) * 10 + 2);
+        j::textClipped(ctx, {0.f, 0.f, ui::designWidth, panelY}, panelX + 142.f, y, lines[i], j::textColor);
+    }
+}
+
+void cardGrid(ui::Context& ctx, std::vector<ui_catalog::PackEntry> const& packs,
+              std::vector<ui_catalog::Card> const& cards) {
+    auto const showId = ctx.data.settings.value("show_model_id_first", false);
+    auto const base = ctx.listPage * static_cast<std::size_t>(pageSize);
+    std::vector<std::string> visible;
+    for (std::size_t slot = 0; slot < static_cast<std::size_t>(pageSize); ++slot) {
+        auto const index = base + slot;
+        if (index < packs.size() || index - packs.size() >= cards.size()) continue;
+        auto const& source = cards[index - packs.size()].source;
+        if (!source.starts_with("server:")) visible.push_back(source);
+    }
+
+    uiCatalogWorker().request(visible);
+    for (std::size_t slot = 0; slot < static_cast<std::size_t>(pageSize); ++slot) {
+        auto const index = base + slot;
+        if (index < packs.size()) packCard(ctx, packs[index], slot);
+        else if (index - packs.size() < cards.size()) modelCard(ctx, cards[index - packs.size()], slot, showId);
+    }
+}
+}
+
+void YsmUi::buildModelsPage(ui::Context& ctx) {
+    panels(ctx);
+    searchField(ctx);
+    previewStage(ctx);
+    previewName(ctx);
+    applyModelButton(ctx);
+    auto entries = ui_catalog::cards(ctx.data, ctx.search, ctx.favoritesOnly);
+    if (!ctx.currentPack.empty())
+        std::erase_if(entries, [&](auto const& card) { return !ui_catalog::insidePack(card.source, ctx.currentPack); });
+
+    std::size_t mode = catalogSort;
+    auto read = [&](char const* key) {
+        auto it = ctx.data.settings.find(key);
+        return it != ctx.data.settings.end() && it->is_number_integer() ? it->get<int>() : -1;
+    };
+    int stored = read("hud_catalog_sort");
+    if (stored < 0) stored = read("catalog_sort");
+    if (stored >= 0) mode = static_cast<std::size_t>(std::clamp(stored, 0, 2));
+    std::stable_sort(entries.begin(), entries.end(), [mode](auto const& a, auto const& b) {
+        auto ka = sortKey(a, mode), kb = sortKey(b, mode);
+        return ka != kb ? ka < kb : a.source < b.source;
+    });
+    auto const packs = ui_catalog::childPacks(entries, ctx.currentPack);
+    auto const total = packs.size() + entries.size();
+    ctx.lastListPage = total ? (total - 1) / static_cast<std::size_t>(pageSize) : 0;
+    ctx.listPage = std::min(ctx.listPage, ctx.lastListPage);
+    cardGrid(ctx, packs, entries);
+    std::vector<TooltipSpec> tooltips;
+    toolbar(ctx, tooltips);
+    j::flatButton(ctx, {panelX + 198.f, panelY + 215.f, 52.f, 14.f}, ctx.tr("前一页", "Pre Page"), "page:-1");
+    j::flatButton(ctx, {panelX + 308.f, panelY + 215.f, 52.f, 14.f}, ctx.tr("后一页", "Next Page"), "page:1");
+    footer(ctx, ctx.lastListPage + 1);
+
+    for (auto const& tooltip : tooltips)
+        if (ctx.builder.hovered(tooltip.anchor)) j::tooltip(ctx, tooltip.anchor, tooltip.text);
+}
+}

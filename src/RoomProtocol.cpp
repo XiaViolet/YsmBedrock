@@ -67,7 +67,7 @@ Catalog catalog(Json const& j) {
     return out;
 }
 std::string stream(std::string token,Tick revision) {
-    // Encode the model selection revision independently of the high-frequency pose serial.
+
     constexpr char digits[]="0123456789abcdef";
     for(std::size_t i=0;i<16;++i){token[31-i]=digits[revision&15];revision>>=4;}
     return token;
@@ -90,15 +90,14 @@ Json presentation(RelayPose const& p, Tick floor=0) {
     writePoseExtras(state,p);
     return state;
 }
-// State frames coalesce under backpressure. Keep unacknowledged edge events
-// in bounded sequence order independently of how many pose samples are merged.
+
 void retainEvents(RelayPose& next,RelayPose const& prior){
     if(prior.events.empty())return;
     auto events=prior.events;
     for(auto const& event:next.events)if(event.sequence>events.back().sequence)events.push_back(event);
     if(events.size()>64)events.erase(events.begin(),events.end()-64);
     next.events=std::move(events);
-    // A frame with many long roaming fields must still fit after merging history.
+
     if(next.roaming.size()>400 && next.events.size()>8)
         while(!next.events.empty() && presentation(next).dump().size()>54000)
             next.events.erase(next.events.begin(),next.events.begin()+(next.events.size()+1)/2);
@@ -134,7 +133,7 @@ Json header(std::span<unsigned char const>& bytes) {
     require(bytes.size()>=3 && bytes.size()<=RoomProtocol::maxWire);
     std::size_t n=bytes[0]+(std::size_t(bytes[1])<<8);require(n && n<=bytes.size()-2);
     auto h=bytes.subspan(2,n);bytes=bytes.subspan(2+n);
-    // Bound nesting before the JSON parser allocates container frames.
+
     int depth=0; bool quote=false,escape=false;
     for(char c:h){
         if(quote){if(escape) escape=false;else if(c=='\\') escape=true;else if(c=='"') quote=false;}
@@ -165,7 +164,7 @@ bool displayStage(std::string const& code) {
         "preparing","awaiting_actor","awaiting_draw","displayed","failed","failed_download","failed_prepare","failed_draw","vanilla"};
     return allowed.contains(code);
 }
-} // namespace
+}
 
 struct RoomProtocol::Impl {
     struct Member {
@@ -314,7 +313,7 @@ struct RoomProtocol::Impl {
             auto [it,inserted]=view.assets.emplace(a.contentKey,a);
             if(!inserted && same(it->second,a) && selectable)it->second.selectable=true;
         };
-        // Reserve capacity first for the models presently worn by occupants.
+
         if(local.current)add(*local.current,false);
         for(auto const& [_,m]:members)if(m.current)add(*m.current,false);
         for(auto const& [_,a]:shared)add(a,true);
@@ -406,7 +405,7 @@ struct RoomProtocol::Impl {
         auto it=downloads.find(k);if(it!=downloads.end()){cancel(it->second.asset);downloads.erase(it);}
         failed.insert(k);status[k]="failed: "+std::move(reason);
     }
-    // Keep accepted bytes. A fresh id makes late chunks and errors from the old window harmless.
+
     void resumeTransfer(std::string const& k){
         failed.erase(k);recheck.erase(k);
         auto it=downloads.find(k);
@@ -424,7 +423,7 @@ struct RoomProtocol::Impl {
         if(host){auto m=owner(subject);if(m && currentAllowed(*m))announceRetry(subject,*m);return;}
         if(!online)return;
         if(hostRetry){
-            // Repeated clicks share the outstanding request for this selection.
+
             auto& r=pendingRetries[subject];
             if(r.stream!=streamId || !r.ticket || r.attempts>=3)r={streamId,++seq};
         }else if(hostReports && subject!=self){
@@ -653,8 +652,7 @@ struct RoomProtocol::Impl {
             auto index=std::make_pair(peer,k);
             if(!sends.contains(index) && std::count_if(sends.begin(),sends.end(),
                 [&](auto const& x){return x.second.peer==peer;})>=static_cast<std::ptrdiff_t>(maxTransfers))return;
-            // The host establishes the current-model class itself. Guests may elevate
-            // a catalog entry to selected, but cannot label an unused model visible.
+
             int permitted=static_cast<int>(rank);
             if(host && priority(k)>RoomPriority::Current && (!local.current || local.current->contentKey!=k))
                 permitted=std::max(permitted,static_cast<int>(RoomPriority::Selected));
@@ -692,7 +690,7 @@ struct RoomProtocol::Impl {
         if(tail.size()!=count){fail(k,"invalid chunk length");return;}
         try{
             if(t.admission && files.reserve){
-                // Make room for a foreground download before abandoning its request.
+
                 while(!files.reserve(t.asset) && discardPaused()){}
             }
             t.admission=false;
@@ -764,15 +762,14 @@ struct RoomProtocol::Impl {
             if(it==downloads.end())it=downloads.emplace(k,Incoming{a,*source(a),++seq}).first;
             auto& d=it->second;
             if(d.paused){d.paused=false;status[k]="downloading";}
-            // Give a delayed response time to arrive before spending the remaining attempts.
+
             auto timeout=retryMs*(1u<<std::clamp(d.attempts-1,0,2));
             if(d.pending && now-d.sent<timeout)continue;
             if(!d.pending && d.sent>now)continue;
             if(d.attempts>=3){fail(k,"provider timed out");continue;}
             auto firstChunk=std::min(RoomProtocol::chunkSize,d.asset.size-d.offset);
             if(pullBalance<double(firstChunk))continue;
-            // One bounded request covers up to 250 ms of the local rate limit.
-            // The sender still paces each chunk and checks permission at send time.
+
             bool windows=host?members.at(d.provider).chunkWindows:hostChunkWindows;
             auto chunks=windows?std::clamp<std::size_t>(rules.bytesPerSecond/(4*RoomProtocol::chunkSize),1,maxWindowChunks):1;
             auto cost=std::min(chunks*RoomProtocol::chunkSize,d.asset.size-d.offset);
@@ -790,8 +787,7 @@ struct RoomProtocol::Impl {
     }
     std::vector<RoomWire> flush(){
         std::vector<RoomWire> out;
-        // Drain state and control envelopes ahead of bulk chunks. Coalescing is per
-        // endpoint and subject, so a busy sender cannot grow the control queue.
+
         constexpr std::size_t maxControlBytes=128*1024;
         std::size_t bytes=0;
         auto i=controls.upper_bound(lastReceiver);
@@ -937,8 +933,7 @@ void RoomProtocol::publish(std::optional<RelayAsset> a,RelayPose p){
     auto& m=i.local;
     if(!a){
         if(!m.current && m.revision)return;
-        // A pending local archive can already have animation and outfit state.
-        // Peers only need the removal until the model can be published.
+
         p={};
     }
     bool selection=m.revision==0 || a.has_value()!=m.current.has_value() || (a && !same(*a,*m.current))
@@ -989,8 +984,7 @@ bool RoomProtocol::canRetryUpload() const{
 void RoomProtocol::retryUpload(){
     if(!canRetryUpload())return;
     if(!impl->host){
-        // A lost catalog or publication leaves no remote row to click. Request a fresh
-        // snapshot with the existing nonce and advertise the same model revision.
+
         impl->hello();
         impl->submitCurrent();
     }
@@ -1064,4 +1058,4 @@ bool RoomProtocol::maySendChunk(std::string const& peer,std::string const& k,std
 }
 std::string const& RoomProtocol::session() const{return impl->room;}
 bool RoomProtocol::connected() const{return impl->online;}
-} // namespace ysm
+}

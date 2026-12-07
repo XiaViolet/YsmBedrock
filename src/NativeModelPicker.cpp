@@ -7,8 +7,7 @@
 
 namespace ysm {
 namespace {
- 
- 
+
 struct Picker {
     IFileOpenDialog* dialog;
     std::stop_token stop;

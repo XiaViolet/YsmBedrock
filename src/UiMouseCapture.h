@@ -3,10 +3,7 @@
 #include <cstdint>
 
 namespace ysm {
-// A drawn overlay is still on hud_screen. Capture must remain vetoed until
-// the overlay closes, not just released once during its opening key event.
-// This hook-facing policy never takes the render/input mutex or calls native
-// capture functions, which may themselves synchronously publish input.
+
 class UiMouseCapture {
     std::atomic<void const*> owner = nullptr;
     std::atomic<std::uint64_t> blocked = 0;

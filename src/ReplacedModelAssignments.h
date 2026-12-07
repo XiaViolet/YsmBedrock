@@ -6,8 +6,7 @@
 #include <set>
 
 namespace ysm {
-// Connection-scoped, authoritative assignments. A player's current selection
-// is never consulted when resolving an already assigned entity.
+
 struct ReplacedModelAssignment {
     std::int64_t owner = 0;
     std::shared_ptr<ModelPack const> pack;

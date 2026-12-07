@@ -1,10 +1,12 @@
 #pragma once
 #include "ModelPack.h"
 #include "ConditionalClips.h"
+#include "ArmorCondition.h"
 #include "Molang.h"
 #include <algorithm>
 #include <array>
 #include <map>
+#include <memory>
 #include <optional>
 #include <cstdint>
 #include <string_view>
@@ -19,9 +21,26 @@ struct BonePose {
     std::array<bool, 3> driven{};
 };
 using Pose = std::map<std::string, BonePose>;
-// Samples borrow canonical names from the sampler that owns their clip.
-// Controller playback and its sample buffers share that sampler's lifetime.
+
 using ClipPose = std::vector<std::pair<std::string const*, BonePose>>;
+
+struct InitialRotationTable {
+    std::vector<std::string> names;
+    std::vector<Triple> rotations;
+    std::size_t size() const { return names.size(); }
+    bool empty() const { return names.empty(); }
+
+    std::size_t indexOf(std::string_view name) const {
+        auto found = std::lower_bound(names.begin(), names.end(), name,
+            [](std::string const& entry, std::string_view wanted) { return std::string_view(entry) < wanted; });
+        auto index = static_cast<std::size_t>(found - names.begin());
+        return index < names.size() && std::string_view(names[index]) == name ? index : names.size();
+    }
+    Triple const* find(std::string_view name) const {
+        auto index = indexOf(name);
+        return index < names.size() ? &rotations[index] : nullptr;
+    }
+};
 class BonePoseHistory {
     struct Snapshot {
         BonePose origin;
@@ -31,7 +50,7 @@ class BonePoseHistory {
     std::map<std::string, Snapshot> snapshots;
     double lastTime = -1;
 public:
-    void apply(Pose& pose, double time, std::map<std::string, Triple> const& initialRotations,
+    void apply(Pose& pose, double time, InitialRotationTable const& initialRotations,
         double resetSeconds = 3.0 / 20.0);
     void reset() { snapshots.clear(); lastTime = -1; }
 };
@@ -39,7 +58,7 @@ enum class AnimationLoop { Authored, Loop, Once, Hold };
 struct AnimationEventPosition {
     std::uint64_t cycle = 0;
     double clock = 0;
-    // Java resets sound keys on muted loop updates, but keeps instruction keys.
+
     std::optional<std::uint64_t> instructionCycle = {};
 };
 struct AnimationLayer {
@@ -85,7 +104,6 @@ struct AnimationEvaluation {
     bool functionsInitialized = false;
 };
 class AnimationSampler {
-    bool legacyMolang = false;
     struct VectorExpression {
         std::array<MolangProgram, 3> values;
         bool uniform = false;
@@ -95,29 +113,53 @@ class AnimationSampler {
     struct Key { double time; VectorExpression pre, post; bool curved; };
     struct Track {
         std::vector<Key> keys;
+
+        std::vector<double> times;
         Triple sample(double time, MolangContext& context, MolangValue& input, Triple const& current, double fallback) const;
     };
     struct Channels { std::array<std::optional<Track>, 3> values; };
     struct Event { double time; std::vector<MolangProgram> programs; };
+
+    struct ScheduledEvent { double time, local; std::size_t layer; std::uint64_t cycle; Event const* event; };
     struct Clip {
         double length = 0;
         bool loop = false, hold = false;
-        std::map<std::string, Channels> bones;
+
+        std::vector<std::pair<std::string, Channels>> bones;
         std::vector<Event> events;
         std::vector<std::pair<double, std::string>> sounds;
         std::optional<MolangProgram> weight;
     };
-    std::map<std::string, Clip, std::less<>> clips;
-    ConditionalClips conditions;
-    std::set<std::string> headBones;
-    std::map<std::string, Triple> initialRotations;
-    std::shared_ptr<MolangContext::BoneRig const> boneRig;
-    BoneVisuals initialVisuals;
-    std::size_t unsupported = 0;
-    std::vector<std::string> diagnostics;
-    std::shared_ptr<MolangFunctionLibrary const> functions;
-    bool controllerActions = false;
-    std::set<std::string> roamingNames;
+public:
+
+    struct Compiled {
+        std::map<std::string, Clip, std::less<>> clips;
+        ConditionalClips conditions;
+
+        ArmorCondition armorConditions;
+        std::set<std::string> headBones;
+        InitialRotationTable initialRotations;
+        std::shared_ptr<MolangContext::BoneRig const> boneRig;
+        BoneVisuals initialVisuals;
+        std::size_t unsupported = 0;
+        std::vector<std::string> diagnostics;
+        std::shared_ptr<MolangFunctionLibrary const> functions;
+        bool controllerActions = false;
+        std::set<std::string> roamingNames;
+        bool legacyMolang = false;
+
+        std::uint64_t identity = 0;
+    };
+
+    struct ClipLookup {
+        std::uint64_t identity = 0;
+        std::string name;
+        Clip const* clip = nullptr;
+    };
+private:
+    std::shared_ptr<Compiled const> compiled;
+    static std::shared_ptr<Compiled const> compile(Json const& document, Json const& geometry);
+    Clip const* findClip(std::string const& name) const;
     void layer(Pose& pose, std::string const& name, double time, MolangContext& context, bool additiveRotation, AnimationLoop loop) const;
 public:
     explicit AnimationSampler(Json const& document, Json const& geometry = Json());
@@ -126,9 +168,11 @@ public:
         std::span<AnimationLayer const> overlays = {}) const;
     static void beginFrame(double time, AnimationEvaluation& evaluation);
     void bindFunctions(AnimationEvaluation& evaluation) const;
-    std::shared_ptr<MolangFunctionLibrary const> functionLibrary() const { return functions; }
-    bool needsControllerActions() const { return controllerActions; }
-    BoneVisuals const& declaredVisuals() const { return initialVisuals; }
+    std::shared_ptr<MolangFunctionLibrary const> functionLibrary() const { return compiled->functions; }
+    bool needsControllerActions() const { return compiled->controllerActions; }
+    BoneVisuals const& declaredVisuals() const { return compiled->initialVisuals; }
+
+    bool sharesCompiledProgramsWith(AnimationSampler const& other) const { return compiled == other.compiled; }
     std::set<std::string> roamingFields(bool firstPerson = false) const;
     static std::uint64_t advanceCycle(std::uint64_t current, double loops, MolangContext& context);
     void applyLayers(Pose& pose, std::span<AnimationLayer const> layers, double time, AnimationEvaluation& evaluation) const;
@@ -138,23 +182,24 @@ public:
         double time, MolangContext& context) const;
     double blendWeight(std::string const& name, double time, MolangContext& context) const;
     Triple blendRotation(std::string const& bone, Triple const& begin, Triple const& end, double progress) const {
-        auto found = initialRotations.find(bone);
-        return sourceRotationLerp(begin, end, found == initialRotations.end() ? Triple{} : found->second, progress);
+        auto found = compiled->initialRotations.find(bone);
+        return sourceRotationLerp(begin, end, found ? *found : Triple{}, progress);
     }
     void finishPose(Pose& pose, MolangContext& context, bool codedHead = true) const;
     void recoverHeadPose(Pose const& authored, MolangContext& context) const;
-    ConditionalClips const& conditionalClips() const { return conditions; }
+    ConditionalClips const& conditionalClips() const { return compiled->conditions; }
+    ArmorCondition const& armorCondition() const { return compiled->armorConditions; }
     void resetUndriven(Pose& pose, double time, BonePoseHistory& history, double resetSeconds = 3.0 / 20.0) const;
     std::optional<AnimationClipInfo> clipInfo(std::string const& name, AnimationLoop loop = AnimationLoop::Authored) const;
-    bool hasClip(std::string const& name) const { return clips.contains(name); }
+    bool hasClip(std::string const& name) const { return compiled->clips.contains(name); }
     bool hasClipPrefix(std::string_view prefix) const {
-        auto found = clips.lower_bound(prefix);
-        return found != clips.end() && found->first.starts_with(prefix);
+        auto found = compiled->clips.lower_bound(prefix);
+        return found != compiled->clips.end() && found->first.starts_with(prefix);
     }
     bool hasNonemptyClip(std::string const& name) const;
-    std::size_t unsupportedChannels() const { return unsupported; }
-    std::size_t compileFailures() const { return unsupported + functions->compileDiagnostics().size(); }
-    std::vector<std::string> const& compileDiagnostics() const { return diagnostics; }
+    std::size_t unsupportedChannels() const { return compiled->unsupported; }
+    std::size_t compileFailures() const { return compiled->unsupported + compiled->functions->compileDiagnostics().size(); }
+    std::vector<std::string> const& compileDiagnostics() const { return compiled->diagnostics; }
     static std::string normalized(std::string name);
     static Json report(Pose const& pose);
 };

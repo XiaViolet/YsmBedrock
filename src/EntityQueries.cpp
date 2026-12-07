@@ -1,4 +1,5 @@
 #include "EntityQueries.h"
+#include "mod/SilentFallback.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -24,9 +25,15 @@ MolangValue blockQueryResult(std::string_view blockId, std::span<MolangValue con
     std::function<bool(std::string const&)> const& hasNativeTag, bool requireAll) {
     if (tags.empty()) return std::string(blockId);
     for (auto const& argument : tags) {
-        if (!argument.isString()) return {};
+        if (!argument.isString()) {
+            silentfallback::invalidInput("相对方块标签查询的参数不是字符串");
+            return {};
+        }
         auto tag = canonicalRegistryId(argument.string());
-        if (tag.empty()) return {};
+        if (tag.empty()) {
+            silentfallback::invalidInput("相对方块标签查询的标签为空或无法规范化为资源 ID");
+            return {};
+        }
         bool matches = hasJavaBlockTag(blockId, tag) || (hasNativeTag && hasNativeTag(tag));
         if (matches != requireAll) return requireAll ? 0.0 : 1.0;
     }
@@ -34,7 +41,7 @@ MolangValue blockQueryResult(std::string_view blockId, std::span<MolangValue con
 }
 
 std::string EntityQueryInput::mainAnimation() const {
-    // AnimationRegister and PlayerMainPredicate define the source priority.
+
     if (passenger) return {};
     if (!alive) return "death";
     if (riptide) return "riptide";
@@ -51,14 +58,15 @@ std::string EntityQueryInput::mainAnimation() const {
     if (!onGround && !inWater) return "jump";
     if (onGround && crouching) return moving ? "sneak" : "sneaking";
     if (onGround && sprinting) return "run";
-    // Walking uses the signed limb amount; crawling and sneaking above use
-    // its absolute value (AnimationRegister.MIN_SPEED is a Java float).
+
     bool walking = walkAnimationSpeed ? static_cast<float>(*walkAnimationSpeed) > 0.05f : moving;
     if (onGround && walking) return "walk";
     return "idle";
 }
 void EntityQueryInput::setHeadAngles(double rawPitch, double interpolatedBodyYaw, double interpolatedHeadYaw) {
     bodyYaw = interpolatedBodyYaw;
+    bodyPitch = rawPitch;
+    eyePitch = rawPitch;
     headPitch = -rawPitch;
     auto net = std::fmod(interpolatedHeadYaw - interpolatedBodyYaw, 360.0);
     if (net >= 180) net -= 360;
@@ -66,14 +74,12 @@ void EntityQueryInput::setHeadAngles(double rawPitch, double interpolatedBodyYaw
     headYaw = -std::clamp(net, -85.0, 85.0);
 }
 void EntityQueryInput::setBedrockWeather(double rainStrength, double lightningStrength) {
-    // Bedrock's weather packets may carry weak rain/thunder (observed 0.05).
-    // These are active weather types, not Java's 0..1 transition amplitudes.
-    // Normalize host types before applying the source query's Java thresholds.
+
     auto active = [](double strength) { return std::isfinite(strength) ? (strength > 0 ? 1.0 : 0.0) : strength; };
     rainLevel = active(rainStrength);
     thunderLevel = active(lightningStrength);
 }
-// Adapted from the pinned YSM EntityBuiltins and PlayerStateTracker (Apache-2.0).
+
 void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) {
     context.particleOrigin = {input.position, input.yaw, input.bodyYaw, input.player};
     auto finite = [&](double value, char const* field) {
@@ -90,8 +96,7 @@ void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) 
         return result;
     };
     auto yaw = finite(input.yaw, "yaw");
-    // Local Java players sample yaw speed on entity ticks. Render/hand passes
-    // within one tick must observe the same value, independent of render FPS.
+
     if (!observed || input.tick < lastTick) yawSpeed = 0;
     else if (input.tick > lastTick) {
         auto ticks = static_cast<long double>(input.tick) - static_cast<long double>(lastTick);
@@ -102,7 +107,7 @@ void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) 
         lastTick = input.tick;
         lastYaw = yaw;
     }
-    number("query.yaw_speed", yawSpeed);
+    number("query.yaw_speed", input.simulationYawSpeed.value_or(yawSpeed));
     auto x = finite(input.velocity[0], "velocity_x"), y = finite(input.velocity[1], "velocity_y"),
          z = finite(input.velocity[2], "velocity_z");
     auto groundSpeed = finite(input.ownerGroundSpeed.value_or(std::hypot(x, z)*20), "query.ground_speed");
@@ -113,8 +118,7 @@ void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) 
     context.entityPosition = position;
     if (input.renderPosition && !input.renderingInInventory) {
         auto sampleTick = finite(input.positionSampleTicks.value_or(renderTick), "position_sample_ticks");
-        // Later render passes can use an earlier alpha within the same native
-        // simulation tick. Keep the last accepted movement for those passes.
+
         bool earlierPass = input.verticalTickDisplacement && previousRenderPosition
             && input.tick == positionOwnerTick && sampleTick < positionTick;
         if (!earlierPass && (!previousRenderPosition || sampleTick != positionTick)) {
@@ -153,13 +157,29 @@ void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) 
     }
     number("ysm.input_horizontal", lateral);
     number("ysm.input_vertical", forward);
-    // The source reads LivingEntity.yya / tracked moveY, not forward zza or
-    // world velocity. Keep the signed local input and its original units.
+
+    number("ysm.xxa", input.living ? input.moveInput[0] : 0);
     number("ysm.yya", input.living ? input.moveInput[1] : 0);
+    number("ysm.zza", input.living ? input.moveInput[2] : 0);
     number("ysm.fps", std::max(0.0, std::floor(finite(input.framesPerSecond, "fps"))));
+    auto optionalNumber = [&](char const* key, std::optional<double> value) {
+        if (value) number(key, *value);
+        else context.queries[key] = {};
+    };
     number("query.body_y_rotation", wrap(finite(input.bodyYaw, "body_yaw")));
+    optionalNumber("query.body_x_rotation", input.living ? input.bodyPitch : std::nullopt);
     number("query.eye_target_y_rotation", viewYaw);
-    // The upstream query names intentionally expose net yaw as x and pitch as y.
+    optionalNumber("query.eye_target_x_rotation", input.eyePitch);
+    optionalNumber("query.hurt_time", input.living ? input.hurtTime : std::nullopt);
+    optionalNumber("ysm.hurt_time", input.living ? input.hurtTime : std::nullopt);
+    optionalNumber("ysm.attack_time", input.living ? input.attackTime : std::nullopt);
+    optionalNumber("ysm.air_supply", input.airSupply);
+    optionalNumber("ysm.eye_in_water", input.eyeInWater);
+    flag("query.is_playing_dead", input.living && !input.alive);
+    flag("ysm.is_riptide", input.living && input.riptide);
+    flag("ysm.on_ladder", input.living && input.onClimbable);
+    number("ysm.delta_movement_length", std::hypot(x, y, z));
+
     number("query.head_x_rotation", input.headYaw);
     number("query.head_y_rotation", input.headPitch);
     number("ysm.head_pitch", input.headPitch);
@@ -168,18 +188,28 @@ void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) 
         ? elytra.sample(input.renderFrame, input.renderElytraLayer && !input.renderingInInventory,
             input.elytraEquipped, input.gliding, input.crouching, input.velocity) : 0.0f;
     number("ysm.elytra_rot_z", roll);
-    static constexpr int directions[]{3, 4, 2, 5}; // south, west, north, east (Java Direction IDs)
+    static constexpr int directions[]{3, 4, 2, 5};
     auto quadrant = static_cast<int>(std::floor(wrap(yaw) / 90 + 0.5));
     number("query.cardinal_facing_2d", directions[(quadrant % 4 + 4) % 4]);
     number("query.health", input.living ? input.health : 0);
     number("query.max_health", input.living ? input.maxHealth : 0);
     number("ysm.food_level", input.player ? input.foodLevel : 0);
-    number("query.time_stamp", input.worldTime);
+    auto dayTime = finite(input.worldTime, "query.time_stamp");
+    number("query.time_stamp", dayTime);
+    constexpr int ticksPerDay = 24000, noonOffsetTicks = 6000, moonPhases = 8;
+
+    number("query.time_of_day", std::fmod(static_cast<float>(dayTime + noonOffsetTicks) / ticksPerDay, 1.0f));
+    auto phase = std::fmod(std::trunc(dayTime / ticksPerDay), moonPhases);
+    number("query.moon_phase", phase < 0 ? phase + moonPhases : phase);
+    context.queries["ysm.dimension_name"] = input.dimensionName;
+    optionalNumber("ysm.block_light", input.blockLight);
+    optionalNumber("ysm.sky_light", input.skyLight);
     number("query.player_level", input.player ? input.playerLevel : 0);
     auto cameraDistance = 0.0;
     if (input.cameraPosition && !input.renderingInInventory) {
         auto const& camera = *input.cameraPosition;
-        cameraDistance = std::hypot(camera[0] - position[0], camera[1] - position[1], camera[2] - position[2]);
+        auto const& feet = input.position;
+        cameraDistance = std::hypot(camera[0] - feet[0], camera[1] - feet[1], camera[2] - feet[2]);
     }
     number("query.distance_from_camera", cameraDistance);
     context.cameraRotation = input.renderingInInventory ? std::array<double, 2>{} : input.cameraRotation;
@@ -224,8 +254,7 @@ void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) 
     number("ysm.person_view", input.viewPerspective);
     auto rain = finite(input.rainLevel, "rain_level"), thunder = finite(input.thunderLevel, "thunder_level");
     number("ysm.weather", rain * thunder > 0.9 ? 2 : rain > 0.2 ? 1 : 0);
-    // Java Math.abs(long) deliberately leaves MIN_VALUE negative. Preserve its
-    // remainder without overflowing signed C++ arithmetic.
+
     auto offset = input.uuidLeast == std::numeric_limits<std::int64_t>::min() ? -8
         : (input.uuidLeast < 0 ? -input.uuidLeast : input.uuidLeast) % 10;
     auto blink = std::fmod(renderTick + offset, 90.0);

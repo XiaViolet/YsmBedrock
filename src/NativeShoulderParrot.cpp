@@ -83,8 +83,7 @@ void observeShoulderPreview(BaseActorRenderContext const* context, ActorRenderDa
         auto& screen = static_cast<ScreenContext&>(context->mScreenContext);
         auto const& camera = static_cast<mce::Camera&>(screen.camera);
         auto const& projection = *camera.projectionMatrixStack->top()._m;
-        // Menu controls use an orthographic projection (constant clip w).
-        // Bedrock also sets mIsOnScreen for world and first-person passes.
+
         if (projection[0][3] == 0.f && projection[1][3] == 0.f &&
             projection[2][3] == 0.f && projection[3][3] != 0.f) {
             auto p = *data.position;
@@ -117,8 +116,7 @@ void drawShoulderParrot(AnimationRuntime const& model, Actor const& owner, BaseA
     }
     float alpha = context.mFrameAlpha;
     float yaw = glm::radians(owner.getInterpolatedBodyYaw(alpha));
-    // Bedrock compacts both seat indices and seat offsets when seat 0 leaves.
-    // Java keeps the surviving shoulder NBT in its original independent side.
+
     bool left = seat == 0;
     {
         std::scoped_lock lock(seatsMutex);
@@ -132,9 +130,7 @@ void drawShoulderParrot(AnimationRuntime const& model, Actor const& owner, BaseA
     auto rotateY = [](float angle) { return glm::rotate(glm::mat4(1), angle, glm::vec3(0, 1, 0)); };
     glm::vec3 relative;
     if (inventory) {
-        // LivePlayerRenderer submits the player and bird in the same UI
-        // matrix. Its camera position still describes the world behind the
-        // menu. Use the player's preview position and native feet offset.
+
         relative = preview.position;
         relative.y += owner.getFeetPos().y - owner.getPosition().y;
     } else {
@@ -144,9 +140,7 @@ void drawShoulderParrot(AnimationRuntime const& model, Actor const& owner, BaseA
         relative = feet - glm::vec3(camera.x, camera.y, camera.z);
     }
     auto world = glm::translate(glm::mat4(1), relative) * rotateY(glm::pi<float>() - yaw) * *locator;
-    // The native renderer supplies its own entity yaw and mesh orientation.
-    // Remove that yaw before its call; keep the original bird's variant,
-    // riding animation, lighting and RenderDragon submission.
+
     world *= rotateY(glm::radians(bird.getInterpolatedBodyYaw(alpha)) - glm::pi<float>());
     auto& screen = static_cast<ScreenContext&>(context.mScreenContext);
     auto& cameraState = static_cast<mce::Camera&>(screen.camera);
@@ -162,4 +156,3 @@ void drawShoulderParrot(AnimationRuntime const& model, Actor const& owner, BaseA
     draw();
 }
 }
-

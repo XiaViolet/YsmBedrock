@@ -1,6 +1,7 @@
 #pragma once
 #include "ModelParticles.h"
 #include "ModelPack.h"
+#include "AnimationSampler.h"
 #include "MolangRoamingSession.h"
 #include "BoneVisual.h"
 #include "NativeTextureSet.h"
@@ -78,6 +79,12 @@ public:
     bool needsIndividualSurfaces(Actor const& actor) const;
     bool rendersPlayer(Actor const& actor) const;
     unsigned handDrawMask(Actor const& actor, bool offhand, bool nativeUi) const;
+    // 用指定姿态算手部定位骨可见掩码。HUD 小人的身体位图和握点都来自同一个姿态快照，
+    // 掩码必须也从这份姿态算，不能再用 handDrawMask() 的缓存掩码：
+    // 后者只在玩家被原生渲染时更新（inventory 掩码只在 UI 渲染时更新），
+    // 行为一变（开关背包/菜单、模型切换、播放动作）就可能拿别的姿态的掩码，
+    // 从而把物品画在另一个隐藏/改位的握点骨上，表现为朝向突然翻转。
+    unsigned handDrawMaskForPose(Actor const& actor, Pose const& pose, bool offhand) const;
     int usingHand(Actor const& actor) const;
     bool drivesLanceCharge(Actor const& actor) const;
     std::optional<glm::mat4> shoulderTransform(bool left, bool inventory = false) const;

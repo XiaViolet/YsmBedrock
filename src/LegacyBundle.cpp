@@ -1,5 +1,4 @@
-// Compatibility with the official YesSteveModel-Native v1/v2 bundle reader.
-// Format and decoding order follow modules/legacy/src/bundle.cc (Apache-2.0).
+
 #include "LegacyBundle.h"
 #include "ContentHash.h"
 #include <Windows.h>
@@ -160,8 +159,7 @@ std::shared_ptr<LegacyFiles const> readLegacyV3(std::filesystem::path const& pat
     std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
     stream.seekg(0);
     require(static_cast<bool>(stream.read(reinterpret_cast<char*>(bytes.data()), size)), "Cannot read YSM v3 package");
-    // Returning to an installed model can reuse its decoded resources.
-    // Compare the archive bytes, so replacing it cannot return an old model.
+
     static std::mutex cacheMutex;
     static std::string cachedHash;
     static std::shared_ptr<LegacyFiles const> cachedFiles;

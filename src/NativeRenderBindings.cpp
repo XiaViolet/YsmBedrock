@@ -1,5 +1,6 @@
 #include "NativeRenderBindings.h"
 #include "HandSlotBinding.h"
+#include "LocatorRules.h"
 #include "mc/world/actor/RenderParams.h"
 #include "mc/client/renderer/actor/ActorRenderData.h"
 #include "mc/client/model/models/DataDrivenModel.h"
@@ -18,7 +19,6 @@
 #include "mc/deps/minecraft_renderer/renderer/BedrockTextureData.h"
 #include "mc/deps/json/Value.h"
 #include <algorithm>
-#include <bit>
 
 ExpressionNode::ExpressionNode(ExpressionNode const& source) : mImpl(std::in_place_type<float>, 0.0f) {
     if (auto constant = std::get_if<float>(&*source.mImpl)) mImpl->emplace<float>(*constant);
@@ -43,14 +43,13 @@ struct HeldItemBoneScope::Impl {
     std::vector<Entry> entries;
     std::vector<BoneEntry> bones;
 };
-// Resolve against the actual live entries. The client can supply a map
-// whose iterated hierarchy is present but is not found by our DLL's find().
+
 static auto findHierarchy(AnimationComponent& component, SkeletalHierarchyIndex index) {
     auto& hierarchies = *component.mBoneOrientations;
     return std::find_if(hierarchies.begin(), hierarchies.end(), [index](auto const& h) { return h.first == index; });
 }
 static auto equipmentFrame(std::vector<BoneOrientation>& bones, std::string_view hand, glm::mat4 const& grip) {
-    auto frameName = hand == "leftitem" ? "__ysm_equipment_leftitem" : "__ysm_equipment_rightitem";
+    auto frameName = ysm::locatorRules::equipmentFrameBone(hand);
     auto frame = std::ranges::find_if(bones, [&](auto const& bone) { return bone.mName->getString() == frameName; });
     if (frame == bones.end() || frame->mTransform->mData[2]->x == 0.f) return bones.end();
     auto pose = nativeEquipmentAtGrip(*frame->mMatrix->_m, grip);
@@ -67,7 +66,7 @@ HeldItemBoneScope::HeldItemBoneScope(RenderParams& params, std::string_view hand
     auto* component = params.mRootAnimationComponent ? params.mRootAnimationComponent : params.mAnimationComponent;
     auto* client = component ? component->tryGetClient() : nullptr;
     if (!client) return;
-    std::string destination = copy ? "__ysm_" + std::string(hand) + std::to_string(copy) : "__ysm_world_" + std::string(hand);
+    std::string destination = ysm::locatorRules::attachableGripBone(hand, copy);
     Impl pending{client, {}, {}};
     std::optional<glm::mat4> equipment;
     bool custom = !copy && stack.mItem && !stack.mItem->mFullName->getString().starts_with("minecraft:");
@@ -132,7 +131,7 @@ struct AttachableDraw {
             return r.child == child && r.hierarchy == hierarchy && r.index == index;
         });
         if (old == rolls.end()) rolls.push_back({child, hierarchy, index, degrees});
-        else old->degrees = degrees; // Native setup may have re-evaluated the channel.
+        else old->degrees = degrees;
         degrees = 0;
     }
     ~AttachableDraw() {
@@ -148,13 +147,12 @@ struct AttachableDraw {
 thread_local AttachableDraw* drawingGrip = nullptr;
 }
 unsigned defaultAttachableGrip(Actor const& actor, AttachableSlotIndex slot, unsigned mask) {
-    // Native setup can be re-entered while a numbered copy is being drawn.
+
     if (drawingGrip && drawingGrip->actor == &actor && drawingGrip->slot == slot) return drawingGrip->copy;
-    if (!mask || (mask & 1u)) return 0;
-    return 1u + static_cast<unsigned>(std::countr_zero(mask));
+
+    return ysm::locatorRules::selectedGripCopy(mask);
 }
-// Resolve the active hierarchy, since the bow changes its texture mesh
-// (including the local offset) for each draw stage.
+
 static std::optional<glm::mat4> rangedSpriteFromNative(DataDrivenModel const& model,
     SkeletalHierarchyIndex hierarchy, bool bow) {
     for (auto const& geometry : *model.mGeometries) {
@@ -164,7 +162,7 @@ static std::optional<glm::mat4> rangedSpriteFromNative(DataDrivenModel const& mo
         auto const& name = info->mName->getString();
         if (!(bow ? name.starts_with("geometry.bow_") : name.starts_with("geometry.crossbow_"))) continue;
         auto const& source = *info->mPtr;
-        auto node = source.mNodes->find("rightitem");
+        auto node = source.mNodes->find(std::string(ysm::locatorRules::handNativeName(ysm::locatorRules::HandSide::Right)));
         if (node == source.mNodes->end() || node->second.mTextureMeshes->size() != 1
             || !node->second.mBoxes->empty()) continue;
         auto const& mesh = node->second.mTextureMeshes->front();
@@ -187,6 +185,10 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
     bool elytra = (slot == AttachableSlotIndex::Torso || slot == AttachableSlotIndex::Body)
         && !firstPerson && item.mItem && item.mItem->mFullName->getString() == "minecraft:elytra";
     if (!hand && !elytra) return;
+
+    auto const rightItem = ysm::locatorRules::handNativeName(ysm::locatorRules::HandSide::Right);
+    auto const leftItem = ysm::locatorRules::handNativeName(ysm::locatorRules::HandSide::Left);
+    bool offhand = slot == AttachableSlotIndex::OffhandItem;
     auto* component = params.mRootAnimationComponent ? params.mRootAnimationComponent : params.mAnimationComponent;
     auto index = static_cast<std::size_t>(slot);
     if (!component || index >= component->mChildAnimationComponents->size()) return;
@@ -221,38 +223,37 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
             bool poleRoot = trident && expression && name == "pole";
             bool scopeRoot = spyglass && expression && name == "spyglass"
                 && bone.mBoneBindingExpression->getExpressionString() == "q.item_slot_to_bone_name(q.main_hand_item_use_duration > 0.0f ? 'head' : 'main_hand')";
-            auto sprite = rangedModel && name == "rightitem"
+            auto sprite = rangedModel && name == rightItem
                 ? rangedSpriteFromNative(*rangedModel, hierarchy, bow) : std::nullopt;
             if (hand && expression) {
-                name = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem";
+                name = offhand ? leftItem : rightItem;
                 if (!scopeRoot && !usesEquipmentSlotBone(bone.mBoneBindingExpression->getExpressionString())) {
-                    // Native slot queries can choose torso, head, or a hand each frame.
-                    // Unresolved expressions use the native queryable hand set by HeldItemBoneScope.
+
                     int parentIndex = bone.mParentBoneIndex;
                     if (handItem.empty() || handItem.starts_with("minecraft:") || parentIndex < 0) continue;
                     auto parent = findHierarchy(*component, bone.mParentSkeletalHierarchyIndex);
                     if (parent == component->mBoneOrientations->end() || static_cast<std::size_t>(parentIndex) >= parent->second.size()) continue;
                     auto const& resolved = parent->second[parentIndex].mName->getString();
-                    if (resolved != "rightitem" && resolved != "leftitem") continue;
+                    if (resolved != rightItem && resolved != leftItem) continue;
                     name = resolved;
                     dynamicBinding = true;
                 }
             } else {
-                if (elytra ? name != "body" : name != "rightitem" && name != "leftitem") continue;
+                if (elytra ? name != "body" : name != rightItem && name != leftItem) continue;
                 if (bone.mBoneBindingMethod != BoneBindingMethod::MatchingParentBoneName && !(elytra && expression)) continue;
             }
-            if (sprite && slot == AttachableSlotIndex::OffhandItem) name = "leftitem";
-            auto target = elytra ? "__ysm_elytra" : "__ysm_world_" + name;
-            if (copy && name == (slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem"))
-                target = "__ysm_" + name + std::to_string(copy);
+            if (sprite && offhand) name = leftItem;
+            auto target = elytra ? std::string("__ysm_elytra")
+                                 : ysm::locatorRules::attachableGripBone(name, 0);
+            if (copy && name == (offhand ? leftItem : rightItem))
+                target = ysm::locatorRules::attachableGripBone(name, copy);
             auto found = std::find_if(bones.begin(), bones.end(), [&](auto const& entry) { return entry.mName->getString() == target; });
             if (found == bones.end()) continue;
             if (!copy && hand && !handItem.empty() && !handItem.starts_with("minecraft:")) {
                 auto frame = equipmentFrame(bones, name, *found->mMatrix->_m);
                 if (frame != bones.end()) found = frame;
             }
-            // Native attachables bind directly to parent bone matrices; the
-            // query cache is independent of this parent skeleton binding.
+
             auto targetIndex = static_cast<int>(found - bones.begin());
             if (scopeRoot || poleRoot || shieldRoot || sprite) {
                 auto const& channels = bone.mTransform->mData;
@@ -277,8 +278,7 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
                 bool plain = !pre || *pre->_m == glm::mat4(1);
                 if (zero(*bone.mPivot) && plain && !bone.mOverrideStackMatrix
                     && bone.mRotationRelativeMode == BoneAnimationRelativeMode::Parent) {
-                    // A hidden parent has already erased the child's world
-                    // axes. The original local transform still survives.
+
                     auto vector = [](Vec3 const& v) { return glm::vec3(v.x, v.y, v.z); };
                     auto& rotation = *bone.mTransform->mData[1];
                     bool charge = vanillaLance && bone.mName->getString() == "spear";
@@ -311,8 +311,7 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
 }
 void drawAtAttachableGrip(RenderParams& params, AttachableSlotIndex slot, ItemStack const& item, Actor const& actor,
     unsigned copy, bool firstPerson, bool lanceCharge, std::function<void()> const& draw) {
-    // Keep the chosen grip and roll through nested native setup as well as
-    // mesh submission. Native render passes can rebuild the child matrix.
+
     struct Restore {
         AttachableDraw* previous;
         ~Restore() { drawingGrip = previous; }
@@ -507,7 +506,7 @@ bool NativeRenderBindings::bind(RenderParams& params, NativeTextureSet const& te
     if (std::none_of(impl->armorPolicies.begin(), impl->armorPolicies.end(), [&](auto const& binding) { return binding.model.lock() == model; }))
         impl->armorPolicies.push_back({model, static_cast<bool>(model->mHideArmor)});
     model->mHideArmor = true;
-    // Skin refreshes can replace GPU resources while Bedrock retains the model.
+
     if (textures != impl->boundTextures) {
         impl->restoreTextureBindings();
         impl->boundTextures = textures;
@@ -550,8 +549,7 @@ bool NativeRenderBindings::bind(RenderParams& params, NativeTextureSet const& te
             impl->parts.push_back(controller);
     }
     if (!prepared && texture) impl->models.push_back(model);
-    // A player-shadow submission can be nested inside renderFirstPerson.
-    // Its skeleton is sampled in world space, even while the HUD hand is active.
+
     auto shadow = params.mShadowContext;
     return FirstPersonRenderScope::isActive() && shadow != ShadowContext::ShadowOnly
         && shadow != ShadowContext::PlayerShadowMapOnly;
@@ -563,11 +561,16 @@ Json NativeRenderBindings::report(RenderParams& params) const {
     auto describeSkeletons = [](AnimationComponent* component) {
         Json result = Json::array();
         if (!component) return result;
+
+        auto const rightItem = ysm::locatorRules::handNativeName(ysm::locatorRules::HandSide::Right);
+        auto const leftItem = ysm::locatorRules::handNativeName(ysm::locatorRules::HandSide::Left);
+        auto const worldRightItem = ysm::locatorRules::attachableGripBone(rightItem, 0);
+        auto const worldLeftItem = ysm::locatorRules::attachableGripBone(leftItem, 0);
         for (auto const& [hierarchy, bones] : *component->mBoneOrientations) {
             Json skeleton = {{"hierarchy", static_cast<int>(hierarchy)}, {"bones", bones.size()}, {"item_bones", Json::array()}};
             for (auto const& bone : bones) {
                 auto const& name = bone.mName->getString();
-                if (name != "rightitem" && name != "leftitem" && name != "__ysm_world_rightitem" && name != "__ysm_world_leftitem") continue;
+                if (name != rightItem && name != leftItem && name != worldRightItem && name != worldLeftItem) continue;
                 auto const& matrix = *bone.mMatrix->_m;
                 skeleton["item_bones"].push_back({{"bone", name}, {"parent_index", static_cast<int>(bone.mParentBoneIndex)},
                     {"parent_hierarchy", static_cast<int>(bone.mParentSkeletalHierarchyIndex)},

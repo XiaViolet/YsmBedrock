@@ -18,7 +18,7 @@ class RenderController;
 class SkinnedMesh;
 class DataDrivenGeometry;
 namespace ysm {
-// Owns native model and animation resources for assigned entities.
+
 class NativeReplacedResources : public std::enable_shared_from_this<NativeReplacedResources> {
     struct Impl;
     struct Storage;

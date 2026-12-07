@@ -11,8 +11,6 @@ enum class RoamingRole { Producer, Consumer };
 enum class RoamingLimit { WireCompatible, LocalOnly };
 using RoamingPayload = std::map<std::string, float>;
 
-// One installation owns its state by value. Prepared field names never grow
-// during evaluation; body/arm exchange copied, named F32 payloads only.
 class MolangRoamingState {
     std::set<std::string> layout;
     RoamingRole ownerRole;
@@ -32,8 +30,7 @@ public:
     void write(std::string const& name, float value);
     bool hasDelta() const;
     RoamingPayload snapshot() const;
-    // Candidate installation only, before its first program executes. Native
-    // lifecycle admission enforces this window and initializes arm afterward.
+
     void initializeProducer(RoamingPayload const& payload);
     RoamingPayload full();
     RoamingPayload delta();
@@ -42,8 +39,6 @@ public:
     static void validateNamedPayload(RoamingPayload const& payload, RoamingLimit limit = RoamingLimit::WireCompatible);
 };
 
-// The synchronous animation owner calls these while both exact installations
-// are idle, under its frame lock. No work or borrowed state survives the call.
 void connectRoamingArm(MolangRoamingState const& body, MolangRoamingState& arm);
 std::optional<RoamingPayload> projectRoamingArm(MolangRoamingState& body, MolangRoamingState& arm);
 }

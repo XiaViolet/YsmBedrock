@@ -19,4 +19,10 @@ struct UiTextMaskCache {
 };
 std::uint64_t uiTextKey(std::span<UiPaint const> paint,float pixelDensity);
 UiTextAtlas rasterizeUiText(std::span<UiPaint const> paint,float pixelDensity,UiTextMaskCache* cache = nullptr);
+
+struct UiTextPrewarmStats { std::size_t masks = 0, bytes = 0, lookups = 0, hits = 0; };
+
+std::size_t prewarmUiTextMasks(std::span<UiPaint const> paint,float pixelDensity);
+void resetUiTextPrewarmMasks();
+UiTextPrewarmStats uiTextPrewarmStats();
 }

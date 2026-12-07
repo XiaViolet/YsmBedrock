@@ -34,8 +34,7 @@ struct SharedModelSource {
     std::function<ModelPack()> load;
 };
 using SharedModelCatalog = std::map<std::string, SharedModelSource>;
-// Preparation owns only CPU data and never changes the current selection or
-// preference file. The host accepts a choice after its native publication.
+
 class ModelLibrary {
     enum class Preparation { Select, Next, Catalog };
     struct Entry { std::filesystem::path path; std::string source, id; bool directory; };
@@ -47,9 +46,10 @@ class ModelLibrary {
     std::map<std::string, ModelFileStamp> pendingCards;
     SharedModelCatalog sharedModels;
     static std::vector<Entry> scan(std::filesystem::path const& directory, std::vector<std::string>& messages);
-    ModelChoice prepare(Preparation mode, std::function<void(ModelPack const&)> const& validate, std::stop_token stop, std::string const& target = {}, std::optional<ModelPack> imported = {}) const;
+
+    ModelChoice prepare(Preparation mode, std::function<void(ModelPack const&)> const& validate, std::stop_token stop, std::string const& target = {}, std::optional<ModelPack> imported = {}, bool allowWorkers = true) const;
 public:
-    // Private lookup inputs. These paths are never included in a room advertisement.
+
     static std::vector<std::filesystem::path> localArchiveFiles(std::filesystem::path const& library);
     static std::vector<std::filesystem::path> loadedDirectories(std::filesystem::path const& library, std::string const& key);
     ModelLibrary(std::filesystem::path models, std::filesystem::path selection);
@@ -57,9 +57,9 @@ public:
     ModelChoice initial(std::function<void(ModelPack const&)> validate = {}, std::stop_token stop = {}) const;
     ModelChoice next(std::function<void(ModelPack const&)> validate = {}, std::stop_token stop = {}) const;
     ModelChoice select(std::string const& source, std::function<void(ModelPack const&)> validate = {}, std::stop_token stop = {}) const;
-    // With no preview target, refresh only the catalog and its deferred card reads.
+
     ModelChoice browse(std::string const& source, std::stop_token stop = {}) const;
-    // Validate a private copy before publishing it in the local catalog.
+
     ModelChoice importSource(std::filesystem::path const& source, std::stop_token stop = {}) const;
     void accept(ModelChoice const& choice);
     void observe(ModelChoice const& choice);

@@ -84,8 +84,7 @@ std::string_view javaEntityId(std::string_view bedrockId, int boatVariant) {
 void appendJavaEntityTags(std::string_view id, std::vector<std::string>& tags) {
     appendTags(entityTags, id, tags);
     if (auto alias = javaEntityId(id); alias != id) appendTags(entityTags, alias, tags);
-    // Java 26.1.2 separates the ten ordinary boat/raft types. Bedrock also
-    // exposes one shared entity ID for these boats.
+
     static constexpr std::string_view boats[]{"minecraft:boat", "minecraft:oak_boat", "minecraft:spruce_boat",
         "minecraft:birch_boat", "minecraft:jungle_boat", "minecraft:acacia_boat", "minecraft:cherry_boat",
         "minecraft:dark_oak_boat", "minecraft:pale_oak_boat", "minecraft:mangrove_boat", "minecraft:bamboo_raft"};
@@ -137,17 +136,6 @@ std::string canonicalRegistryId(std::string_view value) {
     }
     return result;
 }
-std::string javaItemCategory(std::string_view nativeCategory, std::vector<std::string> const& tags) {
-    // Same order as YSM InnerClassify, including its own data tags.
-    static constexpr Entry categories[]{
-        {"sword", "ysm:swords"}, {"axe", "ysm:axes"}, {"pickaxe", "ysm:pickaxes"},
-        {"shovel", "ysm:shovels"}, {"hoe", "ysm:hoes"}, {"shield", "ysm:shields"},
-        {"crossbow", "ysm:crossbows"}, {"bow", "ysm:bows"}, {"fishing_rod", "ysm:fishing_rods"},
-        {"spear", "ysm:tridents"}, {"throwable_potion", "ysm:throwable_potion"}};
-    for (auto const& [category, tag] : categories)
-        if (nativeCategory == category || std::find(tags.begin(), tags.end(), tag) != tags.end()) return std::string(category);
-    return std::string(nativeCategory);
-}
 float JavaElytraPose::degrees() const {
     return static_cast<float>(static_cast<double>(roll) * 180.0 / std::numbers::pi);
 }
@@ -171,8 +159,7 @@ float JavaElytraInput::sample(std::uint64_t frame, bool renderLayer, bool equipp
         query = pose.degrees();
         advanced = false;
     }
-    // The source's animation queries run before its equipped wing layer calls
-    // setupAnim. Freeze that query for every body/hand/shadow pass this frame.
+
     if (!advanced && renderLayer && equipped) {
         pose.advance(gliding, crouching, velocity);
         advanced = true;

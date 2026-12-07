@@ -54,8 +54,7 @@ struct ParticleCue {
 };
 std::array<double, 3> blockVibrationVelocity(ParticleSpawn const& spawn, std::array<double, 3> const& center);
 void batchCampfireSmoke(std::vector<ParticleCue>& cues);
-// Empty/blank names are admitted no-ops. All numeric arguments are validated,
-// including the reserved arguments after the nine source-defined values.
+
 ParticleCue prepareParticle(std::string selector, std::span<float const> values, bool absolute);
 std::vector<ParticleSpawn> expandParticle(ParticleCue const& cue, std::mt19937& random, std::size_t budget);
 inline constexpr std::size_t sweepArcSize = 13;

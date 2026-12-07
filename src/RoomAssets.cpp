@@ -78,8 +78,6 @@ File openFile(fs::path const& path, wchar_t const* mode) {
     return File(f, &fclose);
 }
 
-// Each archive member is an input actually read by the importer. Packing a
-// model directory must never expose its siblings or unrelated files within it.
 void packDirectory(fs::path const& src, fs::path const& dest) {
     std::map<std::string, fs::path> members;
     ModelPack::loadRoom(src, &members);
@@ -88,8 +86,7 @@ void packDirectory(fs::path const& src, fs::path const& dest) {
     mz_zip_archive zip{};
     require(mz_zip_writer_init_cfile(&zip, out.get(), 0), "Cannot create room ZIP");
     struct Writer { mz_zip_archive* zip; ~Writer() { mz_zip_writer_end(zip); } } writer{&zip};
-    // miniz writes local DOS dates. The same local calendar date gives a
-    // reproducible archive across machines and independently of source mtimes.
+
     std::tm date{};
     date.tm_year = 100; date.tm_mon = 0; date.tm_mday = 1; date.tm_hour = 12; date.tm_isdst = -1;
     MZ_TIME_T time = std::mktime(&date);
@@ -118,7 +115,7 @@ void snapshot(fs::path const& source, fs::path const& destination) {
     else {
         auto size = fs::file_size(source);
         require(size && size <= RoomAssets::maxFileBytes, "Room model exceeds transfer limit");
-        // Bound the copy even if an editor is writing the selected file.
+
         std::ifstream in(source, std::ios::binary);
         std::ofstream out(destination, std::ios::binary | std::ios::trunc);
         require(in && out, "Cannot snapshot room model");
@@ -158,8 +155,7 @@ struct RoomAssets::Impl {
         for (auto const& entry : fs::directory_iterator(root)) {
             auto name = entry.path().filename().native();
             if (!name.starts_with(L".room-stage-") || reparse(entry.path()) || !entry.is_directory()) continue;
-            // A running client holds its lease without sharing. A crashed
-            // client releases the handle automatically, permitting recovery.
+
             auto guard = entry.path() / L"owner.lock";
             if (!regular(guard)) continue;
             HANDLE orphan = CreateFileW(guard.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -195,8 +191,7 @@ struct RoomAssets::Impl {
         if (additional > capacity) return false;
         struct Candidate { fs::path path; fs::file_time_type used; std::uint64_t size; };
         std::vector<Candidate> candidates;
-        // Count each final path once across receive, verification and atomic replacement.
-        // Other admissions must still allow for the old file in case the repair fails.
+
         std::map<fs::path, std::uint64_t> reserved;
         for (auto const& [digest, transfer] : transfers) reserved[path(transfer.asset)] = transfer.paused ? transfer.written : transfer.asset.size;
         for (auto const& entry : verifications) {
@@ -251,13 +246,12 @@ struct RoomAssets::Impl {
             v->second.used = fs::file_time_type::clock::now();
             return sameFile(asset, v->second.asset);
         }
-        // Keep negative results for this exact file stamp too. A damaged
-        // restart cache must not trigger a full hash/parse on every tick.
+
         auto stored = asset;
         stored.contentKey.clear();
         if (contentFileSha256(p, asset.size) == asset.digest) {
             try { describe(stored, ModelPack::loadRoom(p)); }
-            catch (std::exception const&) { /* A valid replacement can repair this entry. */ }
+            catch (std::exception const&) {  }
         }
         if (!regular(p) || fs::file_size(p) != asset.size || fs::last_write_time(p) != stamp) return false;
         verified[p] = {stored, stamp, fs::file_time_type::clock::now()};
@@ -266,8 +260,7 @@ struct RoomAssets::Impl {
     void commit(RelayAsset const& asset, fs::path const& source) {
         auto final = path(asset);
         require(!reparse(final), "Unsafe room cache destination");
-        // A corrupt file can be repaired. A wrong claimed content key cannot
-        // overwrite a sound file: source has already passed both identity checks.
+
         require(MoveFileExW(source.c_str(), final.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH),
             "Cannot atomically commit verified room model");
         remember(asset);
@@ -463,7 +456,7 @@ bool RoomAssets::reuseLibrary(RelayAsset const& asset, fs::path const& library) 
         }
         for (auto const& folder : ModelLibrary::loadedDirectories(root, asset.contentKey))
             if (reuseLocal(asset, folder)) return true;
-    } catch (std::exception const&) { /* An unavailable local source falls back to the negotiated download. */ }
+    } catch (std::exception const&) {  }
     return false;
 }
 

@@ -48,7 +48,7 @@ Json ModelPack::targetAnimations(ReplacedModelTarget const& target) const {
 }
 ReplacedModelTarget const* ModelPack::findTarget(ReplacedModelKind kind, std::string_view entityId,
     std::span<std::string const> registryTypeTags, int boatVariant) const {
-    // ClientCatalogManager.findRenderTarget selects the first matching entry.
+
     for (auto const& target : targets) if (target.kind == kind && target.matchesEntity(entityId, registryTypeTags, boatVariant)) return &target;
     return nullptr;
 }

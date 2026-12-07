@@ -1,0 +1,131 @@
+#pragma once
+
+#include "KeyBindings.h"
+#include "ModPaths.h"
+#include "ui/UiMetrics.h"
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <utility>
+
+namespace ysm::settings {
+namespace details {
+inline constexpr std::size_t MaxSettingsBytes = 65536;
+
+inline constexpr std::size_t MaxFavorites = 512;
+inline constexpr std::size_t MaxFavoriteBytes = 128;
+
+inline bool acceptFavorites(Json const& saved, Json& slot) {
+    if (!saved.is_array()) return false;
+    Json list = Json::array();
+    for (auto const& item : saved) {
+        if (list.size() >= MaxFavorites) break;
+        if (!item.is_string()) continue;
+        auto const& text = item.get_ref<std::string const&>();
+        if (text.empty() || text.size() > MaxFavoriteBytes) continue;
+        if (std::find(list.begin(), list.end(), text) != list.end()) continue;
+        list.push_back(text);
+    }
+    slot = std::move(list);
+    return true;
+}
+
+inline bool accept(Json const& current, Json const& saved, Json& slot, std::string const& key) {
+    if (current.is_boolean()) {
+        if (!saved.is_boolean()) return false;
+        slot = saved;
+        return true;
+    }
+    if (key == "favorites") return acceptFavorites(saved, slot);
+    if (key == "key_model_menu" || key == "key_roulette") {
+        if (!saved.is_string()) return false;
+
+        auto chord = KeyChord::parse(saved.get<std::string>());
+        if (!chord) return false;
+        slot = chord->text();
+        return true;
+    }
+    if (key == "menu_theme" || key == "preview_quality" || key == "preview_fps") {
+        if (!saved.is_number_integer()) return false;
+        auto low = key == "preview_fps" ? 15 : 0;
+        auto high = key == "menu_theme" ? 3 : key == "preview_quality" ? 2 : 60;
+        slot = std::clamp(saved.get<int>(), low, high);
+        return true;
+    }
+    if (key == "ui_scale") {
+
+        if (!saved.is_number_integer()) return false;
+        slot = std::clamp(saved.get<int>(), ui::uiScaleMin, ui::uiScaleMax);
+        return true;
+    }
+    if (key == "hud_fps") {
+        if (!saved.is_number_integer()) return false;
+        slot = static_cast<int>(std::clamp(saved.get<double>(), 5.0, 60.0));
+        return true;
+    }
+    if (key == "sound_volume" || key.starts_with("hud_")) {
+        if (!saved.is_number_integer()) return false;
+        slot = static_cast<int>(std::clamp(saved.get<double>(), 0.0, 100.0));
+        return true;
+    }
+    return false;
+}
+}
+
+inline std::filesystem::path file(std::filesystem::path const& modDir) {
+    return paths::config(modDir) / "ui-settings.json";
+}
+
+inline bool debugOverlayEnabled(std::filesystem::path const& modDir, Json const& values) {
+    if (values.value("debug_overlay", false)) return true;
+    static std::filesystem::path cachedConfig;
+    static bool diagnosticsFile = false;
+    auto config = paths::config(modDir);
+    if (cachedConfig != config) {
+        cachedConfig = config;
+        diagnosticsFile = std::filesystem::exists(config / "diagnostics.enable");
+    }
+    return diagnosticsFile;
+}
+
+inline Json load(std::filesystem::path const& modDir, Json defaults) {
+    auto const path = file(modDir);
+    std::error_code sizeError;
+    if (!std::filesystem::exists(path) || std::filesystem::file_size(path, sizeError) > details::MaxSettingsBytes
+        || sizeError)
+        return defaults;
+    try {
+        std::ifstream stream(path);
+        auto input = Json::parse(stream);
+        for (auto const& [key, value] : defaults.items()) {
+            auto saved = input.find(key);
+            if (saved == input.end()) continue;
+            details::accept(value, *saved, defaults[key], key);
+        }
+    } catch (std::exception const&) {
+
+    }
+    return defaults;
+}
+
+inline bool save(std::filesystem::path const& modDir, Json const& values) {
+    auto const path = file(modDir);
+    auto const temporary = path.string() + ".tmp";
+    try {
+        std::filesystem::create_directories(path.parent_path());
+        {
+            std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+            out << values.dump(2);
+            if (!out) return false;
+        }
+        std::error_code renameError;
+        std::filesystem::rename(temporary, path, renameError);
+        return !renameError;
+    } catch (std::exception const&) {
+        std::error_code cleanupError;
+        std::filesystem::remove(temporary, cleanupError);
+        return false;
+    }
+}
+}

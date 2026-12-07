@@ -17,8 +17,7 @@ std::unordered_map<Level const*, BedrockWeatherState> weatherByLevel;
 BedrockWeatherState& stateFor(Level const& level) {
     auto& state = weatherByLevel[&level];
     if (!state.snapshot().initialized) {
-        // Fallback for enabling the mod in a level whose StartGame was already
-        // received. Never overwrite later packet targets with this initial data.
+
         auto const& initial = level.mWeatherManager->mWeatherManagerProxy;
         state.initialize(initial->getRainLevel(), initial->getLightningLevel(), WeatherOrigin::InitialWorld);
     }

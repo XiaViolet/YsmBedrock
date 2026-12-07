@@ -2,13 +2,18 @@
 #include "Localization.h"
 #include <Windows.h>
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 
 namespace ysm {
 namespace {
+constexpr int atlasWidth=2048,atlasLimit=4096,maxLabels=512;
+constexpr std::size_t maxCacheEntries=1024,maxCacheBytes=16*1024*1024,maxPrewarmMasks=4096;
 std::wstring wide(std::string const& text) {
     int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),nullptr,0);
     if(!n)return {};std::wstring result(n,0);MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),result.data(),n);return result;
@@ -26,6 +31,70 @@ struct FontContext {
     }
 };
 struct Label {UiRect source;std::vector<unsigned char> rgba;int width,height,x=0,y=0;};
+
+struct LabelSpec {
+    UiTextMaskCache::Key key;
+    std::string text;
+    UiIcon icon=UiIcon::None;
+    bool isIcon=false;
+};
+
+bool labelSpec(UiPaint const& p,float density,LabelSpec& spec) {
+    if(!p.isAtlasItem()||p.rect.w<=0||p.rect.h<=0||!(p.color>>24))return false;
+    int pixels=std::clamp(static_cast<int>(std::round(p.scale*11*density)),8,128);
+    int style=(hasHan(p.text)?1:0)|(p.scale*10*density>=24?2:0);
+    int maxWidth=std::clamp(static_cast<int>(std::ceil(p.rect.w*density)),1,atlasWidth-4);
+    int height=std::clamp(static_cast<int>(std::ceil(p.rect.h*density)),pixels+4,256);
+    bool icon=p.icon!=UiIcon::None;
+    if(icon){pixels=uiIconPixels(std::min(p.rect.w,p.rect.h),density);maxWidth=height=pixels;style=-1;}
+    spec.isIcon=icon;spec.icon=p.icon;spec.text=icon?std::string{}:p.text;
+    spec.key=UiTextMaskCache::Key{icon?std::string(uiIconNames[static_cast<std::size_t>(p.icon)]):p.text,pixels,maxWidth,height,style};
+    return true;
+}
+
+UiTextMaskCache::Mask buildMask(LabelSpec const& spec,FontContext& fonts) {
+    UiTextMaskCache::Mask local;
+    int pixels=std::get<1>(spec.key),maxWidth=std::get<2>(spec.key),height=std::get<3>(spec.key),style=std::get<4>(spec.key);
+    if(spec.isIcon){local.width=local.height=pixels;local.alpha=rasterizeUiIcon(spec.icon,pixels);return local;}
+    auto text=wide(spec.text);if(text.empty())return local;
+    fonts.font(pixels,style);
+    SIZE extent{};if(!GetTextExtentPoint32W(fonts.dc,text.data(),static_cast<int>(text.size()),&extent))return local;
+    int width=std::clamp(static_cast<int>(extent.cx+2),1,maxWidth);
+    BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;
+    info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+    void* bits=nullptr;HBITMAP bitmap=CreateDIBSection(fonts.dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    if(!bitmap||!bits){if(bitmap)DeleteObject(bitmap);throw std::runtime_error("Cannot rasterize UI label");}
+    auto original=SelectObject(fonts.dc,bitmap);
+    struct RestoreBitmap { HDC dc; HGDIOBJ original; HBITMAP bitmap; ~RestoreBitmap(){SelectObject(dc,original);DeleteObject(bitmap);} } restore{fonts.dc,original,bitmap};
+    std::fill_n(static_cast<unsigned char*>(bits),width*height*4,0);
+    SetTextColor(fonts.dc,RGB(255,255,255));SetBkColor(fonts.dc,RGB(0,0,0));SetBkMode(fonts.dc,OPAQUE);
+    RECT rect{0,0,width,height};DrawTextW(fonts.dc,text.data(),static_cast<int>(text.size()),&rect,DT_LEFT|DT_TOP|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
+    GdiFlush();
+    local.width=width;local.height=height;local.alpha.resize(static_cast<std::size_t>(width)*height);
+    auto* source=static_cast<unsigned char const*>(bits);
+    for(std::size_t i=0;i<local.alpha.size();++i) local.alpha[i]=std::max({source[i*4],source[i*4+1],source[i*4+2]});
+    return local;
+}
+
+bool insertMask(UiTextMaskCache& cache,UiTextMaskCache::Key const& key,UiTextMaskCache::Mask const& mask) {
+    auto bytes=mask.alpha.size()+std::get<0>(key).size();
+    if(bytes>maxCacheBytes)return false;
+    if(cache.masks.size()>=maxCacheEntries||cache.bytes+bytes>maxCacheBytes)cache.clear();
+    auto [entry,inserted]=cache.masks.emplace(key,mask);
+    if(inserted)cache.bytes+=bytes;else entry->second=mask;
+    return true;
+}
+
+struct PrewarmStore {std::map<UiTextMaskCache::Key,std::shared_ptr<UiTextMaskCache::Mask const>> masks;};
+std::mutex prewarmMutex;
+std::map<UiTextMaskCache::Key,std::shared_ptr<UiTextMaskCache::Mask const>> prewarmWorking;
+std::shared_ptr<PrewarmStore const> prewarmPublished;
+std::size_t prewarmWorkingBytes=0;
+std::atomic<std::size_t> prewarmLookups{0},prewarmHits{0};
+std::shared_ptr<PrewarmStore const> prewarmSnapshot() {
+    std::scoped_lock lock(prewarmMutex);
+    return prewarmPublished;
+}
 }
 std::uint64_t uiTextKey(std::span<UiPaint const> paint,float density) {
     std::uint64_t hash=1469598103934665603ull;auto byte=[&](unsigned char v){hash^=v;hash*=1099511628211ull;};
@@ -36,54 +105,35 @@ std::uint64_t uiTextKey(std::span<UiPaint const> paint,float density) {
 }
 UiTextAtlas rasterizeUiText(std::span<UiPaint const> paint,float density,UiTextMaskCache* cache) {
     UiTextAtlas result;result.pixelDensity=std::clamp(density,.5f,12.f);density=result.pixelDensity;
-    FontContext fonts;std::vector<Label> labels;constexpr int atlasWidth=2048,atlasLimit=4096;
+
+    auto prewarm=prewarmSnapshot();
+    FontContext fonts;std::vector<Label> labels;
     for(auto const& p:paint) {
-        if(!p.isAtlasItem()||p.rect.w<=0||p.rect.h<=0||!(p.color>>24))continue;
-        if(labels.size()>=512)throw std::runtime_error("UI text label budget exceeded");
-        int pixels=std::clamp(static_cast<int>(std::round(p.scale*11*density)),8,128);
-        int style=(hasHan(p.text)?1:0)|(p.scale*10*density>=24?2:0);
-        int maxWidth=std::clamp(static_cast<int>(std::ceil(p.rect.w*density)),1,atlasWidth-4);
-        int height=std::clamp(static_cast<int>(std::ceil(p.rect.h*density)),pixels+4,256);
-        bool icon=p.icon!=UiIcon::None;
-        if(icon){pixels=uiIconPixels(std::min(p.rect.w,p.rect.h),density);maxWidth=height=pixels;style=-1;}
-        UiTextMaskCache::Key key{icon?std::string(uiIconNames[static_cast<std::size_t>(p.icon)]):p.text,pixels,maxWidth,height,style};
-        UiTextMaskCache::Mask local;
-        UiTextMaskCache::Mask const* mask = nullptr;
+        LabelSpec spec;
+        if(!labelSpec(p,density,spec))continue;
+        if(labels.size()>=maxLabels)throw std::runtime_error("UI text label budget exceeded");
+        auto const& key=spec.key;
+        UiTextMaskCache::Mask const* mask=nullptr;
         if(cache) if(auto found=cache->masks.find(key);found!=cache->masks.end()) mask=&found->second;
-        if(!mask) {
-            if(icon){local.width=local.height=pixels;local.alpha=rasterizeUiIcon(p.icon,pixels);}
-            else {
-            auto text=wide(p.text);if(text.empty())continue;
-            fonts.font(pixels,style);
-            SIZE extent{};if(!GetTextExtentPoint32W(fonts.dc,text.data(),static_cast<int>(text.size()),&extent))continue;
-            int width=std::clamp(static_cast<int>(extent.cx+2),1,maxWidth);
-            BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;
-            info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
-            void* bits=nullptr;HBITMAP bitmap=CreateDIBSection(fonts.dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
-            if(!bitmap||!bits){if(bitmap)DeleteObject(bitmap);throw std::runtime_error("Cannot rasterize UI label");}
-            auto original=SelectObject(fonts.dc,bitmap);
-            struct RestoreBitmap { HDC dc; HGDIOBJ original; HBITMAP bitmap; ~RestoreBitmap(){SelectObject(dc,original);DeleteObject(bitmap);} } restore{fonts.dc,original,bitmap};
-            std::fill_n(static_cast<unsigned char*>(bits),width*height*4,0);
-            SetTextColor(fonts.dc,RGB(255,255,255));SetBkColor(fonts.dc,RGB(0,0,0));SetBkMode(fonts.dc,OPAQUE);
-            RECT rect{0,0,width,height};DrawTextW(fonts.dc,text.data(),static_cast<int>(text.size()),&rect,DT_LEFT|DT_TOP|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
-            GdiFlush();
-            local.width=width;local.height=height;local.alpha.resize(static_cast<std::size_t>(width)*height);
-            auto* source=static_cast<unsigned char const*>(bits);
-            for(std::size_t i=0;i<local.alpha.size();++i) local.alpha[i]=std::max({source[i*4],source[i*4+1],source[i*4+2]});
+        if(!mask && prewarm) {
+            prewarmLookups.fetch_add(1,std::memory_order_relaxed);
+            if(auto found=prewarm->masks.find(key);found!=prewarm->masks.end()) {
+                prewarmHits.fetch_add(1,std::memory_order_relaxed);
+                if(cache && insertMask(*cache,key,*found->second)) mask=&cache->masks.find(key)->second;
+                else mask=found->second.get();
             }
-            constexpr std::size_t maxCacheBytes=16*1024*1024;
-            if(cache && local.alpha.size()+std::get<0>(key).size()<=maxCacheBytes) {
-                auto bytes=local.alpha.size()+std::get<0>(key).size();
-                if(cache->masks.size()>=1024 || cache->bytes+bytes>maxCacheBytes) cache->clear();
-                auto [entry,inserted]=cache->masks.emplace(std::move(key),std::move(local));
-                if(inserted)cache->bytes+=bytes;
-                mask=&entry->second;
-            } else mask=&local;
+        }
+        UiTextMaskCache::Mask local;
+        if(!mask) {
+            local=buildMask(spec,fonts);
+            if(local.width<=0)continue;
+            if(cache && insertMask(*cache,key,local)) mask=&cache->masks.find(key)->second;
+            else mask=&local;
         }
         Label label;label.width=mask->width;label.height=mask->height;
         label.source={p.rect.x,p.rect.y,mask->width/density,mask->height/density};
-        if(p.centered||icon)label.source.x+=(p.rect.w-label.source.w)/2;
-        if(icon)label.source.y+=(p.rect.h-label.source.h)/2;
+        if(p.centered||spec.isIcon)label.source.x+=(p.rect.w-label.source.w)/2;
+        if(spec.isIcon)label.source.y+=(p.rect.h-label.source.h)/2;
         label.source.x=std::round(label.source.x*density)/density;
         label.source.y=std::round(label.source.y*density)/density;
         label.rgba.resize(mask->alpha.size()*4);
@@ -101,5 +151,37 @@ UiTextAtlas rasterizeUiText(std::span<UiPaint const> paint,float density,UiTextM
         result.image.rgba.data()+(static_cast<std::size_t>(label.y+row)*atlasWidth+label.x)*4);
         result.quads.push_back({label.source,{static_cast<float>(label.x)/atlasWidth,static_cast<float>(label.y)/height,static_cast<float>(label.width)/atlasWidth,static_cast<float>(label.height)/height}});}
     return result;
+}
+std::size_t prewarmUiTextMasks(std::span<UiPaint const> paint,float density) {
+    if(!std::isfinite(density))return 0;
+    auto clamped=std::clamp(density,.5f,12.f);
+    std::scoped_lock lock(prewarmMutex);
+    FontContext fonts;std::size_t added=0;
+    for(auto const& p:paint) {
+        LabelSpec spec;
+        if(!labelSpec(p,clamped,spec))continue;
+        if(prewarmWorking.size()>=maxPrewarmMasks)break;
+        if(prewarmWorking.contains(spec.key))continue;
+        auto mask=buildMask(spec,fonts);
+        if(mask.width<=0)continue;
+        prewarmWorkingBytes+=mask.alpha.size()+std::get<0>(spec.key).size();
+        prewarmWorking.emplace(spec.key,std::make_shared<UiTextMaskCache::Mask const>(std::move(mask)));
+        ++added;
+    }
+    if(added||!prewarmPublished) {
+        auto store=std::make_shared<PrewarmStore>();
+        store->masks=prewarmWorking;
+        prewarmPublished=store;
+    }
+    return added;
+}
+void resetUiTextPrewarmMasks() {
+    std::scoped_lock lock(prewarmMutex);
+    prewarmWorking.clear();prewarmPublished.reset();prewarmWorkingBytes=0;
+    prewarmLookups.store(0,std::memory_order_relaxed);prewarmHits.store(0,std::memory_order_relaxed);
+}
+UiTextPrewarmStats uiTextPrewarmStats() {
+    std::scoped_lock lock(prewarmMutex);
+    return {prewarmWorking.size(),prewarmWorkingBytes,prewarmLookups.load(std::memory_order_relaxed),prewarmHits.load(std::memory_order_relaxed)};
 }
 }

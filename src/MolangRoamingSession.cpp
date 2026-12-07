@@ -8,8 +8,7 @@ MolangRoamingSession::Prepared MolangRoamingSession::prepare(std::string key,
     if (key.empty() || !installation) throw std::runtime_error("Roaming preparation needs a model and installation");
     auto found = retained.find(key);
     RoamingPayload values = found == retained.end() ? RoamingPayload{} : found->second.values;
-    // Validate against the complete body layout before changing either session
-    // or installed state. An incompatible candidate leaves retention intact.
+
     auto limit = localOnly ? RoamingLimit::LocalOnly : RoamingLimit::WireCompatible;
     MolangRoamingState candidate(fields, RoamingRole::Producer, limit);
     candidate.initializeProducer(values);
@@ -60,7 +59,7 @@ std::optional<RoamingSnapshot> MolangRoamingSession::snapshot(std::string const&
 bool MolangRoamingSession::firstBaseline(std::string const& key, RoamingPayload const& values) {
     MolangRoamingState::validateNamedPayload(values);
     if (key.empty()) throw std::runtime_error("Roaming baseline needs a model");
-    if (retained.contains(key)) return false; // Ordinary self echoes keep local continuity.
+    if (retained.contains(key)) return false;
     retained.emplace(key, Retained{values, ++revision});
     if (!active || active->key != key) return false;
     active->installation.reset();

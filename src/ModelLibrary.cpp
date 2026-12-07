@@ -7,6 +7,7 @@
 #include <fstream>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <cerrno>
 #include <fcntl.h>
 #include <io.h>
@@ -52,6 +53,106 @@ std::string authorName(Json const& metadata) {
 void displayMetadata(Json& row, std::string const& name, std::string const& author) {
     if (!name.empty()) row["name"] = name;
     if (!author.empty()) row["author"] = author;
+}
+
+struct SourceCardInfo {
+    std::string name, author, thumbnail, icon;
+    Json languages = Json::object();
+};
+struct SourceCacheEntry {
+    ModelFileStamp stamp;
+    SourceCardInfo card;
+    std::size_t bytes = 0;
+    std::uint64_t lastUse = 0;
+    bool hasStamp = false, legacyKnown = false, legacy = false, infoKnown = false;
+};
+std::mutex sourceCacheMutex;
+std::map<std::string, SourceCacheEntry> sourceCache;
+std::size_t sourceCacheBytes = 0;
+std::uint64_t sourceCacheClock = 0;
+
+constexpr std::size_t sourceCacheByteBudget = 8u * 1024 * 1024;
+constexpr std::uintmax_t sourceCacheEntryBudget = 4096;
+std::string sourceCacheKey(std::filesystem::path const& path) {
+    return utf8(path.lexically_normal());
+}
+SourceCardInfo cardInfo(Json const& info) {
+    SourceCardInfo card;
+    auto const metadata = info.find("metadata");
+    if (metadata != info.end() && metadata->is_object()) {
+        card.name = text(*metadata, "name");
+        card.author = authorName(*metadata);
+    }
+    auto const languages = info.find("languages");
+    if (languages != info.end() && languages->is_object()) card.languages = *languages;
+    for (auto key : {"thumbnail", "icon"}) {
+        auto const found = info.find(key);
+        if (found == info.end() || !found->is_string()) continue;
+        (std::string_view(key) == "thumbnail" ? card.thumbnail : card.icon) = found->get<std::string>();
+    }
+    return card;
+}
+std::size_t cardBytes(SourceCardInfo const& card) {
+    return sizeof(SourceCardInfo) + card.name.size() + card.author.size() + card.thumbnail.size()
+        + card.icon.size() + card.languages.dump().size();
+}
+SourceCacheEntry* touchSourceLocked(std::filesystem::path const& path, ModelFileStamp const& stamp) {
+    auto const found = sourceCache.find(sourceCacheKey(path));
+    if (found == sourceCache.end() || !found->second.hasStamp || !(found->second.stamp == stamp)) return nullptr;
+    found->second.lastUse = ++sourceCacheClock;
+    return &found->second;
+}
+void trimSourceCacheLocked() {
+    while (!sourceCache.empty()
+        && (sourceCacheBytes > sourceCacheByteBudget || sourceCache.size() > sourceCacheEntryBudget)) {
+        auto oldest = sourceCache.begin();
+        for (auto it = sourceCache.begin(); it != sourceCache.end(); ++it)
+            if (it->second.lastUse < oldest->second.lastUse) oldest = it;
+        sourceCacheBytes -= oldest->second.bytes;
+        sourceCache.erase(oldest);
+    }
+}
+SourceCacheEntry& writableSourceLocked(std::filesystem::path const& path, ModelFileStamp const& stamp) {
+    auto& entry = sourceCache[sourceCacheKey(path)];
+    if (!entry.hasStamp || !(entry.stamp == stamp)) {
+        sourceCacheBytes -= entry.bytes;
+        entry = SourceCacheEntry{};
+        entry.hasStamp = true;
+        entry.stamp = stamp;
+    }
+    entry.lastUse = ++sourceCacheClock;
+    return entry;
+}
+bool cachedLegacy(std::filesystem::path const& path, ModelFileStamp const& stamp, bool& legacy) {
+    std::scoped_lock lock(sourceCacheMutex);
+    auto const entry = touchSourceLocked(path, stamp);
+    if (!entry || !entry->legacyKnown) return false;
+    legacy = entry->legacy;
+    return true;
+}
+void rememberLegacy(std::filesystem::path const& path, ModelFileStamp const& stamp, bool legacy) {
+    std::scoped_lock lock(sourceCacheMutex);
+    auto& entry = writableSourceLocked(path, stamp);
+    entry.legacy = legacy;
+    entry.legacyKnown = true;
+    trimSourceCacheLocked();
+}
+bool cachedCard(std::filesystem::path const& path, ModelFileStamp const& stamp, SourceCardInfo& card) {
+    std::scoped_lock lock(sourceCacheMutex);
+    auto const entry = touchSourceLocked(path, stamp);
+    if (!entry || !entry->infoKnown) return false;
+    card = entry->card;
+    return true;
+}
+void rememberCard(std::filesystem::path const& path, ModelFileStamp const& stamp, Json const& info) {
+    std::scoped_lock lock(sourceCacheMutex);
+    auto& entry = writableSourceLocked(path, stamp);
+    entry.card = cardInfo(info);
+    entry.infoKnown = true;
+    sourceCacheBytes -= entry.bytes;
+    entry.bytes = cardBytes(entry.card);
+    sourceCacheBytes += entry.bytes;
+    trimSourceCacheLocked();
 }
 }
 ModelLibrary::ModelLibrary(std::filesystem::path models, std::filesystem::path selection)
@@ -102,11 +203,21 @@ std::vector<ModelLibrary::Entry> ModelLibrary::scan(std::filesystem::path const&
         std::string source(reinterpret_cast<char const*>(relativeName.data()), relativeName.size());
         bool folder;
         try {
-            auto resolved = std::filesystem::canonical(item.path());
-            auto relative = resolved.lexically_relative(root);
-            if (item.is_symlink() || relative.empty() || *relative.begin() == "..") {
+
+            auto attributes = GetFileAttributesW(item.path().c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES)
+                throw std::runtime_error(std::system_category().message(static_cast<int>(GetLastError())));
+            if (item.is_symlink()) {
                 note(messages, "Skipping linked or external model source: " + source);
                 return;
+            }
+            if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                auto resolved = std::filesystem::canonical(item.path());
+                auto relative = resolved.lexically_relative(root);
+                if (relative.empty() || *relative.begin() == "..") {
+                    note(messages, "Skipping linked or external model source: " + source);
+                    return;
+                }
             }
             folder = item.is_directory();
             auto extension = lower(utf8(item.path().extension()));
@@ -124,8 +235,7 @@ std::vector<ModelLibrary::Entry> ModelLibrary::scan(std::filesystem::path const&
             auto begin = result.size();
             for (auto const& child : std::filesystem::directory_iterator(item.path(), std::filesystem::directory_options::skip_permission_denied))
                 self(self, child, depth + 1);
-             
-             
+
             if (depth == 1 && result.size() == begin + 1 && result.back().directory) {
                 result.back() = std::move(entry);
                 return;
@@ -142,7 +252,7 @@ std::vector<ModelLibrary::Entry> ModelLibrary::scan(std::filesystem::path const&
     });
     return result;
 }
-ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack const&)> const& validate, std::stop_token stop, std::string const& target, std::optional<ModelPack> imported) const {
+ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack const&)> const& validate, std::stop_token stop, std::string const& target, std::optional<ModelPack> imported, bool allowWorkers) const {
     ModelChoice result;
     result.diagnostics = preferenceDiagnostics;
     if (stop.stop_requested()) { result.cancelled = true; return result; }
@@ -150,38 +260,105 @@ ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack
         auto entries = scan(directory, result.diagnostics);
         for (auto const& [source, shared] : sharedModels)
             entries.push_back({{}, source, source, false});
-        std::map<std::string, ModelFileStamp> legacyV3Stamps;
-        for (auto const& entry : entries) {
-            if (stop.stop_requested()) { result.cancelled = true; return result; }
+
+        struct CatalogRow {
+            Json row;
+            std::map<std::string, CachedModelMetadata> archive;
+            std::map<std::string, ModelFileStamp> pending;
+            std::optional<std::pair<std::string, ModelFileStamp>> legacyStamp;
+            bool built = false;
+        };
+        std::vector<CatalogRow> rows(entries.size());
+        auto serverAuthor = gameText("服务器", "Server");
+        auto buildRow = [&](std::size_t index) {
+            auto const& entry = entries[index];
+            auto& target = rows[index];
             if (auto source = sharedModels.find(entry.source); source != sharedModels.end()) {
-                result.catalog.push_back({{"source", entry.source}, {"id", entry.id}, {"kind", "server"},
-                    {"name", source->second.title}, {"author", gameText("服务器", "Server")}, {"status", "unloaded"}});
-                continue;
+                target.row = {{"source", entry.source}, {"id", entry.id}, {"kind", "server"},
+                    {"name", source->second.title}, {"author", serverAuthor}, {"status", "unloaded"}};
+                target.built = true;
+                return;
             }
             auto kind = entry.directory ? "folder" : lower(utf8(entry.path.extension())).substr(1);
             Json row{{"source", entry.source}, {"id", entry.id}, {"kind", kind}, {"status", "unloaded"}};
             try {
-                 
-                 
-                if (kind == "ysm" && isLegacyV3(entry.path)) {
-                    if (auto stamp = fileStamp(entry.path)) {
-                        legacyV3Stamps.emplace(entry.source, *stamp);
+
+                auto stamp = fileStamp(entry.path);
+                bool legacy = false;
+                if (kind == "ysm") {
+                    if (stamp) {
+                        if (!cachedLegacy(entry.path, *stamp, legacy)) {
+                            legacy = isLegacyV3(entry.path);
+                            rememberLegacy(entry.path, *stamp, legacy);
+                        }
+                    } else legacy = isLegacyV3(entry.path);
+                }
+                if (kind == "ysm" && legacy) {
+                    if (stamp) {
+                        target.legacyStamp.emplace(entry.source, *stamp);
                         auto cached = archiveMetadata.find(entry.source);
                         if (cached != archiveMetadata.end() && cached->second.stamp == *stamp) {
                             displayMetadata(row, cached->second.name, cached->second.author);
                             row["languages"] = cached->second.languages;
-                            result.archiveMetadata.emplace(entry.source, cached->second);
-                        } else result.pendingCards.emplace(entry.source, *stamp);
+                            target.archive.emplace(entry.source, cached->second);
+                        } else target.pending.emplace(entry.source, *stamp);
                     }
                 } else {
-                    auto info = ModelPack::uiInfo(entry.path);
-                    auto const& metadata = info.at("metadata");
-                    displayMetadata(row, text(metadata, "name"), authorName(metadata));
-                    row["languages"] = std::move(info.at("languages"));
+                    SourceCardInfo card;
+                    if (stamp && cachedCard(entry.path, *stamp, card)) {
+                        displayMetadata(row, card.name, card.author);
+                        row["languages"] = card.languages;
+                        if (!card.thumbnail.empty()) row["thumbnail"] = card.thumbnail;
+                        if (!card.icon.empty()) row["icon"] = card.icon;
+                    } else {
+                        auto info = ModelPack::uiInfo(entry.path);
+                        if (stamp) rememberCard(entry.path, *stamp, info);
+                        auto const& metadata = info.at("metadata");
+                        displayMetadata(row, text(metadata, "name"), authorName(metadata));
+                        row["languages"] = std::move(info.at("languages"));
+
+                        for (auto key : {"thumbnail", "icon"})
+                            if (auto found = info.find(key); found != info.end() && found->is_string()) row[key] = *found;
+                    }
                 }
             } catch (std::exception const&) {   }
-            result.catalog.push_back(std::move(row));
+            target.row = std::move(row);
+            target.built = true;
+        };
+        bool catalogCancelled = false;
+        auto const workerLimit = static_cast<std::size_t>(std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
+
+        auto const workerCount = (!allowWorkers || entries.size() < 64) ? std::size_t{1} : workerLimit;
+        if (workerCount <= 1) {
+            for (std::size_t index = 0; index < entries.size(); ++index) {
+                if (stop.stop_requested()) { catalogCancelled = true; break; }
+                buildRow(index);
+            }
+        } else {
+            std::atomic<std::size_t> next{0};
+            std::vector<std::thread> workers;
+            workers.reserve(workerCount);
+            for (std::size_t worker = 0; worker < workerCount; ++worker)
+                workers.emplace_back([&] {
+                    for (;;) {
+                        auto index = next.fetch_add(1, std::memory_order_relaxed);
+                        if (index >= rows.size()) return;
+                        if (stop.stop_requested()) return;
+                        buildRow(index);
+                    }
+                });
+            for (auto& worker : workers) worker.join();
+            catalogCancelled = stop.stop_requested();
         }
+        std::map<std::string, ModelFileStamp> legacyV3Stamps;
+        for (auto& built : rows) {
+            if (!built.built) continue;
+            if (built.legacyStamp) legacyV3Stamps.emplace(built.legacyStamp->first, built.legacyStamp->second);
+            for (auto& [source, stamp] : built.pending) result.pendingCards.emplace(source, stamp);
+            for (auto& [source, metadata] : built.archive) result.archiveMetadata.emplace(source, std::move(metadata));
+            result.catalog.push_back(std::move(built.row));
+        }
+        if (catalogCancelled) { result.cancelled = true; return result; }
         if (mode == Preparation::Catalog) return result;
         bool advance = mode == Preparation::Next;
         if (entries.empty()) { note(result.diagnostics, "No YSM source packages found"); return result; }
@@ -242,8 +419,8 @@ ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack
                 displayMetadata(row, name, author);
                 auto languages = pack.catalogLanguages();
                 row["languages"] = languages;
-                if (auto stamp = legacyV3Stamps.find(entry.source);
-                    stamp != legacyV3Stamps.end() && fileStamp(entry.path) == stamp->second)
+
+                if (auto stamp = legacyV3Stamps.find(entry.source); stamp != legacyV3Stamps.end())
                     result.archiveMetadata.insert_or_assign(entry.source, CachedModelMetadata{stamp->second, name, author, std::move(languages)});
                 result.source = entry.source;
                 result.pendingCards.erase(entry.source);
@@ -275,7 +452,8 @@ ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack
     return result;
 }
 ModelChoice ModelLibrary::initial(std::function<void(ModelPack const&)> validate, std::stop_token stop) const {
-    return prepare(Preparation::Select, validate, stop);
+
+    return prepare(Preparation::Select, validate, stop, {}, {}, false);
 }
 ModelChoice ModelLibrary::next(std::function<void(ModelPack const&)> validate, std::stop_token stop) const {
     return prepare(Preparation::Next, validate, stop);
@@ -300,7 +478,7 @@ ModelChoice ModelLibrary::importSource(std::filesystem::path const& input, std::
         throw std::runtime_error(gameText("支持 ZIP、YSM 和模型源文件夹", "Supported: ZIP, YSM and model source folders"));
     if (source.filename().empty())
         throw std::runtime_error(gameText("请选择具体模型", "Select a specific model"));
-     
+
     for (auto parent = root; folder; parent = parent.parent_path()) {
         if (fs::equivalent(source, parent)) throw std::runtime_error(gameText("不能把模型库或其上级目录导入自身", "Cannot import the model library or its parent into itself"));
         if (parent == parent.root_path()) break;
@@ -309,7 +487,7 @@ ModelChoice ModelLibrary::importSource(std::filesystem::path const& input, std::
         if (stop.stop_requested()) throw std::runtime_error(gameText("已取消导入", "Import cancelled"));
         if (folder && !ModelPack::isSourceDirectory(path)) {
             std::vector<std::string> messages;
-             
+
             ModelLibrary staged(path.parent_path(), {});
             auto entries = scan(staged.directory, messages);
             if (std::none_of(entries.begin(), entries.end(), [&](auto const& entry) { return entry.path == path; }))
@@ -403,10 +581,15 @@ std::optional<ModelCardRequest> ModelLibrary::takeUnreadCard() {
 }
 std::optional<CachedModelMetadata> ModelLibrary::readCard(ModelCardRequest const& request) {
     if (std::filesystem::is_symlink(request.path) || fileStamp(request.path) != request.stamp) return {};
-    auto info = ModelPack::uiInfo(request.path);
-    if (fileStamp(request.path) != request.stamp) return {};
-    auto const& metadata = info.at("metadata");
-    return CachedModelMetadata{request.stamp, text(metadata, "name"), authorName(metadata), std::move(info.at("languages"))};
+
+    SourceCardInfo card;
+    if (!cachedCard(request.path, request.stamp, card)) {
+        auto info = ModelPack::uiInfo(request.path);
+        if (fileStamp(request.path) != request.stamp) return {};
+        rememberCard(request.path, request.stamp, info);
+        card = cardInfo(info);
+    }
+    return CachedModelMetadata{request.stamp, std::move(card.name), std::move(card.author), std::move(card.languages)};
 }
 void ModelLibrary::applyCard(ModelCardRequest const& request, CachedModelMetadata metadata) {
     if (fileStamp(request.path) != metadata.stamp) return;
@@ -429,8 +612,7 @@ void ModelLibrary::rememberTexture(ModelPack const& pack) {
         if (map.size() >= 1024) throw std::runtime_error("Saved texture source budget exceeded (1024)");
         map[key] = value;
     };
-     
-     
+
     auto oldTexture = text(next, "texture"), oldSource = text(next, "source"), oldModel = text(next, "model");
     if (!oldTexture.empty()) {
         if (oldSource.empty() && !oldModel.empty()) {

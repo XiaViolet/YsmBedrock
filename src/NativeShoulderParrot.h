@@ -20,4 +20,3 @@ void observeShoulderPreview(BaseActorRenderContext const* context, ActorRenderDa
 void drawShoulderParrot(AnimationRuntime const& model, Actor const& owner, BaseActorRenderContext& context,
     ActorRenderData& data, std::function<void()> const& draw);
 }
-

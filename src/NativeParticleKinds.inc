@@ -1,4 +1,4 @@
-// Native names from the pinned LeviLamina 26.60.7 client headers.
+
 YSM_PARTICLE_KIND(Bubble)
 YSM_PARTICLE_KIND(BubbleManual)
 YSM_PARTICLE_KIND(Crit)

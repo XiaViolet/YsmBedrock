@@ -34,7 +34,7 @@ struct RelayReceipt {
 struct RelayPose {
     std::string xuid, session, contentKey, texture, action;
     std::uint64_t serial{};
-    // Absent on older clients. Zero means both flight modes have ended.
+
     std::optional<unsigned> flight;
     std::optional<PlayerLocomotion> locomotion;
     std::optional<tacz::GunPose> gun;
@@ -44,12 +44,11 @@ struct RelayPose {
     std::array<std::int64_t, 2> shoulderBirds{};
     RoamingPayload roaming;
     std::vector<RelayEvent> events;
-    // Host-observed arrow unique ID and launcher (true = crossbow). Never read from guest pose data.
+
     std::vector<std::pair<std::int64_t,bool>> arrows;
     std::map<std::string, RelayReceipt> receipts;
 };
 
-// Both native rooms and the optional relay carry the same bounded additions.
 inline void writePoseExtras(Json& message, RelayPose const& state) {
     if (state.flight) message["flight"] = *state.flight;
     if (state.gun) {

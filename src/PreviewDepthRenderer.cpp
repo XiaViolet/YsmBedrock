@@ -71,7 +71,7 @@ struct PreviewDepthRenderer::Impl {
     ComPtr<ID3D11DepthStencilView> depth;
     ComPtr<ID3D11ShaderResourceView> atlas;
     std::weak_ptr<TextureImage const> lastSkin;
-    unsigned side = 0;
+    unsigned width = 0, height = 0;
     bool skinTranslucent = false;
 
     Impl() {
@@ -121,22 +121,24 @@ struct PreviewDepthRenderer::Impl {
         check(device->CreateBlendState(&bd, &blend), "transparent blend");
     }
 
-    void resize(unsigned size) {
-        if (size == side) return;
-        if (!size || size > 1024) throw std::runtime_error("Invalid preview target size");
+    void resize(unsigned targetWidth, unsigned targetHeight) {
+        if (targetWidth == width && targetHeight == height) return;
+        if (!targetWidth || !targetHeight || targetWidth > 1024 || targetHeight > 1024)
+            throw std::runtime_error("Invalid preview target size");
         ctx->OMSetRenderTargets(0, nullptr, nullptr);
-        auto desc = textureDesc(size, size, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+        auto desc = textureDesc(targetWidth, targetHeight, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
         check(device->CreateTexture2D(&desc, nullptr, color.ReleaseAndGetAddressOf()), "color surface");
         check(device->CreateRenderTargetView(color.Get(), nullptr, target.ReleaseAndGetAddressOf()), "color target");
         desc.BindFlags = 0; desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         check(device->CreateTexture2D(&desc, nullptr, readback.ReleaseAndGetAddressOf()), "readback");
-        desc = textureDesc(size, size, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL);
+        desc = textureDesc(targetWidth, targetHeight, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL);
         ComPtr<ID3D11Texture2D> z;
         check(device->CreateTexture2D(&desc, nullptr, &z), "depth surface");
         check(device->CreateDepthStencilView(z.Get(), nullptr, depth.ReleaseAndGetAddressOf()), "depth target");
-        D3D11_VIEWPORT viewport{0, 0, float(size), float(size), 0, 1};
+        D3D11_VIEWPORT viewport{0, 0, float(targetWidth), float(targetHeight), 0, 1};
         ctx->RSSetViewports(1, &viewport);
-        side = size;
+        width = targetWidth;
+        height = targetHeight;
     }
 
     void bindSkin(std::shared_ptr<TextureImage const> const& skin) {
@@ -190,7 +192,7 @@ PreviewDepthRenderer::PreviewDepthRenderer() : impl(std::make_unique<Impl>()) {}
 PreviewDepthRenderer::~PreviewDepthRenderer() = default;
 void PreviewDepthRenderer::clearFrame() {
     auto& g = *impl;
-    if (!g.side && !g.atlas && !g.vertices && !g.color) return;
+    if (!g.width && !g.height && !g.atlas && !g.vertices && !g.color) return;
     ID3D11ShaderResourceView* emptyAtlas = nullptr;
     g.ctx->PSSetShaderResources(0, 1, &emptyAtlas);
     ID3D11Buffer* emptyBuffer = nullptr;
@@ -205,11 +207,15 @@ void PreviewDepthRenderer::clearFrame() {
     g.depth.Reset();
     g.color.Reset();
     g.readback.Reset();
-    g.side = 0;
+    g.width = 0;
+    g.height = 0;
 }
 TextureImage PreviewDepthRenderer::render(PreviewMesh const& mesh, unsigned side) {
+    return render(mesh, side, side);
+}
+TextureImage PreviewDepthRenderer::render(PreviewMesh const& mesh, unsigned width, unsigned height) {
     auto& g = *impl;
-    g.resize(side);
+    g.resize(width, height);
     g.bindSkin(mesh.skin);
     g.ctx->OMSetRenderTargets(1, g.target.GetAddressOf(), g.depth.Get());
     constexpr float clear[4]{};
@@ -219,16 +225,17 @@ TextureImage PreviewDepthRenderer::render(PreviewMesh const& mesh, unsigned side
     g.ctx->OMSetRenderTargets(0, nullptr, nullptr);
     g.ctx->CopyResource(g.readback.Get(), g.color.Get());
     TextureImage out;
-    out.width = out.height = side;
-    out.rgba.resize(size_t(side) * side * 4);
+    out.width = width;
+    out.height = height;
+    out.rgba.resize(size_t(width) * height * 4);
     D3D11_MAPPED_SUBRESOURCE pixels{};
     check(g.ctx->Map(g.readback.Get(), 0, D3D11_MAP_READ, 0, &pixels), "frame readback");
-    for (UINT row = 0; row < side; ++row) {
+    for (UINT row = 0; row < height; ++row) {
         auto src = static_cast<unsigned char const*>(pixels.pData) + size_t(row) * pixels.RowPitch;
-        std::memcpy(out.rgba.data() + size_t(row) * side * 4, src, size_t(side) * 4);
+        std::memcpy(out.rgba.data() + size_t(row) * width * 4, src, size_t(width) * 4);
     }
     g.ctx->Unmap(g.readback.Get(), 0);
-    // The game composites straight-alpha UI textures; the offscreen blend accumulated premultiplied RGB.
+
     for (size_t i = 0; i < out.rgba.size(); i += 4) {
         unsigned a = out.rgba[i+3];
         if (a && a != 255) for (size_t c = 0; c < 3; ++c)

@@ -31,9 +31,7 @@ NativeModelInstance NativeModelFactory::createTarget(DataDrivenModel const& orig
     if (!source || !geometry || !geometry->mPtr || bones.empty() || identity.empty())
         throw std::runtime_error("Incomplete native target model input");
     auto base = imageBase();
-    // These exact functions were traced from the native resource shared-owner
-    // creation/destruction paths, and guarded against the supported PE above.
-    // All containers and reference counts are created by the engine's copy.
+
     using Copy = ActorResourceDefinition* (*)(void*, ActorResourceDefinition const&);
     void* storage = ::operator new(sizeof(ActorResourceDefinition));
     ActorResourceDefinition* created;
@@ -48,18 +46,15 @@ NativeModelInstance NativeModelFactory::createTarget(DataDrivenModel const& orig
     if (definition.mGeometryMap->empty()) throw std::runtime_error("Native source model has no geometry aliases");
     for (auto& [name, slot] : *definition.mGeometryMap) slot.mGeometryInfoPtr = geometry;
     definition.mName = HashedString(identity);
-    // Actor scale/visibility scripts from the player prototype use variables
-    // which a boat or projectile never initializes. Targets own these policies.
+
     definition.mActorScripts->clear();
-    // The player supplies surface bindings only. The replacement's own
-    // TargetNumericPlayer evaluates its bones and controller transitions.
+
     definition.mActorAnimateScriptArray->clear();
     for (auto& [name, controller] : *definition.mActorAnimationControllerMap)
         controller.mActorAnimationControllerInfoPtr.reset();
     for (auto& [name, animation] : *definition.mActorAnimationMap)
         animation.mActorAnimationInfoPtr.reset();
-    // Native entity scale is applied about the entity origin. Scaling each
-    // authored root about its pivot instead would displace multi-root models.
+
     definition.mActorScripts->try_emplace(HashedString("scale")).first->second.mImpl->emplace<float>(drawScale);
     definition.mEnableAttachables = false;
     definition.mHideArmor = true;
@@ -80,8 +75,7 @@ NativeModelInstance NativeModelFactory::createTarget(DataDrivenModel const& orig
         if (data) for (auto const& part : *data->mModelParts) names.insert(part.mName->getString());
         if (names != bones) throw std::runtime_error("Native target model baked a different bone set");
     }
-    // Native bone-query indices follow the baked geometry's order. A sorted
-    // source-name set is a validation input, not an index table.
+
     definition.mQueryableGeometryBoneNames = model->mGeometries->front()->getQueryableBoneOrientations();
     for (auto const& candidate : *model->mRenderControllers)
         for (auto const& current : *original.mRenderControllers)
@@ -110,8 +104,7 @@ std::shared_ptr<ActorRenderer> NativeModelFactory::createRenderer(NativeModelIns
     if (!instance.model || !instance.definition || !textures || !supports(*instance.model)
         || !matches(base, rendererConstructor, rendererSignature))
         throw std::runtime_error("Native independent renderer is unavailable for this client layout");
-    // Traced from the native DataDrivenModel constructor's renderer caller:
-    // this path constructs the base, model, materials and independent lifecycle.
+
     using Construct = DataDrivenRenderer* (*)(void*, std::shared_ptr<ActorResourceDefinition>,
         std::shared_ptr<mce::TextureGroup>, DataDrivenRendererLifecycle);
     auto storage = ::operator new(sizeof(DataDrivenRenderer));

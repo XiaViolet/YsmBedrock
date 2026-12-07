@@ -25,7 +25,6 @@ struct RoomWireEvent {
     std::vector<std::uint8_t> payload;
 };
 
-// A connection can carry application frames only after it echoes both endpoint challenges.
 std::string roomPlayerKey(Player& player);
 class RoomTransport {
 public:
@@ -51,4 +50,4 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-} // namespace ysm
+}

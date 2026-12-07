@@ -8,8 +8,7 @@
 namespace ysm {
 bool collapsedSkinMatrix(std::span<float const, 16> matrix) {
 #if defined(_M_X64) || defined(__SSE2__)
-    // A collapsed affine transform may carry signed zeros. OR the three
-    // basis columns, then discard only the sign bit from each lane.
+
     auto column = [&](unsigned i) { return _mm_castps_si128(_mm_loadu_ps(matrix.data() + i)); };
     auto basis = _mm_or_si128(_mm_or_si128(column(0), column(4)), column(8));
     auto zero = _mm_cmpeq_epi32(_mm_slli_epi32(basis, 1), _mm_setzero_si128());

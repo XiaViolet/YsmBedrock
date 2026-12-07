@@ -21,7 +21,7 @@
 namespace ysm {
 namespace {
 unsigned readEquipmentChannels(ActorSkeletalAnimation const& animation) {
-    // Stock walking, swinging and holding continue to use the model author's pose.
+
     auto const& file = *animation.mSourceFilePathWithExtension;
     auto const& id = animation.mName->getString();
     if (id.starts_with("animation.player.") && (file.empty() || file.ends_with("player.animation.json"))) return 0;
@@ -77,7 +77,6 @@ unsigned activeEquipmentChannels(ActorAnimationPlayer const& player, unsigned de
     default: return 0;
     }
 }
-
 
 unsigned scanEquipmentChannels(AnimationComponent& component) {
     unsigned mask = 0;
@@ -162,8 +161,7 @@ void removeEquipmentEvaluation() {
 
 unsigned evaluatedEquipmentChannels(AnimationComponent& component, RenderParams& params) {
 #ifdef YSM_COMPARE_EQUIPMENT
-    // An active trigger with zero blend weight can still own a socket on the
-    // transition frame. Record that distinction without changing game output.
+
     unsigned mask = 0;
     equipment_ab::measure("controller_mask",
         [&] { mask = scanEquipmentChannels(component); return std::optional<unsigned>(mask); },

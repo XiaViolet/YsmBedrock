@@ -1,5 +1,6 @@
 #include "Localization.h"
 #include "AnimationRuntime.h"
+#include "ll/api/mod/NativeMod.h"
 #include "NativePoseLayout.h"
 #include "IndexedBodyPose.h"
 #include "ExtraAction.h"
@@ -7,6 +8,8 @@
 #include "NativeReplacedResources.h"
 #include "AnimationSampler.h"
 #include "ClientGeometry.h"
+#include "LocatorRules.h"
+#include "anim/StageNames.h"
 #include "HandAnimationController.h"
 #include "AnimationControllers.h"
 #include "EntityQueries.h"
@@ -77,8 +80,6 @@
 #include <unordered_map>
 #include <Windows.h>
 
- 
- 
 ExpressionNode::ExpressionNode() : mImpl(std::in_place_type<float>, 0.0f) {}
 void ActorAnimationPlayer::buildBoneToPartMapping(AnimationComponent&) {}
 void ActorAnimationPlayer::bindParticleEffects(std::unordered_map<HashedString, HashedString> const&) {}
@@ -121,8 +122,7 @@ static Json nativeRenderStack() {
     }
     return result;
 }
- 
- 
+
 struct CompiledPlayerModel {
     AnimationSampler body, arm;
     HandAnimationController initialHands;
@@ -134,15 +134,15 @@ struct CompiledPlayerModel {
           initialHands(animations), geometry(ClientGeometry::build(pack)), bodyLayout(geometry.bodyBones),
           skinGeometry(geometry.document.dump()) {}
 };
- 
+
 struct PlayerViewAngles {
-    double yaw, viewYaw, pitch, bodyYaw, headYaw;
+    double yaw, viewYaw, pitch, bodyYaw, headYaw, yawTickDelta;
     static PlayerViewAngles read(Player const& player, float alpha) {
         auto rotation = player.getRotation();
         auto previous = *player.mBuiltInComponents->mActorRotationComponent->mRotPrev;
         return {rotation.y, previous.y + std::remainder(double(rotation.y) - previous.y, 360.0) * alpha,
             previous.x + (rotation.x - previous.x) * alpha, player.getInterpolatedBodyRot(alpha),
-            player.getInterpolatedHeadRot(alpha)};
+            player.getInterpolatedHeadRot(alpha), double(rotation.y) - previous.y};
     }
 };
 struct AnimationState {
@@ -219,8 +219,7 @@ struct AnimationState {
         bool oneSided = false;
         bool meleeSpearArm = false;
     };
-     
-     
+
     std::unordered_map<std::string_view, PoseBinding> poseBindings;
     bool hasElytraLocator = false;
     double width, height;
@@ -318,8 +317,7 @@ struct AnimationState {
         connectRoamingArm(*evaluation.expressions.roaming, *armEvaluation.expressions.roaming);
         forceCutout = pack.descriptor.at("properties").value("all_cutout", false);
         visualMaterials = pack.individualBoneMaterials || forceCutout || !geometry.oneSidedParts.empty();
-         
-         
+
         sampler.bindFunctions(evaluation);
         armSampler.bindFunctions(armEvaluation);
         modelId = pack.id;
@@ -340,7 +338,8 @@ struct AnimationState {
             } else if (auto body = geometry.bodyBones.find(name); body != geometry.bodyBones.end()) {
                 binding.source = &body->second;
                 binding.bodySlot = compiled->bodyLayout.slot(body->second);
-                hasElytraLocator = hasElytraLocator || body->second == "ElytraLocator";
+
+                hasElytraLocator = hasElytraLocator || locatorRules::isLocatorBone(body->second, "ElytraLocator");
             }
             binding.carrier = geometry.armCarriers.contains(name);
             if (name == "__ysm_equipment_rightitem") binding.equipmentFrame = 0;
@@ -348,7 +347,8 @@ struct AnimationState {
             if (binding.source && !binding.arm) {
                 auto const& joint = *binding.source;
                 binding.equipmentSide = joint.starts_with("Left");
-                if (joint == "RightArm" || joint == "LeftArm")
+
+                if (locatorRules::isLocatorBone(joint, "RightArm") || locatorRules::isLocatorBone(joint, "LeftArm"))
                     binding.equipmentJoint = PoseBinding::EquipmentJoint::Shoulder;
                 else if (name == "__ysm_world_rightitem" || name == "__ysm_world_leftitem")
                     binding.equipmentJoint = PoseBinding::EquipmentJoint::Wrist;
@@ -412,7 +412,7 @@ static HandItem handItem(ItemStack const& stack, int slot) {
     if (stack.isNull() || !stack.mItem) return result;
     auto const& item = *stack.mItem;
     result.id = item.mFullName->getString();
-     
+
     auto variant = item.mMaxDamage > 0 ? 0 : stack.mAuxValue;
     result.identity = result.id + ":" + std::to_string(slot) + ":" + std::to_string(variant) + ":" + std::to_string(stack.mCount);
     result.maxDurability = std::max(0, static_cast<int>(item.mMaxDamage));
@@ -443,7 +443,7 @@ static HandItem handItem(ItemStack const& stack, int slot) {
         {"minecraft:is_crossbow", "crossbow"}, {"minecraft:is_bow", "bow"}, {"minecraft:is_trident", "spear"}}};
     for (auto const& [tag, category] : categories)
         if (std::find(result.tags.begin(), result.tags.end(), tag) != result.tags.end()) { result.category = category; break; }
-     
+
     if (result.id.starts_with("minecraft:") && result.category.empty()) {
         auto id = result.id.substr(10);
         if (id.ends_with("_sword")) result.category = "sword";
@@ -500,13 +500,12 @@ static HandInput handInput(Player const& player, bool enabled) {
         {"head", SharedTypes::Legacy::ArmorSlot::Head}, {"chest", SharedTypes::Legacy::ArmorSlot::Torso},
         {"legs", SharedTypes::Legacy::ArmorSlot::Legs}, {"feet", SharedTypes::Legacy::ArmorSlot::Feet}}})
         result.armor[name] = handItem(player.getArmor(slot), -2 - static_cast<int>(slot));
-     
+
     bool nativeUsing = player.getStatusFlag(ActorFlags::Usingitem);
     if ((nativeUsing || player.getItemUseDuration() > 0) && !player.mItemInUse->mItem->isNull())
         result.usingHand = player.mItemInUse->mSlot->mContainerId == ContainerID::Offhand ? 1 : 0;
     else {
-        // Remote actors may have a replicated scope state without a local
-        // PlayerItemInUse stack. Prefer that state to guessing from a held bow.
+
         bool mainScope = result.items[0].useAction == "spyglass";
         bool offScope = result.items[1].useAction == "spyglass";
         if (mainScope != offScope) {
@@ -542,7 +541,7 @@ static std::array<double,2> travelAxes(Player const& actor,double yaw){
 }
 
 static EntityQueryInput entityInput(Player const& player, float frameAlpha,
-    HandInput const& hands, double modelTime, PlayerViewAngles const* preHandAngles) {
+    HandInput const& hands, double modelTime, PlayerViewAngles const* preHandAngles, bool remote) {
     EntityQueryInput input;
     auto feet = player.getFeetPos();
     input.position = {feet.x, feet.y, feet.z};
@@ -552,8 +551,7 @@ static EntityQueryInput entityInput(Player const& player, float frameAlpha,
         input.moveInput = {move->mValue->x, move->mValue->y, move->mValue->z};
         input.nativeMoveInputAvailable = true;
     }
-     
-     
+
     input.framesPerSecond = ProfilerLite::gProfilerLiteInstance().mFrameData->mFPS;
 
     auto partialTick = std::isfinite(frameAlpha) ? std::clamp(static_cast<double>(frameAlpha), 0.0, 1.0) : 0;
@@ -570,6 +568,7 @@ static EntityQueryInput entityInput(Player const& player, float frameAlpha,
     auto angles = preHandAngles ? *preHandAngles : PlayerViewAngles::read(player, static_cast<float>(partialTick));
     input.yaw = angles.yaw;
     input.viewYaw = angles.viewYaw;
+    if (remote) input.simulationYawSpeed = angles.yawTickDelta * 20;
     input.playerAxes = playerTravelAxes({previous.x, previous.z}, {current.x, current.z}, angles.viewYaw);
     input.setHeadAngles(angles.pitch, angles.bodyYaw, angles.headYaw);
     input.tick = player.mTickCount;
@@ -602,7 +601,12 @@ static EntityQueryInput entityInput(Player const& player, float frameAlpha,
     input.crouching = player.isSneaking();
     input.passenger = hands.vehicle && hands.vehicle->alive;
     input.onClimbable = player.onClimbableBlock();
-    input.hurt = player.mBuiltInMobComponents->mMobHurtTimeComponent->mValue > 0;
+    input.hurtTime = static_cast<int>(player.mBuiltInMobComponents->mMobHurtTimeComponent->mValue);
+    input.hurt = *input.hurtTime > 0;
+
+    auto previousAttack = static_cast<double>(player.mOAttackAnim);
+    auto attackDelta = static_cast<double>(player.mAttackAnim) - previousAttack;
+    input.attackTime = previousAttack + (attackDelta < 0 ? attackDelta + 1 : attackDelta) * partialTick;
     if (auto spin = player.getEntityContext().tryGetComponent<RiptideTridentSpinAttackComponent>()) input.riptide = spin->mValue > 0;
     auto const& walk = *player.mBuiltInMobComponents->mWalkAnimationComponent;
     input.walkAnimationSpeed = walk.mWalkAnimSpeedO + (walk.mWalkAnimSpeed - walk.mWalkAnimSpeedO) * partialTick;
@@ -654,9 +658,7 @@ static std::size_t registerVisualGeometry(AnimationState& state, std::shared_ptr
         return cached.controllers.contains(controller);
     });
     if (sameMeshes && sameControllers) { ++state.visualGeometryCacheHits; return count; }
-     
-     
-     
+
     if (!sameMeshes) {
         cached.meshes.clear(); cached.controllers.clear();
         std::erase_if(state.visualMeshes, [](auto const& entry) { return entry.second.mesh.expired(); });
@@ -678,9 +680,34 @@ class NumericAnimationPlayer final : public ActorAnimationPlayer {
     Player* player;
     NativePoseLayout<AnimationState::PoseBinding> poseLayout;
     std::array<std::size_t, 3> headIndices{};
-    // Some held equipment binds directly to the player's head in camera space.
-    // World and shadow passes use the authored pivot, including short characters.
+
+    void dumpHeadPose(std::vector<BoneOrientation>& bones) {
+        static std::int64_t lastTick = 0;
+        static bool enabled = false;
+        auto const now = std::chrono::steady_clock::now();
+        static auto const start = now;
+        auto const seconds = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
+        if (lastTick != 0 && seconds - lastTick < 5) return;
+        lastTick = seconds;
+        auto const modDir = ll::mod::NativeMod::current() ? ll::mod::NativeMod::current()->getModDir() : std::filesystem::path{};
+        if (modDir.empty() || !std::filesystem::exists(modDir / "diagnostics.enable")) return;
+        auto report = Json::array();
+        for (auto const& bone : bones) {
+            auto const name = bone.mName->getString();
+            auto const& pivot = *bone.mPivot;
+            auto const& transform = *bone.mTransform;
+            auto const* raw = reinterpret_cast<float const*>(&*bone.mMatrix);
+            Json values = Json::array();
+            for (int i = 0; i < 16; ++i) values.push_back(raw[i]);
+            report.push_back({{"name", name}, {"parent", bone.mParentBoneIndex},
+                {"pivot", {pivot.x, pivot.y, pivot.z}}, {"matrix", std::move(values)}});
+        }
+        std::error_code error;
+        std::filesystem::create_directories(modDir / "diagnostics", error);
+        std::ofstream(modDir / "diagnostics" / "head-pose.json") << report.dump();
+    }
     std::size_t selectHeadFrame(std::vector<BoneOrientation>& bones, bool firstPerson) {
+        dumpHeadPose(bones);
         static constexpr std::array<std::string_view, 3> names{"head", "__ysm_world_head", "__ysm_camera_head"};
         auto lookup = [&](unsigned slot) -> BoneOrientation* {
             auto& index = headIndices[slot];
@@ -736,9 +763,7 @@ public:
                 data->nativeRenderStacks["world"] = nativeRenderStack();
         }
         if (data->visualMaterials) if (auto model = params.mModel.lock()) {
-             
-             
-             
+
             std::vector<RenderController const*> controllers{nullptr};
             for (auto const& controller : *model->mRenderControllers) controllers.push_back(controller.first.get());
             if (params.mAnimationComponent) {
@@ -791,7 +816,7 @@ public:
             auto animationNow = data->paused ? data->pauseStarted : now;
             double parallelTime = std::chrono::duration<double>(animationNow - data->created).count();
             auto preHand = FirstPersonRenderScope::isActive() && data->preHandAngles ? &*data->preHandAngles : nullptr;
-            auto nextInput = entityInput(*player, frameAlpha, hands, parallelTime, preHand);
+            auto nextInput = entityInput(*player, frameAlpha, hands, parallelTime, preHand, data->remote);
             if (auto render = params.mBaseActorRenderContext; render && !data->remote)
                 nextInput.viewPerspective = std::clamp(render->mClientInstance.getOptions().getPlayerViewPerspective(), 0, 2);
             if (data->peerFlight) {
@@ -815,7 +840,7 @@ public:
                 std::scoped_lock lock(elytraInputMutex);
                 nextInput.elytraRotationZ = nativeElytraInput.sample(nativeInputFrame.load(), drawWing,
                     wing.equipped, wing.gliding, wing.crouching, wing.velocity);
-                // The first-person pass may precede the body's wing-layer pass.
+
                 if (firstPerson && wing.equipped && data->hasElytraLocator && !data->paused) data->pendingBodyWing = wing;
             }
             current = nextInput.mainAnimation();
@@ -866,8 +891,6 @@ public:
                 if (!data->diagnostics.empty()) for (auto const& layer : data->handLayers) data->handAnimationsSeen.insert(layer.name);
                 double extraTime = data->extra.name.empty() ? 0 : std::chrono::duration<double>(animationNow - data->extraEpoch).count();
 
-
-
                 auto sampledPose = data->controllers.samplePlayer(data->sampler, current, seconds, parallelTime,
                     data->evaluation, data->handInput, data->handLayers, data->extra.name, std::max(0.0, extraTime),
                     false, data->extraPlayback, data->extra.serial);
@@ -900,10 +923,8 @@ public:
                 data->cachedPose.replace(std::move(sampledPose), data->compiled->bodyLayout);
                 data->awaitingFormPose = false;
 
-
                 if (context.failures == context.frameFailures)
                     if (auto delta = projectRoamingArm(*context.roaming, *data->armEvaluation.expressions.roaming)) {
-
 
                         for (auto const& [name, value] : *delta) data->pendingRoaming[name] = value;
                         ++data->roamingProjections;
@@ -944,8 +965,9 @@ public:
         bool nativeSpear = !firstPerson && !inventory && data->hands.usesNativeSpearPose();
         if (nativeSpear) {
             auto const& input = data->handInput;
-            auto stage = input.usingHand == 0 ? "player.use" : input.swingingHand == 0 ? "player.swing" : "player.hold_mainhand";
-            nativeSpear = !data->controllers.hasActiveStageAnimation(stage);
+            auto stage = input.usingHand == 0 ? stages::playerUse
+                : input.swingingHand == 0 ? stages::playerSwing : stages::playerHoldMainhand;
+            nativeSpear = !data->controllers.hasActiveStageAnimation(std::string(stage));
         }
         bool nativeSpearApplied = false;
         auto const& hands = data->handInput;
@@ -995,18 +1017,14 @@ public:
                 auto const& binding = poseLayout[index];
                 auto& value = bone.mTransform->mData;
                 auto const& baseline = bone.mDefaultTransform->mData;
-                 
-                 
-                 
-                 
-                // The engine and the active add-on own the hand-frame transforms.
+
                 if (binding.nativeFirstPerson) continue;
                 if (binding.equipmentFrame >= 0) {
                     float enabled = equipment && equipment->nativeFrames[binding.equipmentFrame] ? 1.f : 0.f;
                     *value[2] = Vec3(enabled, enabled, enabled);
                     continue;
                 }
-                // Empty native carriers also position held items. Only the FP geometry is pass-specific.
+
                 if (!firstPerson && (binding.arm || binding.staticBackground)) {
                     *value[2] = Vec3(0.f, 0.f, 0.f);
                     continue;
@@ -1062,18 +1080,17 @@ public:
                             *value[0] = *baseline[0] + Vec3(p.x, p.y, p.z);
                         *value[1] = *baseline[1] + Vec3(r.x, r.y, r.z);
                     } else if (limb.driven) {
-                        // The native arm is rigid. Its shoulder already carries the action.
+
                         *value[1] = *baseline[1];
                     }
                 }
                 if (reportDue && hierarchy == firstMatching && binding.equipmentJoint != Joint::None && binding.source)
                     equipmentJointRotations[*binding.source] = {value[1]->x, value[1]->y, value[1]->z};
                 if (binding.scaleRoot) {
-                     
+
                     value[0]->y += static_cast<float>(sourceYOffset * 16.0);
                     if (seat) {
-                         
-                         
+
                         auto const& matrix = *seat;
                         value[0]->x -= 16.f * matrix[3].x;
                         value[0]->y += 16.f * matrix[3].y;
@@ -1308,11 +1325,14 @@ struct AnimationRuntime::Impl {
 AnimationRuntime::AnimationRuntime() : impl(std::make_unique<Impl>()) {}
 AnimationRuntime::~AnimationRuntime() { reset(); }
 std::shared_ptr<CompiledPlayerModel const> AnimationRuntime::compileModel(ModelPack const& pack) {
+    [[maybe_unused]] auto scope = loadprofile::Scope("animation_prepare", "compile_ms");
     return std::make_shared<CompiledPlayerModel const>(pack, pack.bodyAnimations());
 }
 AnimationRuntime::Prepared AnimationRuntime::prepare(ModelPack const& pack, std::filesystem::path diagnostics,
     std::shared_ptr<CompiledPlayerModel const> compiled) {
+    [[maybe_unused]] auto total = loadprofile::Scope("animation_prepare", "total_ms");
     if (!compiled) compiled = compileModel(pack);
+    [[maybe_unused]] auto state = loadprofile::Scope("animation_prepare", "state_ms");
     return std::make_shared<AnimationState>(pack, std::move(diagnostics), std::move(compiled));
 }
 std::shared_ptr<AnimationSampler const> AnimationRuntime::preparedBodySampler(Prepared const& prepared) {
@@ -1345,8 +1365,7 @@ AnimationRuntime::RoamingChanges AnimationRuntime::takeRoamingChanges(bool retir
     if (!impl->state) return {};
     auto& state = *impl->state;
     if (retire) state.active = false;
-     
-     
+
     std::scoped_lock lock(state.frameMutex);
     RoamingChanges result{state.roamingInstallation, {}};
     result.delta.swap(state.pendingRoaming);
@@ -1410,8 +1429,7 @@ std::vector<std::string> AnimationRuntime::debugLines() const {
 void AnimationRuntime::start(Prepared next) {
     if (!next || next->calls || next->attachments) throw std::runtime_error("Animation candidate has already been used");
     if (!next->roamingInitialized) restoreRoaming(next, {});
-     
-     
+
     next->epoch = next->created = std::chrono::steady_clock::now();
     if (!next->performanceReport.empty()) {
         std::error_code error;
@@ -1436,8 +1454,7 @@ void AnimationRuntime::attach(Player& player) {
     if (!players.empty() && players.back() == impl->player) return;
     auto attached = std::find(players.begin(), players.end(), impl->player);
     if (attached != players.end()) {
-        // playanimation can append a native controller after equipping or changing actions.
-        // Consume the completed native pose while preserving the engine controllers' relative order.
+
         std::rotate(attached, std::next(attached), players.end());
     } else {
         players.push_back(impl->player);
@@ -1518,8 +1535,7 @@ RelayPose AnimationRuntime::outgoingPose(Player const& owner, std::uint64_t& eve
     result.texture = data.textureName;
     result.gun = data.gunPublisher.snapshot(tacz::GunClock::now());
     result.roaming = context.roaming->snapshot();
-     
-     
+
     result.flight = (owner.isFlying() ? 1u : 0u) | (owner.isGliding() ? 2u : 0u);
     auto velocity=owner.getPosDelta();
     auto const& walk=*owner.mBuiltInMobComponents->mWalkAnimationComponent;
@@ -1589,7 +1605,7 @@ void AnimationRuntime::remoteFrame() {
     auto& data = *impl->state;
     std::scoped_lock lock(data.frameMutex);
     ++data.renderFrames;
-     
+
     data.evaluation.expressions.syncOut.clear();
 }
 Json AnimationRuntime::modelUiValues() const {
@@ -1664,9 +1680,9 @@ void AnimationRuntime::trackSeats(std::weak_ptr<NativeReplacedResources> source)
 }
 void AnimationRuntime::prepareForRender(Player& player, AnimationComponent& component) {
     if (!impl->state || !impl->state->active || &component != &player.getAnimationComponent()) return;
-     
-     
-     
+
+    loadprofile::finishApplyCycle();
+
     {
         std::scoped_lock lock(impl->state->frameMutex);
         if (impl->state->startupRenderPreparations++ < 8)
@@ -1700,8 +1716,7 @@ void AnimationRuntime::prepareGeometry(RenderController& controller, std::shared
         RenderController const* requested[]{&controller};
         visualMeshCount = registerVisualGeometry(*impl->state, geometry, requested, false);
     }
-     
-     
+
     bool drawEnabled = !(params.mActor == impl->target && params.mAnimationComponent
         && !params.mAnimationComponent->mAnimationComponentInitialized);
     auto guardedParts = impl->state->bindings.prepare(controller, geometry, impl->state->geometry.armParts, drawEnabled);
@@ -1742,11 +1757,9 @@ std::span<BoneVisual const> AnimationRuntime::boneVisuals(SkinnedMesh const& mes
     std::scoped_lock lock(state->frameMutex);
     auto prepared = state->visualMeshes.find({&mesh, controller});
     if (prepared == state->visualMeshes.end()) prepared = state->visualMeshes.find({&mesh, nullptr});
-    // The map key is the exact mesh address. An expired registration cannot
-    // match a new mesh even if the native allocator reused its address.
+
     if (prepared == state->visualMeshes.end() || prepared->second.mesh.expired()) {
-         
-         
+
         if (owner && owner == impl->target) {
             auto const& parts = *mesh.mSkinnedParts;
             if (parts.size() > local.size()) { overflow.resize(parts.size()); local = overflow; }
@@ -1787,8 +1800,7 @@ std::span<BoneVisual const> AnimationRuntime::boneVisuals(SkinnedMesh const& mes
     auto& cached = prepared->second.parts;
     cached.resize(parts.size());
     for (std::size_t i = 0; i < parts.size(); ++i) {
-         
-         
+
         auto hash = parts[i] ? parts[i]->mName->getHash() : 0;
         if (cached[i].part != parts[i] || cached[i].nameHash != hash) {
             cached[i] = {parts[i], parts[i] ? state->poseBinding(parts[i]->mName->getString()) : nullptr, static_cast<uint64_t>(hash)};
@@ -1813,6 +1825,13 @@ unsigned AnimationRuntime::handDrawMask(Actor const& actor, bool offhand, bool n
     auto inventory = HandVisibilityByPass::inventoryPass(nativeUi, UiRenderContextTracker::isActive(), state->inGame, state->remote);
     return state->visibleHands.get(inventory, offhand);
 }
+unsigned AnimationRuntime::handDrawMaskForPose(Actor const& actor, Pose const& pose, bool offhand) const {
+    auto state = impl->state;
+    if (!state || !state->active || impl->target != &actor) return 1u;
+    // geometry 在 start() 后不再变化，这里只读；不取 frameMutex，调用方在 UI 线程持有姿态快照。
+    auto masks = state->geometry.visibleHandMasks(pose);
+    return masks[offhand ? 1 : 0];
+}
 int AnimationRuntime::usingHand(Actor const& actor) const {
     return rendersPlayer(actor) ? impl->state->usingHand.load() : -1;
 }
@@ -1823,8 +1842,7 @@ std::optional<glm::mat4> AnimationRuntime::shoulderTransform(bool left, bool inv
     auto state = impl->state;
     if (!state) return {};
     std::scoped_lock lock(state->frameMutex);
-     
-     
+
     auto locator = inventory && !state->inGame ? state->inventoryShoulders[left ? 0 : 1]
                                                : shoulderLocator(state->evaluation.expressions, left);
     if (locator) {
@@ -1837,10 +1855,7 @@ bool AnimationRuntime::suppressNativeGlideRotation(Actor const& actor, bool firs
     std::array<float, 2> const& rotation) {
     auto state = impl->state;
     if (!state || !state->active || impl->target != &actor || firstPerson || !actor.isGliding()) return false;
-     
-     
-     
-     
+
     state->nativeGlideX = rotation[0];
     state->nativeGlideY = rotation[1];
     ++state->suppressedGlideRotations;

@@ -52,8 +52,7 @@ struct ScopedBoneTint {
             value = ll::memory::dAccess<glm::vec4*>(uniform, 0x40);
         if (!value) { ++missingTint; uniform = nullptr; return; }
         previous = *value;
-        // CHANGE_COLOR starts at transparent black when the native actor has
-        // no dye. It is a color mask value, not an existing white multiplier.
+
         *value = glm::vec4(visual.color[0] / 255.0f, visual.color[1] / 255.0f,
             visual.color[2] / 255.0f, visual.alpha / 255.0f);
         uniform->dirty = true;
@@ -74,8 +73,7 @@ struct ScopedBoneLight {
         auto& buffers = static_cast<mce::GlobalConstantBuffers&>(screen.constantBuffers);
         auto pointer = static_cast<mce::ShaderConstantFloat2*>(buffers.entityConstantBuffer->TILE_LIGHT_INTENSITY);
         uniform = reinterpret_cast<mce::ShaderConstantBase*>(pointer);
-        // 1.26.60.05's MeshInstanceConstants capture dereferences uniform+0x40.
-        // Verify its declared identity before borrowing that versioned data view.
+
         if (uniform && *uniform->name == "TILE_LIGHT_INTENSITY")
             value = ll::memory::dAccess<glm::vec2*>(uniform, 0x40);
         if (!value) { ++missingLight; uniform = nullptr; return; }
@@ -114,15 +112,12 @@ bool replaceLoadedMaterial(mce::MaterialPtr& target, std::string const& name) {
     for (auto* group : {&mce::RenderMaterialGroup::switchable(), &mce::RenderMaterialGroup::common()}) {
         mce::MaterialPtr candidate(*group, HashedString(name));
         auto info = candidate.mRenderMaterialInfoPtr;
-        // getMaterialInfo may return a named placeholder without a renderer.
-        // Never replace a live material with that unloaded placeholder.
+
         if (info && info->mPtr) { target = std::move(candidate); return true; }
     }
     return false;
 }
-// This Bedrock material tests against depth from the base pass and accepts
-// ordinary RGBA textures. The alpha-encoded emissive material has a
-// different contract and would reinterpret the author's opacity.
+
 bool selectGlowLayer(MaterialVariants& layer) {
     for (auto* target : {&*layer.mSkinningMaterialPtr, &*layer.mSkinningColorMaterialPtr}) {
         auto info = target->mRenderMaterialInfoPtr;
@@ -254,8 +249,7 @@ void drawBoneVisuals(SkinnedMesh& mesh, ScreenContext& screen, SortedMeshDrawLis
         if (visual.alpha < 255) ++alphaPasses;
         if (visual.glow >= 0) ++glowPasses;
         auto color = restore.color;
-        // Entity tint is supplied through CHANGE_COLOR. Keep the general
-        // multiplier neutral so fractional colors are not applied twice.
+
         color.r = color.g = color.b = 1.0f;
         color.a = (screen.isDrawingUI ? restore.color.a : 1.0f) * static_cast<float>(visual.alpha) / 255;
         std::map<std::string, std::size_t> before;
@@ -267,8 +261,7 @@ void drawBoneVisuals(SkinnedMesh& mesh, ScreenContext& screen, SortedMeshDrawLis
         if (visual.cutout && visual.alpha == 255 && visual.color == BoneVisual{}.color) selected = cutoutMaterial(selected);
         ScopedBoneLight light(screen, visual.glow);
         ScopedBoneTint tint(screen, visual);
-        // Diagnostic sampling must not allocate strings and lock a global
-        // mutex for every surface of a multi-thousand-bone model.
+
         if (passes < 64 || (passes & 1023) == 0) {
             std::scoped_lock lock(sampleMutex);
             auto key = std::to_string(visual.color[0]) + "," + std::to_string(visual.color[1]) + ","
@@ -303,8 +296,7 @@ void drawBoneVisuals(SkinnedMesh& mesh, ScreenContext& screen, SortedMeshDrawLis
             for (std::size_t i = before[key]; i < values.size(); ++i) {
                 auto& value = values[i];
                 if (value.mSkinnedMesh != &mesh) continue;
-                // The queued draw owns its complete palette and constants.
-                // Nothing here mutates a shader global or a later entity.
+
                 *value.mCurrentShaderColor->color = color;
                 value.mCurrentShaderColor->dirty = true;
                 if (visual.glow >= 0) *value.mMeshInstanceConstants->TILE_LIGHT_INTENSITY = glm::vec2(static_cast<float>(visual.glow) / 15);

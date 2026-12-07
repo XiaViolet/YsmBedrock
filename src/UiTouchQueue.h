@@ -12,8 +12,6 @@ struct MenuTouchSample {
     UiPoint fraction;
 };
 
-// The window thread captures contacts. The render thread consumes them after
-// laying out the current page. Coordinates are fractions of the game client.
 class UiTouchQueue {
     bool open = false;
     std::set<std::uint32_t> captured;
@@ -24,7 +22,7 @@ public:
         open = value;
         primary.reset();
         pending.clear();
-        // If a menu action closed the overlay on down, its up still belongs to us.
+
     }
     void focusLost() {
         bool wasActive = primary.has_value() || !pending.empty();
@@ -64,7 +62,7 @@ public:
     std::vector<MenuTouchSample> take() {
         std::vector<MenuTouchSample> batch;
         while (!pending.empty()) {
-            // A previous tap can change the active page and its hit targets.
+
             if (!batch.empty() && pending.front().phase == TouchPhase::Down) break;
             batch.push_back(pending.front());
             pending.pop_front();

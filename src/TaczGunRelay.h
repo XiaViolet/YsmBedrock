@@ -7,8 +7,7 @@
 #include <optional>
 
 namespace ysm::tacz {
-// The v1 provider exposes recoil as a short, descending cooldown on the gun owner.
-// Carry the most recent edge across room polls. Absolute clocks never cross machines.
+
 using GunClock = std::chrono::steady_clock;
 constexpr unsigned shotWindowMs = 500;
 struct GunPose {
@@ -16,7 +15,7 @@ struct GunPose {
     std::uint32_t shot = 0, reload = 0;
     unsigned shotAgeMs = shotWindowMs, aim = 0;
     bool reloading = false;
-    // Global shot counter at equip time. Older peers omit this field.
+
     std::optional<std::uint32_t> equipShotBase{};
 };
 inline bool validGunName(std::string_view s) {
@@ -61,9 +60,7 @@ public:
 };
 class GunObserver {
     std::optional<GunPose> current;
-    // The wire carries the newest edge's age and a cumulative count. Space a
-    // batch across the observed poll interval rather than restarting recoil
-    // on consecutive fast render passes.
+
     struct Shot { GunClock::time_point due, expires; };
     static constexpr std::size_t maxPendingShots = 16;
     std::deque<Shot> pendingShots;

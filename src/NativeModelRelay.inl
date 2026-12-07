@@ -9,8 +9,6 @@
 
 namespace ysm::detail {
 
-// Cache only immutable model resources. No Player, runtime controller or native binding
-// survives an actor removal. Release unused resources even when the room stays open.
 template<class Resources>
 class RelayWarmModels {
     using Clock = std::chrono::steady_clock;
@@ -40,8 +38,6 @@ private:
     std::map<Key,Entry> entries;
 };
 
-// Both skin callbacks may run synchronously while Bedrock installs a skin.
-// Only the committed actors may take part in normal animation and drawing.
 template<class Actor, class Peer>
 struct RelayRenderPeers {
     std::map<Actor const*, std::shared_ptr<Peer>> actors;

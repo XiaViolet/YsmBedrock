@@ -6,8 +6,7 @@
 #include <vector>
 
 namespace ysm {
-// A baked slot can be shared across actors. The live orientation at that slot
-// must still have the requested name after a skin change or partial rig rebuild.
+
 template<class Bones, class NameOf>
 auto namedPoseBone(Bones const& bones, std::string_view name, int& slot, NameOf nameOf)
     -> typename Bones::value_type const* {
@@ -19,8 +18,6 @@ auto namedPoseBone(Bones const& bones, std::string_view name, int& slot, NameOf 
     return &*it;
 }
 
-// Native orientation arrays can be rebuilt or reordered when skins change.
-// Only the prepared model bindings have a stable lifetime.
 template<class Binding>
 class NativePoseLayout {
     struct Entry {

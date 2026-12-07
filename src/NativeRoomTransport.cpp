@@ -148,7 +148,7 @@ struct Peer {
     Outbox outgoing;
     RoomByteRate downloadRate;
 };
-} // namespace
+}
 
 std::string roomPlayerKey(Player& player) {
     auto connection = player.getEntityContext().tryGetComponent<UserEntityIdentifierComponent>();
@@ -221,7 +221,7 @@ struct RoomTransport::Impl {
     void event(RoomWireKind kind, std::string_view peer, Bytes data = {}) {
         if (kind == RoomWireKind::Data && (eventBytes + data.size() > maxQueueBytes || events.size() >= maxPackets)) return;
         if (kind == RoomWireKind::Left) {
-            // Drop queued data from a departed identity before admitting its next connection.
+
             std::erase_if(events, [&](RoomWireEvent const& e) {
                 if (e.peer != peer) return false;
                 eventBytes -= e.payload.size();
@@ -360,9 +360,7 @@ void RoomTransport::clientTick(IClientInstance& client, Player* local) {
         if (impl->guest.ready) {
             impl->event(RoomWireKind::Left, roomHostPeer);
         } else if (impl->recoveryAttempts < 3) {
-            // LL may retain the client's "registration already answered" flag
-            // while the host has dropped the previous connection's return route.
-            // Advertise our own receiving handler again using the public API.
+
             auto& registrar = ll::network::PacketRegistrar::getInstance();
             registrar.unregisterHandler(wireId, PacketSide::Client);
             auto registered = registrar.registerHandler(packetName, wireId, handler(), PacketSide::Client);
@@ -473,7 +471,7 @@ void RoomTransport::serverTick(Level& level) {
             impl->event(RoomWireKind::Data, key, std::move(f.body));
         }
     }
-    // Cap aggregate work and rotate the starting connection between server ticks.
+
     auto it = impl->peers.upper_bound(impl->cursor);
     std::size_t budget = 128u << 10;
     for (auto remaining = impl->peers.size(); remaining && budget; --remaining) {
@@ -491,4 +489,4 @@ void RoomTransport::serverTick(Level& level) {
         impl->cursor = id;
     }
 }
-} // namespace ysm
+}

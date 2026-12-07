@@ -4,9 +4,6 @@
 namespace ysm {
 enum class CodedPlayState { Continue, Stop, Pause };
 
-// One coded controller's playback, never shared with another owner or pass.
-// Requests use the entity clock; authored keyframes and event cursors use the
-// player's own clock, including its beginning and ending transitions.
 class CodedAnimationPlayer {
     enum class Phase { Idle, Beginning, Running, Ending };
     std::string owner, name;
@@ -17,8 +14,8 @@ class CodedAnimationPlayer {
     double sampledTime = 0;
     std::size_t generation = 0;
     std::uint64_t eventCycle = 0, soundCycle = 0;
-    bool finished = true, reload = false;
-    bool sampledAdditive = false, skipPastEvents = false;
+    bool finished = true, reload = false, waitingToStart = false;
+    bool additiveRotation = false, sampledAdditive = false, skipPastEvents = false;
     Pose from;
     ClipPose raw, output;
     std::map<double, double> blendPoints;

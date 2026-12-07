@@ -1,10 +1,13 @@
 #include "AnimationSampler.h"
+#include "anim/ProgramCache.h"
+#include "LocatorRules.h"
 #include <algorithm>
 #include <cmath>
 #include <cctype>
 #include <cstdlib>
 #include <tuple>
 #include <limits>
+#include <atomic>
 #include <unordered_map>
 #include <utility>
 
@@ -34,8 +37,7 @@ struct InstructionBudget {
 Triple sourceRotationLerp(Triple const& origin, Triple const& destination, Triple const& initial, double progress) {
     constexpr double radians = 3.14159265358979323846 / 180;
     auto quaternion = [&](Triple const& offset) {
-        // YSM's authored X/Y rotations are negated when entering Java's
-        // right-handed ZYX rotation space. Preserve the model's base rotation.
+
         double x = -(offset[0] + initial[0]) * radians / 2;
         double y = -(offset[1] + initial[1]) * radians / 2;
         double z = (offset[2] + initial[2]) * radians / 2;
@@ -58,7 +60,7 @@ Triple sourceRotationLerp(Triple const& origin, Triple const& destination, Tripl
         -std::asin(std::clamp(-2*(x*z-w*y), -1.0, 1.0)) / radians - initial[1],
         std::atan2(x*y+w*z, 0.5-y*y-z*z) / radians - initial[2]};
 }
-void BonePoseHistory::apply(Pose& pose, double time, std::map<std::string, Triple> const& initialRotations,
+void BonePoseHistory::apply(Pose& pose, double time, InitialRotationTable const& initialRotations,
     double resetSeconds) {
     if (!std::isfinite(time) || time < 0 || !std::isfinite(resetSeconds) || resetSeconds < 0)
         throw std::runtime_error("Invalid bone reset time");
@@ -84,8 +86,7 @@ void BonePoseHistory::apply(Pose& pose, double time, std::map<std::string, Tripl
         auto incoming = pose.end();
         for (int c = 0; c < 3; ++c) if (snapshot.active[c]) {
             if (advanced && snapshot.updated[c] == time) continue;
-            // On a second sample of the same time the incoming channel may
-            // have been removed, even though the previous stamp is equal.
+
             if (!advanced && incoming == pose.end()) incoming = pose.find(name);
             if (incoming != pose.end() && incoming->second.driven[c]) continue;
             double progress = resetSeconds == 0 ? 1 : (time - snapshot.updated[c]) / resetSeconds;
@@ -95,11 +96,10 @@ void BonePoseHistory::apply(Pose& pose, double time, std::map<std::string, Tripl
             auto& target = poseChannel(incoming->second, c);
             if (c == 1) {
                 auto base = initialRotations.find(name);
-                target = sourceRotationLerp(origin, Triple{}, base == initialRotations.end() ? Triple{} : base->second, progress);
+                target = sourceRotationLerp(origin, Triple{}, base ? *base : Triple{}, progress);
             } else for (int axis = 0; axis < 3; ++axis)
                 target[axis] = origin[axis] + ((c == 2 ? 1.0 : 0.0) - origin[axis]) * progress;
-            // Reset output is visible, but it is not an authored channel and
-            // must not renew its own last-driven time on subsequent frames.
+
         }
         if (std::none_of(snapshot.active.begin(), snapshot.active.end(), [](bool active) { return active; }))
             it = snapshots.erase(it);
@@ -111,8 +111,7 @@ std::string AnimationSampler::normalized(std::string name) {
     return name;
 }
 static double sourceAnimationTime(double seconds) {
-    // Animation.Adapter and BoneKeyFrameList parse F32 seconds, then multiply
-    // by 20 in F32. Keep that tick coordinate even though this host uses seconds.
+
     float ticks=static_cast<float>(seconds)*20.f;
     if(!std::isfinite(ticks)||seconds<0)throw std::runtime_error("Invalid animation time");
     return static_cast<double>(ticks)/20.0;
@@ -134,14 +133,12 @@ TimelineAnnotation timelineAnnotation(std::string_view line) {
     if (line == "[;") return TimelineAnnotation::Open;
     if (line == "];") return TimelineAnnotation::Close;
     if (!line.ends_with("';") || line.find(';') != line.size() - 1) return TimelineAnnotation::None;
-    // Legacy editors leave marked annotation lines in the timeline arrays.
-    // A title has no executable text after its quoted string.
+
     if (line.starts_with("['") && line.find('\'', 2) == line.size() - 2) return TimelineAnnotation::Open;
     if (line.starts_with("'注释：") || line.starts_with("'注释:")) return TimelineAnnotation::Note;
     return TimelineAnnotation::None;
 }
 
-// Only these complete expressions from published legacy packs have a known correction.
 std::string const& legacyChannelSource(std::string const& source) {
     if (source == "(-7.5+(1-0.7)*ysm.head_pitch))+(ctrl.elytra_fly==true?-30:0)") {
         static const std::string fixed = "(-7.5+(1-0.7)*ysm.head_pitch)+(ctrl.elytra_fly==true?-30:0)";
@@ -155,8 +152,24 @@ std::string const& legacyChannelSource(std::string const& source) {
 }
 }
 
-AnimationSampler::AnimationSampler(Json const& document, Json const& geometry) {
-    legacyMolang = document.value("ysm_legacy_molang", document.value("ysm_legacy_variable_paths", false));
+std::shared_ptr<AnimationSampler::Compiled const> AnimationSampler::compile(Json const& document, Json const& geometry) {
+
+    auto result = std::make_shared<Compiled>();
+    static std::atomic<std::uint64_t> identityCounter{1};
+    result->identity = identityCounter.fetch_add(1, std::memory_order_relaxed);
+    auto& clips = result->clips;
+    auto& conditions = result->conditions;
+    auto& armorConditions = result->armorConditions;
+    auto& headBones = result->headBones;
+    std::map<std::string, Triple> initialRotations;
+    auto& initialVisuals = result->initialVisuals;
+    auto& roamingNames = result->roamingNames;
+    auto& unsupported = result->unsupported;
+    auto& diagnostics = result->diagnostics;
+    auto& functions = result->functions;
+    auto& controllerActions = result->controllerActions;
+    bool legacyMolang = document.value("ysm_legacy_molang", document.value("ysm_legacy_variable_paths", false));
+    result->legacyMolang = legacyMolang;
     auto rig = std::make_shared<MolangContext::BoneRig>();
     std::vector<std::pair<std::string, std::string>> sources;
     auto sourceFunctions = document.value("ysm_functions", Json::object());
@@ -174,13 +187,38 @@ AnimationSampler::AnimationSampler(Json const& document, Json const& geometry) {
         auto pivot = bone.value("pivot", Triple{});
         rig->emplace(name, MolangContext::BoneBasis{pivot, bone.value("parent", "")});
         initialVisuals[name].glow = name.starts_with("ysmGlow") ? 15 : -1;
-        // YSM's Head locator also admits numeric suffixes, with case preserved.
-        auto end = name.find_last_not_of("0123456789");
-        if (end != std::string::npos && name.substr(0, end + 1) == "Head") headBones.insert(name);
+
+        if (locatorRules::isLocatorBone(name, locatorRules::playerLocatorName(locatorRules::PlayerLocator::Head)))
+            headBones.insert(name);
     }
-    boneRig = std::move(rig);
-    // Compiled programs are immutable. Mirrored model parts often repeat the
-    // exact same author expression across hundreds of tracks and keyframes.
+
+    if (!headBones.empty()) {
+        std::vector<std::string> redundant;
+        for (auto const& name : headBones) {
+            auto current = name;
+            for (std::size_t guard = 0; guard < 64; ++guard) {
+
+                auto found = rig->find(current);
+                if (found == rig->end()) break;
+                auto const& parent = found->second.parent;
+                if (parent.empty()) break;
+                if (headBones.contains(parent)) {
+                    redundant.push_back(name);
+                    break;
+                }
+                current = parent;
+            }
+        }
+        for (auto const& name : redundant) headBones.erase(name);
+    }
+    result->boneRig = std::move(rig);
+    result->initialRotations.names.reserve(initialRotations.size());
+    result->initialRotations.rotations.reserve(initialRotations.size());
+    for (auto& [name, rotation] : initialRotations) {
+        result->initialRotations.names.push_back(std::move(name));
+        result->initialRotations.rotations.push_back(rotation);
+    }
+
     std::unordered_map<std::string, MolangProgram> channelPrograms;
     auto compile = [&](Json const& value, double fallback, std::string const& location) {
         try {
@@ -224,6 +262,7 @@ AnimationSampler::AnimationSampler(Json const& document, Json const& geometry) {
     Json const emptyBones = Json::object();
     for (auto const& [name, source] : document.at("animations").items()) {
         conditions.add(name);
+        armorConditions.addTest(name);
         auto& clip = clips[name];
         bool explicitLength = source.contains("animation_length");
         clip.length = source.value("animation_length", 0.0);
@@ -286,8 +325,9 @@ AnimationSampler::AnimationSampler(Json const& document, Json const& geometry) {
         }
         std::stable_sort(clip.events.begin(), clip.events.end(), [](auto const& a, auto const& b) { return a.time < b.time; });
         auto const& bones = source.contains("bones") ? source.at("bones") : emptyBones;
+        std::map<std::string, Channels, std::less<>> clipBones;
         for (auto const& [bone, channels] : bones.items()) {
-            auto& target = clip.bones[bone];
+            auto& target = clipBones[bone];
             std::array<char const*, 3> names{"position", "rotation", "scale"};
             for (int channel = 0; channel < 3; ++channel) {
                 if (!channels.contains(names[channel])) continue;
@@ -312,26 +352,41 @@ AnimationSampler::AnimationSampler(Json const& document, Json const& geometry) {
                 } else append(0, data);
                 if (track.keys.empty()) continue;
                 std::sort(track.keys.begin(), track.keys.end(), [](auto const& a, auto const& b) { return a.time < b.time; });
+                track.times.reserve(track.keys.size());
+                for (auto const& key : track.keys) track.times.push_back(key.time);
                 if (!explicitLength) clip.length = std::max(clip.length, track.keys.back().time);
                 target.values[channel] = std::move(track);
             }
         }
-        // Release YSM treats an omitted length without a positive bone key
-        // as unbounded. Event keys do not determine the clip length.
+        clip.bones.reserve(clipBones.size());
+        for (auto& [bone, channels] : clipBones) clip.bones.emplace_back(std::move(bone), std::move(channels));
+
         if (!explicitLength && clip.length == 0)
             clip.length = std::numeric_limits<double>::infinity();
     }
+    return result;
+}
+AnimationSampler::AnimationSampler(Json const& document, Json const& geometry)
+    : compiled(anim::ProgramCache::acquire<Compiled>(anim::programFingerprint(document, geometry),
+          [&]() { return compile(document, geometry); })) {}
+AnimationSampler::Clip const* AnimationSampler::findClip(std::string const& name) const {
+    static thread_local ClipLookup cache;
+    if (cache.identity == compiled->identity && cache.name == name) return cache.clip;
+    auto found = compiled->clips.find(name);
+    cache.identity = compiled->identity;
+    cache.name = name;
+    cache.clip = found == compiled->clips.end() ? nullptr : &found->second;
+    return cache.clip;
 }
 std::set<std::string> AnimationSampler::roamingFields(bool firstPerson) const {
-    auto fields = functions->roamingFields(firstPerson);
-    fields.insert(roamingNames.begin(), roamingNames.end());
+    auto fields = compiled->functions->roamingFields(firstPerson);
+    fields.insert(compiled->roamingNames.begin(), compiled->roamingNames.end());
     return fields;
 }
 Triple AnimationSampler::VectorExpression::sample(MolangContext& context, MolangValue& input, Triple const& current, double fallback) const {
     Triple result;
     int axes = uniform ? 1 : 3;
-    // Literal channels still consume one instruction per axis and expose the last
-    // input through 'this'. Keep the normal evaluator for scoped or partial runs.
+
     if (finiteLiterals && context.programDepth == 0 && context.localVariables.empty() && context.remainingSteps >= axes) {
         context.remainingSteps -= axes;
         input = current[axes - 1];
@@ -349,20 +404,21 @@ Triple AnimationSampler::VectorExpression::sample(MolangContext& context, Molang
     return result;
 }
 Triple AnimationSampler::Track::sample(double time, MolangContext& context, MolangValue& input, Triple const& current, double fallback) const {
-    if (time < keys.front().time) return keys.front().pre.sample(context, input, current, fallback);
-    if (time >= keys.back().time) return keys.back().post.sample(context, input, current, fallback);
-    auto upper = std::upper_bound(keys.begin(), keys.end(), time, [](double t, Key const& key) { return t < key.time; });
-    auto const& right = *upper;
-    auto const& left = *(upper - 1);
+
+    if (time < times.front()) return keys.front().pre.sample(context, input, current, fallback);
+    if (time >= times.back()) return keys.back().post.sample(context, input, current, fallback);
+    auto upper = std::upper_bound(times.begin(), times.end(), time);
+    auto const position = static_cast<std::size_t>(upper - times.begin());
+    auto const& right = keys[position];
+    auto const& left = keys[position - 1];
     double alpha = (time - left.time) / (right.time - left.time);
-    // Source keyframes do not evaluate the unused endpoint near a boundary.
-    // This also preserves variable/physics evaluation order in authored curves.
+
     if (alpha < 0.00001f) return left.post.sample(context, input, current, fallback);
     if (alpha > 0.99999f) return right.post.sample(context, input, current, fallback);
     Triple result;
     if (left.curved || right.curved) {
-        auto const& previousKey = upper - 1 == keys.begin() ? left : *(upper - 2);
-        auto const& nextKey = upper + 1 == keys.end() ? right : *(upper + 1);
+        auto const& previousKey = position == 1 ? left : keys[position - 2];
+        auto const& nextKey = position + 1 == keys.size() ? right : keys[position + 1];
         auto previous = previousKey.post.sample(context, input, current, fallback);
         auto a = left.post.sample(context, input, current, fallback);
         auto b = right.pre.sample(context, input, current, fallback);
@@ -387,7 +443,11 @@ void AnimationSampler::layer(Pose& pose, std::string const& name, double time, M
         else if (time > clip.length) return;
     }
     double weight = blendWeight(name, time, context);
-    ClipPose sampled;
+
+    static thread_local ClipPose sampledScratch;
+    auto const& clipBones = findClip(name)->bones;
+    if (sampledScratch.capacity() < clipBones.size()) sampledScratch.reserve(clipBones.size());
+    auto& sampled = sampledScratch;
     sampleRawClip(sampled, pose, name, time, context);
     for (auto const& [bone, value] : sampled) {
         auto& target = pose[*bone];
@@ -407,42 +467,46 @@ void AnimationSampler::sampleRawClip(ClipPose& sampled, Pose const& lower,
     std::string const& name, double time, MolangContext& context) const {
     sampled.clear();
     MolangActionScope permission(context, false);
-    auto it = clips.find(name);
-    if (it == clips.end()) return;
+    auto clipPointer = findClip(name);
+    if (!clipPointer) return;
     if (!std::isfinite(time) || time < 0) throw std::runtime_error("Invalid clip time");
     context.queries["query.anim_time"] = time;
-    auto const& clip = it->second;
+    auto const& clip = *clipPointer;
     sampled.reserve(clip.bones.size());
     MolangValue* input = nullptr;
     auto previous = lower.begin();
     bool dense = clip.bones.size() >= lower.size() / 4;
-    for (auto const& [bone, channels] : clip.bones) {
+    for (auto const& boneEntry : clip.bones) {
+        auto const& bone = boneEntry.first;
+        auto const& channels = boneEntry.second;
         if (context.remainingSteps == 0) { context.diagnose("Animation expression budget exceeded"); break; }
-        BonePose target;
         if (dense) {
             while (previous != lower.end() && previous->first < bone) ++previous;
         } else previous = lower.find(bone);
+
         if (previous != lower.end() && previous->first == bone) {
-            target = previous->second;
-            target.driven = {};
-        }
+            sampled.emplace_back(&bone, previous->second);
+            sampled.back().second.driven = {};
+        } else sampled.emplace_back(&bone, BonePose{});
+        auto& target = sampled.back().second;
+        bool anyDriven = false;
         for (int channel = 0; channel < 3; ++channel) {
             if (!channels.values[channel]) continue;
             if (!input) input = &context.queries["this"];
             auto& output = poseChannel(target, channel);
             output = channels.values[channel]->sample(time, context, *input, output, channel == 2 ? 1 : 0);
             target.driven[channel] = true;
+            anyDriven = true;
         }
-        if (std::any_of(target.driven.begin(), target.driven.end(), [](bool driven) { return driven; }))
-            sampled.emplace_back(&bone, target);
+        if (!anyDriven) sampled.pop_back();
     }
 }
 double AnimationSampler::blendWeight(std::string const& name, double time, MolangContext& context) const {
     MolangActionScope permission(context, false);
-    auto found = clips.find(name);
-    if (found == clips.end()) return 0;
+    auto clip = findClip(name);
+    if (!clip) return 0;
     context.queries["query.anim_time"] = time;
-    double weight = found->second.weight ? found->second.weight->evaluate(context).number() : 1.0;
+    double weight = clip->weight ? clip->weight->evaluate(context).number() : 1.0;
     return weight > 0 ? weight : 0;
 }
 Pose AnimationSampler::sample(std::string const& state, double time) const {
@@ -455,7 +519,11 @@ Pose AnimationSampler::sample(std::string const& state, double stateTime, double
         throw std::runtime_error("Invalid animation time");
     beginFrame(parallelTime, evaluation);
     bindFunctions(evaluation);
-    std::vector<AnimationLayer> active;
+
+    static thread_local std::vector<AnimationLayer> activeScratch;
+    if (activeScratch.capacity() < 17) activeScratch.reserve(17);
+    auto& active = activeScratch;
+    active.clear();
     for (int i = 0; i < 8; ++i) active.push_back({"pre_parallel" + std::to_string(i), parallelTime, false, {}, false});
     auto const& base = state;
     if (base != evaluation.activeBase) {
@@ -478,16 +546,19 @@ Pose AnimationSampler::sample(std::string const& state, double stateTime, double
     return result;
 }
 void AnimationSampler::bindFunctions(AnimationEvaluation& evaluation) const {
-    if (evaluation.expressions.library != functions) {
-        evaluation.expressions.library = functions;
-        evaluation.expressions.legacyMolang = legacyMolang;
-        evaluation.expressions.boneRig = boneRig;
+    auto const& data = *compiled;
+    if (evaluation.expressions.library != data.functions) {
+        evaluation.expressions.library = data.functions;
+        evaluation.expressions.legacyMolang = data.legacyMolang;
+        evaluation.expressions.boneRig = data.boneRig;
         auto& channels = evaluation.expressions.boneChannels;
         channels.clear();
         evaluation.expressions.invalidateBonePivots();
-        for (auto const& [name, rotation] : initialRotations)
-            channels.emplace_hint(channels.end(), name, MolangContext::BoneChannels{rotation});
-        evaluation.expressions.boneVisuals = initialVisuals;
+        auto const& initialRotations = data.initialRotations;
+        for (std::size_t index = 0; index < initialRotations.size(); ++index)
+            channels.emplace_hint(channels.end(), initialRotations.names[index],
+                MolangContext::BoneChannels{initialRotations.rotations[index]});
+        evaluation.expressions.boneVisuals = data.initialVisuals;
         evaluation.functionsInitialized = false;
     }
 }
@@ -521,18 +592,32 @@ void AnimationSampler::applyLayers(Pose& pose, std::span<AnimationLayer const> a
 void AnimationSampler::advanceEvents(std::span<AnimationLayer const> active, double parallelTime,
     AnimationEvaluation& evaluation) const {
     auto& context = evaluation.expressions;
-    struct Scheduled { double time, local; std::size_t layer; std::uint64_t cycle; Event const* event; };
-    std::vector<Scheduled> scheduled;
+
+    static thread_local std::vector<ScheduledEvent> scheduledScratch;
+    static thread_local bool scheduledInUse = false;
+    std::vector<ScheduledEvent> scheduledLocal;
+    bool const reuseScheduled = !scheduledInUse;
+    if (reuseScheduled) scheduledInUse = true;
+    auto& scheduled = reuseScheduled ? scheduledScratch : scheduledLocal;
+    scheduled.clear();
     for (std::size_t order = 0; order < active.size(); ++order) {
         auto const& selected = active[order];
         if (!std::isfinite(selected.time) || selected.time < 0) throw std::runtime_error("Invalid overlay time");
-        auto found = clips.find(selected.name);
-        if (found == clips.end() || (found->second.events.empty() && found->second.sounds.empty())) continue;
-        auto const& clip = found->second;
-        auto playback = *clipInfo(selected.name, selected.loop);
+        auto clipPointer = findClip(selected.name);
+        if (!clipPointer || (clipPointer->events.empty() && clipPointer->sounds.empty())) continue;
+        auto const& clip = *clipPointer;
+
+        AnimationClipInfo playback{clip.length,
+            selected.loop == AnimationLoop::Loop || (selected.loop == AnimationLoop::Authored && clip.loop),
+            selected.loop == AnimationLoop::Hold || (selected.loop == AnimationLoop::Authored && clip.hold)};
         auto const& owner = selected.timelineId.empty() ? selected.name : selected.timelineId;
-        bool restarted = selected.restart && evaluation.timelineCursors.contains(owner);
-        if (restarted) evaluation.retireTimelines([&](auto const& entry) { return entry.first == owner; });
+        auto& cursors = evaluation.timelineCursors;
+        auto ownerCursor = cursors.find(owner);
+        bool restarted = selected.restart && ownerCursor != cursors.end();
+        if (restarted) {
+            evaluation.retireTimelines([&](auto const& entry) { return entry.first == owner; });
+            ownerCursor = cursors.end();
+        }
         AnimationEventPosition position{0, playback.hold ? std::min(selected.time, clip.length) : selected.time};
         if (selected.eventPosition) position = *selected.eventPosition;
         else if (playback.loop && clip.length > 0) {
@@ -542,7 +627,8 @@ void AnimationSampler::advanceEvents(std::span<AnimationLayer const> active, dou
         if (!std::isfinite(position.clock) || position.clock < 0) throw std::runtime_error("Invalid event clock");
         if (selected.finishEvents) position.clock = clip.length;
         auto instructionCycle = position.instructionCycle.value_or(position.cycle);
-        auto& cursor = evaluation.timelineCursors[owner];
+        auto& cursor = ownerCursor != cursors.end()
+            ? ownerCursor->second : cursors.try_emplace(owner).first->second;
         if (cursor.animation != selected.name || cursor.loop != selected.loop || selected.time < cursor.time
             || instructionCycle < cursor.cycle) {
             if (cursor.ownsSounds && evaluation.expressions.soundCues.size() < 4096) context.emitSound({owner, {}});
@@ -558,14 +644,14 @@ void AnimationSampler::advanceEvents(std::span<AnimationLayer const> active, dou
                 [](double t, auto const& sound) { return t < sound.first; }) - clip.sounds.begin();
             continue;
         }
-        cursor.ownsSounds = true; // Instructions may submit scoped sounds even without sound keyframes.
+        cursor.ownsSounds = true;
         if (selected.finishEvents || cursor.soundCycle != position.cycle) {
                 if (!selected.finishEvents) context.emitSound({owner, {}});
                 cursor.nextSound = 0;
                 cursor.soundCycle = position.cycle;
         }
         if (!clip.sounds.empty()) {
-            // Java advances muted sound keys. A loop reset drops unheard keys from the old cycle.
+
             while (cursor.nextSound < clip.sounds.size() && clip.sounds[cursor.nextSound].first <= position.clock) {
                 auto const& sound = clip.sounds[cursor.nextSound++].second;
                 if (selected.emitEvents && !selected.finishEvents && evaluation.expressions.soundCues.size() < 4096)
@@ -581,8 +667,7 @@ void AnimationSampler::advanceEvents(std::span<AnimationLayer const> active, dou
                 if (!completedCycle && !selected.finishEvents && event.time > position.clock) break;
                 if (evaluation.remainingTimelineEvents == 0) { exhausted = true; break; }
                 --evaluation.remainingTimelineEvents;
-                // Keep the final instruction and the next cycle's zero-time
-                // instruction distinct, even when their absolute times match.
+
                 double local = completedCycle || selected.finishEvents ? std::min(event.time, clip.length) : event.time;
                 double absolute = cursor.cycle == 0 || !playback.loop
                     ? local : static_cast<double>(cursor.cycle) * clip.length + local;
@@ -596,8 +681,7 @@ void AnimationSampler::advanceEvents(std::span<AnimationLayer const> active, dou
         }
         if (exhausted) {
             context.diagnose("Timeline catch-up budget exceeded: " + selected.name);
-            // The rejected interval is retired once. A later draw must not
-            // retry it forever or wrap a huge cycle count back to the start.
+
             cursor.cycle = instructionCycle;
             cursor.next = selected.finishEvents ? clip.events.size() : static_cast<std::size_t>(std::upper_bound(
                 clip.events.begin(), clip.events.end(), position.clock,
@@ -618,43 +702,39 @@ void AnimationSampler::advanceEvents(std::span<AnimationLayer const> active, dou
                 context.diagnose("Animation instruction budget exceeded: " + selected.name);
                 break;
             }
-            // Java executes each authored instruction as a separate entry.
-            // Keep an aggregate frame guard for instructions without borrowing
-            // the capacity reserved for controller conditions and bone poses.
+
             InstructionBudget budget(evaluation);
             program.evaluate(context);
         }
     }
-    // Java flushes final instructions before retiring their sound manager.
-    // A loop started by the last instruction must retire in this update too.
+
     for (auto const& selected : active) if (selected.finishEvents) {
         auto const& owner = selected.timelineId.empty() ? selected.name : selected.timelineId;
         if (auto found = evaluation.timelineCursors.find(owner);
             found != evaluation.timelineCursors.end() && found->second.ownsSounds)
             context.emitSound({owner, {}});
     }
+    if (reuseScheduled) scheduledInUse = false;
 }
 void AnimationSampler::sampleClip(Pose& pose, AnimationLayer const& selected, MolangContext& context) const {
     if (selected.apply) layer(pose, selected.name, selected.time, context, selected.additiveRotation, selected.loop);
 }
 std::optional<AnimationClipInfo> AnimationSampler::clipInfo(std::string const& name, AnimationLoop loop) const {
-    auto found = clips.find(name);
-    if (found == clips.end()) return {};
-    return AnimationClipInfo{found->second.length, loop == AnimationLoop::Loop || (loop == AnimationLoop::Authored && found->second.loop),
-        loop == AnimationLoop::Hold || (loop == AnimationLoop::Authored && found->second.hold)};
+    auto clip = findClip(name);
+    if (!clip) return {};
+    return AnimationClipInfo{clip->length, loop == AnimationLoop::Loop || (loop == AnimationLoop::Authored && clip->loop),
+        loop == AnimationLoop::Hold || (loop == AnimationLoop::Authored && clip->hold)};
 }
 bool AnimationSampler::hasNonemptyClip(std::string const& name) const {
-    auto found = clips.find(name);
-    return found != clips.end() && (!found->second.bones.empty() || !found->second.events.empty() || !found->second.sounds.empty());
+    auto clip = findClip(name);
+    return clip && (!clip->bones.empty() || !clip->events.empty() || !clip->sounds.empty());
 }
 void AnimationSampler::recoverHeadPose(Pose const& authored, MolangContext& context) const {
-    // CustomHumanoidEntity.recoverLastCodedAnimation restores X/Y before
-    // update events, controller processing, and projected render evaluations.
-    // Z has no camera contribution and remains the last committed value.
-    if (!headBones.empty()) context.invalidateBonePivots();
-    for (auto const& name : headBones) {
-        auto initial = initialRotations.find(name);
-        Triple rotation = initial == initialRotations.end() ? Triple{} : initial->second;
+
+    if (!compiled->headBones.empty()) context.invalidateBonePivots();
+    for (auto const& name : compiled->headBones) {
+        auto initial = compiled->initialRotations.find(name);
+        Triple rotation = initial ? *initial : Triple{};
         if (auto found = authored.find(name); found != authored.end())
             for (std::size_t axis = 0; axis < rotation.size(); ++axis) rotation[axis] += found->second.rotation[axis];
         auto& completed = context.boneChannels.try_emplace(name, MolangContext::BoneChannels{rotation}).first->second;
@@ -663,30 +743,28 @@ void AnimationSampler::recoverHeadPose(Pose const& authored, MolangContext& cont
     }
 }
 void AnimationSampler::finishPose(Pose& result, MolangContext& context, bool codedHead) const {
-    // Java's coded head pass follows authored animation. Convert its YSM
-    // angles back to Bedrock geometry angles without altering source channels.
+
     double pitch = -context.read("ysm.head_pitch").number();
     double yaw = -context.read("ysm.head_yaw").number();
-    if (codedHead) for (auto const& name : headBones) {
+    if (codedHead) for (auto const& name : compiled->headBones) {
         result[name].rotation[0] += pitch;
         result[name].rotation[1] += yaw;
         result[name].driven[1] = true;
     }
-    // Body and arm instances keep separate completed-pose snapshots. Update
-    // events inspect the preceding authored pose after recoverHeadPose removes
-    // the previous camera contribution; post-render readers see this draw.
+
     if (!result.empty()) context.invalidateBonePivots();
-    auto base = initialRotations.begin();
+    auto const& initialRotations = compiled->initialRotations;
+    std::size_t base = 0;
     auto output = context.boneChannels.begin();
     bool dense = result.size() >= initialRotations.size() / 4
         && result.size() >= context.boneChannels.size() / 4;
     for (auto const& [name, pose] : result) {
         auto rotation = pose.rotation;
         if (dense) {
-            while (base != initialRotations.end() && base->first < name) ++base;
-        } else base = initialRotations.find(name);
-        if (base != initialRotations.end() && base->first == name)
-            for (std::size_t axis = 0; axis < rotation.size(); ++axis) rotation[axis] += base->second[axis];
+            while (base < initialRotations.size() && initialRotations.names[base] < name) ++base;
+        } else base = initialRotations.indexOf(name);
+        if (base < initialRotations.size() && initialRotations.names[base] == name)
+            for (std::size_t axis = 0; axis < rotation.size(); ++axis) rotation[axis] += initialRotations.rotations[base][axis];
         if (dense) {
             while (output != context.boneChannels.end() && output->first < name) ++output;
             if (output == context.boneChannels.end() || output->first != name)
@@ -696,7 +774,7 @@ void AnimationSampler::finishPose(Pose& result, MolangContext& context, bool cod
     }
 }
 void AnimationSampler::resetUndriven(Pose& pose, double time, BonePoseHistory& history, double resetSeconds) const {
-    history.apply(pose, time, initialRotations, resetSeconds);
+    history.apply(pose, time, compiled->initialRotations, resetSeconds);
 }
 Json AnimationSampler::report(Pose const& pose) {
     Json result = Json::object();

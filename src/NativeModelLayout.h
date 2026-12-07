@@ -31,8 +31,6 @@ inline constexpr unsigned char destroySignature[] = {
 
 inline constexpr std::uintptr_t modelVtable = 0xf268ae0;
 
-// The launchers append different loader sections after the original game.
-// Pin the sections containing the called functions and their type information.
 inline bool supportedSections(IMAGE_NT_HEADERS64 const& nt) {
     if (nt.Signature != IMAGE_NT_SIGNATURE || nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64
         || nt.FileHeader.TimeDateStamp != 0x6ad79ee4 || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC
@@ -59,4 +57,4 @@ inline bool supports(std::uintptr_t base, std::uintptr_t vtable) {
     return supportedSections(*nt) && matches(base, modelConstructor, modelSignature)
         && matches(base, definitionCopy, copySignature) && matches(base, definitionDestroy, destroySignature);
 }
-} // namespace ysm::native_model_layout
+}

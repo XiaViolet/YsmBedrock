@@ -45,7 +45,6 @@ struct Pair {
     Header make(Op op) const { return {op, client, host}; }
 };
 
-// The receiver keeps its existing session live until a replacement completes a round trip.
 struct HostProbe {
     Pair live{}, pending{};
 
@@ -87,8 +86,6 @@ struct GuestProbe {
     }
 };
 
-// Bound an incomplete round trip as well as an established session. A repeated
-// ACK alone is not proof that the pinned endpoint still reaches the host.
 struct ProbeDeadline {
     using Clock = std::chrono::steady_clock;
     std::optional<Clock::time_point> since;
@@ -98,4 +95,4 @@ struct ProbeDeadline {
     }
 };
 
-} // namespace ysm::room_wire
+}

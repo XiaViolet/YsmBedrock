@@ -6,8 +6,7 @@
 namespace ysm {
 namespace {
 void validateFieldCount(std::size_t count, RoamingLimit limit) {
-    // The YSM wire stays at 64 fields. Local-only legacy source packages may
-    // retain larger layouts without truncating their author settings.
+
     auto maximum = limit == RoamingLimit::LocalOnly ? 1024u : 64u;
     if (count > maximum) throw std::runtime_error("Roaming layout exceeds " + std::to_string(maximum) + " fields");
 }
@@ -39,7 +38,7 @@ float MolangRoamingState::read(std::string const& name) const {
 void MolangRoamingState::write(std::string const& name, float value) {
     if (!layout.contains(name) || !std::isfinite(value)) throw std::runtime_error("Invalid Roaming payload field: " + name);
     values[name] = value;
-    // A legal same-value assignment is a new write, even after delta().
+
     if (ownerRole == RoamingRole::Producer) dirty.insert(name);
 }
 bool MolangRoamingState::hasDelta() const { requireRole(RoamingRole::Producer); return !dirty.empty(); }
@@ -80,8 +79,7 @@ void MolangRoamingState::applyPatch(RoamingPayload const& payload) {
     requireRole(RoamingRole::Consumer);
     if (payload.empty()) return;
     validate(payload);
-    // Prepare new nodes before changing any value so a rejected patch leaves
-    // the previous snapshot intact. Most animation patches touch existing keys.
+
     RoamingPayload additions;
     for (auto const& field : payload)
         if (!values.contains(field.first)) additions.insert(field);
@@ -106,7 +104,7 @@ std::optional<RoamingPayload> projectRoamingArm(MolangRoamingState& body, Molang
     if (arm.role() != RoamingRole::Consumer) throw std::runtime_error("Roaming arm must be a consumer");
     auto payload = body.delta();
     arm.applyPatch(intersection(payload, arm));
-    // Preserve the complete producer payload, including body-only fields.
+
     return payload;
 }
 }

@@ -1,5 +1,4 @@
-// Generated from pinned Java 1.20.1, Forge 47.4.3 and YSM data.
-// Regenerate with tools/generate_java_tags.py; see licenses/java-animation-inputs.md.
+
 #ifdef YSM_JAVA_ITEM_TAGS
 YSM_JAVA_ITEM_TAGS("minecraft:acacia_boat", "minecraft:boats")
 YSM_JAVA_ITEM_TAGS("minecraft:acacia_button", "minecraft:buttons minecraft:wooden_buttons")

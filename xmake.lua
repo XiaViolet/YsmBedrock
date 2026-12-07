@@ -36,6 +36,9 @@ local core_sources = {
     "src/YsmUi.cpp", "src/YsmUiLayout.cpp", "src/UiMesh.cpp", "src/UiTextAtlas.cpp"
 }
 
+-- 分层目录按通配收录：新增 TU 不再需要改构建脚本。
+local layered_sources = {"src/ui/*.cpp", "src/ui/screens/*.cpp", "src/mod/*.cpp", "src/molang/*.cpp"}
+
 local function configure_shared_sources()
     add_packages("levilamina", "miniz", "libjpeg-turbo", "libwebp", "libavif", "libopusfile")
     add_syslinks("bcrypt", "user32", "gdi32", "winhttp", "crypt32", "d3d11", "d3dcompiler")
@@ -43,6 +46,7 @@ local function configure_shared_sources()
     add_cxflags("/utf-8", "/W4", "/EHsc")
     add_includedirs("src")
     add_files(table.unpack(core_sources))
+    add_files(table.unpack(layered_sources))
 end
 
 target("YsmBedrock")
@@ -60,6 +64,7 @@ target("YsmBedrock")
         "src/TaczCompat.cpp", "src/MemoryOperators.cpp", "src/Mod.cpp")
 
 target("ysm-inspect")
+    set_default(false)
     set_kind("binary")
     configure_shared_sources()
     add_files("tools/inspect.cpp")
@@ -92,6 +97,7 @@ target("ysm-preview-performance-test")
     set_kind("binary")
     add_includedirs("src")
     add_files("tests/preview_performance_regression.cpp")
+
 
 target("ysm-native-render-test")
     set_default(false)

@@ -90,4 +90,3 @@ NativePortraitParrots::Snapshot NativePortraitParrots::get(IClientInstance& clie
     return result;
 }
 }
-

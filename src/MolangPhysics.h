@@ -5,7 +5,7 @@
 
 namespace ysm {
 class MolangValue;
-// One manager belongs to the model owner, including its arm animation pass.
+
 class MolangPhysics {
     struct State {
         bool first;

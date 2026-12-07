@@ -5,25 +5,18 @@
 #include <vector>
 
 namespace ysm::tacz {
-// Snapshot of a third-party gun mod's animation state for one actor. TaCZ
-// publishes it through a small C surface; the clip names a model authors are
-// derived from these fields, so the struct stays free of render types and this
-// header (the whole clip rule set) has no dependency beyond the standard
-// library.
+
 struct GunState {
-    std::string type;              // pack index type: "rifle", "pistol", ...
-    std::string gunId;             // "tacz:ak47"
-    float aim = 0.f;               // synced 0..1 aiming progress
+    std::string type;
+    std::string gunId;
+    float aim = 0.f;
     bool reloading = false;
-    int fireCooldownMs = 0;        // positive briefly after a shot
+    int fireCooldownMs = 0;
     bool shotPulse = false, fromRoom = false, reloadPulse = false;
 };
 
 enum class CrawlPose { None, Moving, Still };
 
-// Java's ConditionTAC selects an override for this action and gun, then
-// TacCompatInner selects pistol, rpg or rifle. Keep the port's extra names
-// as fallbacks for model packs that only provide those names.
 inline void appendTyped(std::vector<std::string>& out, std::string const& prefix, GunState const& state) {
     if (!state.gunId.empty()) out.push_back(prefix + "$" + state.gunId);
     std::string_view family = state.type == "pistol" || state.type == "rpg" ? std::string_view(state.type) : "rifle";
@@ -64,7 +57,7 @@ inline std::vector<std::string> useClips(GunState const& state, CrawlPose crawl)
     } else {
         appendTyped(result, "tac:hold:fire", state);
     }
-    // Older models only provide the common shot animation for every stance.
+
     appendTyped(result, "tac:fire", state);
     return result;
 }

@@ -6,8 +6,7 @@
 #include <numbers>
 
 namespace ysm {
-// Project a complete simulation step. Subtracting two float render positions
-// instead can produce alternating zero and diagonal directions within one tick.
+
 inline std::array<double,2> playerTravelAxes(std::array<float,2> previous,
     std::array<float,2> current, double yaw) {
     double dx=double(current[0])-previous[0], dz=double(current[1])-previous[1];
@@ -16,8 +15,7 @@ inline std::array<double,2> playerTravelAxes(std::array<float,2> previous,
     auto a=yaw*std::numbers::pi/180;
     double sine=std::sin(a), cosine=std::cos(a);
     auto spacing=[](float x){return double(std::nextafter(std::abs(x),std::numeric_limits<float>::infinity()))-std::abs(x);};
-    // Both endpoints were rounded to Bedrock's float world coordinates.
-    // If the signed component is smaller than their combined error, it is zero.
+
     double ex=(spacing(previous[0])+spacing(current[0]))*.5;
     double ez=(spacing(previous[1])+spacing(current[1]))*.5;
     auto project=[&](double x,double z){

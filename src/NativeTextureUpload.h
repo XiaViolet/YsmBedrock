@@ -3,8 +3,7 @@
 #include "NativeTextureSet.h"
 namespace mce { class TextureGroup; }
 namespace ysm {
-// Owns resource locations as well as the uploaded layers. Multiple entities
-// can share one upload, while their materials and animation state stay private.
+
 class NativeTextureUpload {
     struct Impl;
     std::unique_ptr<Impl> impl;

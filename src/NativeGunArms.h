@@ -10,4 +10,3 @@ void drawWithGunArms(ScreenContext& screen, std::shared_ptr<ClientGeometry const
 void installGunArmHooks();
 void removeGunArmHooks();
 }
-

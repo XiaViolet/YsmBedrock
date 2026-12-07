@@ -11,9 +11,6 @@ struct RoamingSnapshot {
     RoamingInstallationId installation;
 };
 
-// Main-thread local-player session. Render workers return copied deltas; only
-// an exact active installation can update a known restore baseline. No disk or
-// network authority is inferred from a snapshot or a prepared candidate.
 class MolangRoamingSession {
     struct Stamp {};
     struct Retained { RoamingPayload values; std::uint64_t revision; };
@@ -57,12 +54,10 @@ public:
     bool adopt(RoamingInstallationId const& installation, RoamingPayload const& delta);
     void modelEnded(RoamingInstallationId const& installation);
     void resetConnection();
-    // Live values and identity must be sampled together after the owner's
-    // render work joins. Reading a snapshot never creates restore eligibility.
+
     std::optional<RoamingSnapshot> snapshot(std::string const& key,
         RoamingInstallationId const& installation = {}, RoamingPayload const& liveValues = {}) const;
-    // Authority adapter seams only. The current client has no authenticated
-    // transport, so these are not called by native packet handlers yet.
+
     bool firstBaseline(std::string const& key, RoamingPayload const& values);
     bool clearBaselines(std::optional<std::string> const& authoritativeKey = {});
     void moveFrom(MolangRoamingSession& source);

@@ -6,8 +6,7 @@
 #include <span>
 
 namespace ysm {
-// Own on a serial file worker. Room authorization and revision checks belong to
-// the caller, including when has() succeeds. No method touches game objects.
+
 class RoomAssets {
     struct Impl;
     std::shared_ptr<Impl> impl;
@@ -33,8 +32,7 @@ public:
     void pause(RelayAsset const& asset);
     bool reserveTransfer(RelayAsset const& asset);
     void clearTransfers();
-    // Futures own only a private staged file and a lease. Re-check session,
-    // revision and room policy on the serial worker before commitPublish().
+
     std::future<Publication> beginPublish(std::filesystem::path const& source, std::string title, bool selectable = false);
     std::future<Publication> beginFinish(RelayAsset const& asset);
     RelayAsset commitPublish(Publication const& publication);

@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include "mc/deps/nbt/CompoundTag.h"
 #include "mc/deps/nbt/StringTag.h"
 #include "mc/world/actor/Actor.h"
@@ -13,13 +14,15 @@ namespace {
 constexpr std::string_view gunKey = "GunId";
 constexpr std::size_t maxGunIdLength = 128;
 
-// Version 1 of the C surface declared in tacz's client/compat/YsmBridge.cpp.
 using GunStateFn = int (*)(void*, char*, int, float*, int*, int*);
+
+using IsKeepingFn = bool (*)();
+constexpr char isKeepingExport[] = "?isKeeping@KeepingItemRenderer@other@client@api@tacz@@SA_NXZ";
 struct Bridge {
     HMODULE module = nullptr;
     GunStateFn query = nullptr;
     Bridge() {
-        // Keep the provider loaded through the call. A later probe can see a newly enabled DLL.
+
         if (!GetModuleHandleExW(0, L"tacz.dll", &module)) return;
         auto version = reinterpret_cast<int (*)()>(GetProcAddress(module, "tacz_bedrock_api_version"));
         if (version && version() == 1)
@@ -32,8 +35,7 @@ struct Bridge {
 
 std::optional<std::string> gunId(ItemStack const& item) {
     if (!item.mItem) return std::nullopt;
-    // Pad and gun packs share the "tacz:" namespace; the gun id tag is what
-    // makes an item selectable as a gun.
+
     if (!usesNativeGunSocket(item.mItem->mFullName->getString())) return std::nullopt;
     auto const& data = item.mUserData;
     if (!data || !data->contains(gunKey, Tag::String)) return std::nullopt;
@@ -50,10 +52,34 @@ Support support() {
     return bridge.module ? Support::NativePose : Support::Missing;
 }
 
+bool shouldWatchFirstPersonGunArms(bool allowLegacyDrawFilter) {
+    if (!enabled()) return false;
+    try {
+        Bridge bridge;
+        if (!bridge.module) return false;
+        auto keep = reinterpret_cast<IsKeepingFn>(GetProcAddress(bridge.module, isKeepingExport));
+        if (keep) return keep();
+
+        return allowLegacyDrawFilter && bridge.query;
+    } catch (std::exception const&) {
+        return false;
+    }
+}
+
 void configure(bool enabled, bool clipSupport, bool armPose) {
     gBridge.store(enabled, std::memory_order_relaxed);
     gClips.store(enabled && clipSupport, std::memory_order_relaxed);
     gArms.store(enabled && armPose, std::memory_order_relaxed);
+}
+
+bool rendersGunItem(ItemStack const& item) {
+    // gunId 已经包含“物品 id 是 tacz:modern_kinetic_gun 且带 GunId”的判断，
+    // 与 TaCZ 的 nbt::readGun(item) 同源；support() 为 Missing 表示 tacz.dll 不在，
+    // 这时没有任何 TaCZ 绘制分支会接手。
+    // 注意这里不能看 YSM 自己的 tacz 兼容开关：TaCZ 的 hook 与那个开关无关，
+    // 关掉 YSM 桥只影响 YSM 读不读枪状态，不影响 TaCZ 是否画枪。
+    if (!gunId(item)) return false;
+    return support() != Support::Missing;
 }
 
 void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor) {

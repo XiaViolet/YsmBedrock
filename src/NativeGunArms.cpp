@@ -25,8 +25,6 @@ struct ArmPass {
 };
 thread_local ArmPass* current = nullptr;
 
-// The provider binds this dedicated atlas only when drawing player-skin limbs.
-// Gun-pack geometry and skinned weapons use different textures.
 bool playerArmTexture(Texture const& texture) {
     auto const* tex = std::get_if<mce::TexturePtr>(&texture);
     if (!tex || !tex->mResourceLocationPtr) return false;
@@ -51,8 +49,7 @@ int playerArmSlot(mce::Mesh const& mesh) {
     auto const& buffer = mesh.mVertexBuffer->mResourcePointerBlock;
     if (buffer) for (unsigned i = 0; i < playerLimbs.size(); ++i)
         if (playerLimbs[i].mesh == &mesh && playerLimbs[i].buffer.lock() == buffer) return i;
-    // Buffered meshes upload lazily on the first draw. Classify the actual
-    // player box while CPU vertices still exist, then remember its GPU owner.
+
     auto const& positions = *mesh.mMeshData->mPositions;
     if (positions.size() != 24) return -1;
     glm::vec3 lo(16.f), hi(-16.f);
@@ -119,7 +116,7 @@ LL_TYPE_INSTANCE_HOOK(DrawPlayerArm, ll::memory::HookPriority::Normal, mce::Mesh
     if (slot >= 0 && current) {
         ArmMesh const* arm = nullptr;
         try { arm = &armMesh(*current, slot < 2); }
-        catch (std::exception const&) { /* The original player mesh remains available. */ }
+        catch (std::exception const&) {  }
         if (arm && arm->mesh && arm->mesh->isValid()) {
             if ((slot & 1) == 0) {
                 Texture texture{*current->color->mClientTexture};
@@ -146,4 +143,3 @@ void drawWithGunArms(ScreenContext& screen, std::shared_ptr<ClientGeometry const
 void installGunArmHooks() { hooks = std::make_unique<Hooks>(); }
 void removeGunArmHooks() { hooks.reset(); cached.reset(); playerLimbs = {}; }
 }
-

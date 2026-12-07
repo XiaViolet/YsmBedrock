@@ -25,8 +25,7 @@ class MolangPhysics;
 struct MolangRecord;
 class MolangValue {
     using Vector = std::array<float, 3>;
-    // Most authored structs contain only scalar x/y/z/w fields. Keep those
-    // inline, and promote to an immutable field map when another shape appears.
+
     struct LegacyNaN {};
     struct Coordinates {
         std::array<float, 4> axes{};
@@ -41,7 +40,7 @@ public:
     explicit MolangValue(std::vector<MolangValue> values) : value(std::make_shared<std::vector<MolangValue> const>(std::move(values))) {}
     MolangValue(std::string schema, std::map<std::string, MolangValue> fields);
     static MolangValue emptyLegacyStruct() { MolangValue result; result.value = Coordinates{}; return result; }
-    // The release evaluator retains a domain error for ?? and reads it numerically as zero.
+
     static MolangValue legacyNaN() { MolangValue result; result.value = LegacyNaN{}; return result; }
     static MolangValue vector(std::array<double, 3> const& values);
     double number() const;
@@ -97,7 +96,9 @@ struct MolangContext {
     std::shared_ptr<MolangFunctionLibrary const> library;
     std::shared_ptr<MolangPhysics> physics;
     std::optional<MolangRoamingState> roaming;
-    std::set<std::string> diagnostics;
+
+    mutable std::set<std::string> diagnostics;
+    bool reportUnboundQueries = true;
     std::array<double, 3> entityPosition{}, positionDelta{};
     std::array<double, 2> cameraRotation{};
     std::string biomeId;
@@ -115,8 +116,7 @@ struct MolangContext {
     std::size_t programDepth = 0, frameFailures = 0;
     bool allowActions = false;
     bool observation = false;
-    // Host-selected preview delivery. Ordinary players without an authenticated
-    // relay keep this disabled, matching upstream's non-preview no-op route.
+
     bool localSync = false;
     bool networkSync = false;
     std::vector<std::vector<float>> syncOut;
@@ -136,6 +136,7 @@ struct MolangContext {
     MolangValue call(std::string const& name, std::span<MolangValue const> arguments);
     std::optional<MolangCallSignature> signature(std::string const& name) const;
     void diagnose(std::string message);
+    void diagnoseIfUnbound(std::string const& name) const;
     void recordFailure(std::exception const& error);
     void submit(std::function<void()> effect);
     void drainDeferred() noexcept;
@@ -169,8 +170,7 @@ public:
         : context(value), previous(std::move(value.soundOwner)) { context.soundOwner = std::move(owner); }
     ~MolangSoundScope() { context.soundOwner = std::move(previous); }
 };
-// Complete each animation/controller context before its borrowed bindings leave
-// scope. Nested calls for the same player share one deferred callback boundary.
+
 class MolangDeferredScope {
     MolangContext& context;
     void const* previous;
@@ -210,8 +210,7 @@ public:
     std::set<std::string> roamingFields() const;
     std::set<std::string> assignedModelVariables() const;
 };
-// Shared compiled source; variables, locals, budgets and effects stay in the
-// consuming entity's context. Event order follows source declaration order.
+
 class MolangFunctionLibrary {
     std::map<std::string, MolangProgram, std::less<>> callables;
     std::map<std::string, std::vector<MolangProgram>> handlers;

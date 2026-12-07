@@ -6,8 +6,7 @@
 #include <mutex>
 
 namespace ysm {
-// Windows GameCore can deliver a touch without generating a LeviLamina mouse
-// event. Listen on the game window's own thread; never call game/UI code there.
+
 class NativeMenuTouch {
     struct State {
         std::mutex mutex;
@@ -21,8 +20,7 @@ class NativeMenuTouch {
         bool pointerLookupFailed = false, touchReadFailed = false;
     };
     static State& state() { static State data; return data; }
-    // Only lifecycle methods take this lock. The Windows callback cannot wait
-    // on a thread that's installing/removing its hook.
+
     inline static std::mutex lifecycle;
     inline static HHOOK hook{};
     inline static DWORD thread{};
@@ -80,8 +78,7 @@ class NativeMenuTouch {
             s.touchReadFailed=true;
             return false;
         }
-        // WM_TOUCH is one indivisible message. Pass a mixed batch through if it
-        // contains a contact that had already started in the game.
+
         for (UINT i = 0; i < count; ++i) {
             auto const& t = items[i];
             if ((t.dwFlags & TOUCHEVENTF_PEN) ||
@@ -128,14 +125,13 @@ class NativeMenuTouch {
                     msg.wParam = 0;
                     msg.lParam = 0;
                 }
-            } catch (...) { /* Let the window handle unconsumed input. */ }
+            } catch (...) {  }
         }
         return CallNextHookEx(nullptr, code, removed, data);
     }
 public:
     static bool waitingForRelease() { return retiring.load(); }
-    // Some input backends promote a contact after Windows has dispatched it.
-    // Call only for a positively identified touch-promoted mouse message.
+
     static bool alreadyHandled(POINT pt,DWORD time) {
         auto& s=state();
         std::lock_guard lock(s.mutex);
@@ -177,8 +173,7 @@ public:
         {
             std::lock_guard lock(s.mutex);
             if (s.open) return;
-            // Wait for the consumed press to finish and for its compatibility
-            // mouse message. A lost up must not retain the hook indefinitely.
+
             DWORD age = GetTickCount()-s.lastTime;
             if (s.seen && (age<=120 || (s.input.hasContacts() && age<10000))) return;
             s.window=nullptr;

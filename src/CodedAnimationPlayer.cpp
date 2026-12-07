@@ -47,15 +47,22 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
         throw std::runtime_error("Invalid coded player time");
     MolangDeferredScope deferred(evaluation.expressions, this);
     if (lastTime > time) reset(evaluation);
-    bool select = command == CodedPlayState::Continue && request && !request->name.empty();
-    bool changed = select && (request->name != name || request->loop != loop || request->restart || reload);
-    if (!changed && lastTime == time && lastCommand == command) { assign(pose, output); return; }
+    bool changed = request && !request->name.empty()
+        && (request->name != name || request->loop != loop || request->restart
+            || ((reload || waitingToStart) && command != CodedPlayState::Stop));
+    if (!changed && lastTime == time && lastCommand == command) {
+        if (activeStatus) *activeStatus = active() ? 1.0 : 0.0;
+        assign(pose, output);
+        return;
+    }
+    if (request && request->name == name && request->loop == loop) additiveRotation = request->additiveRotation;
     if (changed) {
+        additiveRotation = request->additiveRotation;
         auto prefix = "coded:" + owner + ":";
         evaluation.retireTimelines([&](auto const& cursor) { return cursor.first.starts_with(prefix); });
         name = request->name;
         loop = request->loop;
-        ++generation;
+        if (command != CodedPlayState::Stop) ++generation;
         entered = time - (request->seekOnStart ? request->time : 0);
         skipPastEvents = request->seekOnStart && request->skipPastEvents;
         beginningLength = transition;
@@ -66,7 +73,10 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
         from = previous.empty() ? pose : previous;
         raw.clear();
         reload = false;
-        finished = !sampler.hasClip(name);
+        auto found = sampler.hasClip(name);
+
+        waitingToStart = found && command == CodedPlayState::Stop;
+        finished = !found || waitingToStart;
         phase = finished ? Phase::Idle : transition > 0 ? Phase::Beginning : Phase::Running;
     }
     lastTime = time;
@@ -113,8 +123,7 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
             finished = true;
             if (info->loop) {
                 double remainder = info->length > 0 ? std::fmod(clock, info->length) : 0;
-                // AnimationPlayer.process resets once per observed boundary,
-                // even when a render gap spans many physical loop durations.
+
                 soundCycle = AnimationSampler::advanceCycle(soundCycle, 1, context);
                 if (command != CodedPlayState::Pause)
                     eventCycle = AnimationSampler::advanceCycle(eventCycle, 1, context);
@@ -141,15 +150,14 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
         output.clear();
         return;
     }
-    // STOP starts the ending phase without processing it until the next
-    // update. The previous queue remains visible on this first stop frame.
+
     if (stopped) { assign(pose, output); return; }
     if (!ending) {
         sampler.sampleRawClip(raw, pose, name, clock, context);
     }
     output.clear();
     output.reserve(raw.size());
-    bool additive = request && request->additiveRotation && phase == Phase::Running;
+    bool additive = additiveRotation && phase == Phase::Running;
     sampledAdditive = additive;
     double alpha = beginning && !ending ? std::clamp((time - entered) / beginningLength, 0.0, 1.0) : 1;
     if (beginning && !ending && !blendPoints.empty()) {
@@ -187,8 +195,7 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
                     beginning && !ending ? weighted : fallback, beginning && !ending ? alpha : progress);
             } else for (int axis = 0; axis < 3; ++axis) {
                 if (beginning && !ending) {
-                    // Coded controllers suppress scale blending. Position weights
-                    // blend from 1 to the authored weight.
+
                     double weighted = c == 2 ? 1 + (source[axis] - 1) * weight
                         : c == 1 ? start[axis] + (source[axis] * weight - start[axis]) * alpha
                         : (start[axis] + (source[axis] - start[axis]) * alpha) * (1 + (weight - 1) * alpha);
@@ -204,8 +211,7 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
         if (beginning && !ending) {
             if (value.driven[0]) for (int axis = 0; axis < 3; ++axis)
                 value.position[axis] = origin.position[axis] + (value.position[axis] - origin.position[axis]) * alpha;
-            // The upstream coded rotation path polls the destination directly,
-            // so BeginningTransitionPoint has no lastLerpResult to capture.
+
             value.driven[1] = false;
         }
     }
@@ -214,7 +220,7 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
 void CodedAnimationPlayer::observe(AnimationSampler const& sampler, Pose& pose, MolangContext& context) const {
     if (!context.observation) throw std::runtime_error("Coded observation requires an observation context");
     if (phase == Phase::Idle || lastCommand == CodedPlayState::Pause || !sampler.hasClip(name)) return;
-    // The first STOP sample keeps the previous queue, including its bindings.
+
     if (phase == Phase::Ending && endingAt == lastTime && lastCommand == CodedPlayState::Stop) {
         assign(pose, output);
         return;

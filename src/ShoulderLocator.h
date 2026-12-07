@@ -1,5 +1,6 @@
 #pragma once
 
+#include "LocatorRules.h"
 #include "Molang.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
@@ -14,8 +15,7 @@ struct ShoulderOccupants {
 
     void update(std::span<std::int64_t const> passengers, std::array<std::int64_t, 2> restored = {},
         std::array<std::int64_t, 2> const& remote = {}) {
-        // Only current passengers may be placed using a peer's snapshot.
-        // A local authoritative save takes precedence over either relay slot.
+
         for (std::size_t side = 0; side < restored.size(); ++side) {
             auto id = remote[side];
             if (id && !restored[side] && restored[1 - side] != id &&
@@ -23,7 +23,7 @@ struct ShoulderOccupants {
         }
         for (auto& id : sides)
             if (std::find(passengers.begin(), passengers.end(), id) == passengers.end()) id = 0;
-        // An authoritative saved side may arrive after the first client frame.
+
         for (std::size_t side = 0; side < restored.size(); ++side) {
             auto id = restored[side];
             if (!id || std::find(passengers.begin(), passengers.end(), id) == passengers.end()) continue;
@@ -38,8 +38,6 @@ struct ShoulderOccupants {
     }
 };
 
-// Java 2.6.5 bakes one root-to-locator path per shoulder. Numbered sibling
-// bones belong to the author and are not additional attachment points.
 inline std::optional<glm::mat4> animatedLocator(MolangContext const& context, std::string_view name) {
     if (!context.boneRig) return {};
     auto const& rig = *context.boneRig;
@@ -72,12 +70,12 @@ inline std::optional<glm::mat4> animatedLocator(MolangContext const& context, st
     return matrix;
 }
 
-// The Java passenger pass rotates the complete locator into the vehicle's
-// frame before cancelling the native riding offset. Animated seats can tilt.
 inline std::optional<glm::mat4> passengerLocator(MolangContext const& context, int seat,
     float yawDegrees, glm::vec3 vehicleMinusRider, bool customPlayer) {
-    if (seat < 0) return {};
-    auto locator = animatedLocator(context, seat == 0 ? "PassengerLocator" : "PassengerLocator" + std::to_string(seat + 1));
+    if (seat < 0 || !context.boneRig) return {};
+    auto seatBone = locatorRules::passengerLocatorIn(static_cast<unsigned>(seat), *context.boneRig);
+    if (!seatBone) return {};
+    auto locator = animatedLocator(context, *seatBone);
     if (!locator) return {};
     auto angle = glm::radians(180.f - yawDegrees);
     auto yaw = glm::rotate(glm::mat4(1), angle, glm::vec3(0, 1, 0));
@@ -90,7 +88,8 @@ inline std::optional<glm::mat4> passengerLocator(MolangContext const& context, i
 }
 
 inline std::optional<glm::mat4> shoulderLocator(MolangContext const& context, bool left) {
-    return animatedLocator(context, left ? "LeftShoulderLocator" : "RightShoulderLocator");
+    auto const locator = left ? locatorRules::PlayerLocator::LeftShoulder
+                              : locatorRules::PlayerLocator::RightShoulder;
+    return animatedLocator(context, locatorRules::playerLocatorName(locator));
 }
 }
-

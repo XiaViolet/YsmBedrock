@@ -44,7 +44,7 @@ struct PlayingSoundState {
     Position position;
     float volume;
     static float scaledVolume(float authored, int percent) { return authored * percent / 100.f; }
-    // Advance the stored state only after the original handle accepts the update.
+
     template <class Submit>
     bool follow(Position current, int percent, Submit&& submit) {
         auto gain = scaledVolume(authoredVolume, percent);
@@ -55,9 +55,9 @@ struct PlayingSoundState {
         return true;
     }
 };
-// Only namespaced selectors route to game resources. Bare names belong to the model.
+
 std::optional<GameSound> resolveGameSound(std::string_view selector);
-// Unsupported media is skipped by Java. A damaged recognized stream is a model error.
+
 std::optional<AudioInfo> inspectAudio(std::span<unsigned char const> bytes);
 std::size_t opusWaveSize(AudioInfo const& info, std::size_t budget);
 std::vector<unsigned char> decodeOpusWave(ModelAudio const& clip, std::size_t budget);

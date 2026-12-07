@@ -2,13 +2,15 @@
 #include "YsmUi.h"
 #include <atomic>
 #include <span>
+#include <vector>
 
 namespace ysm {
 struct UiVertex { float x,y; std::uint32_t color; };
-// Keep one native submission per bounded chunk, rather than one submission
-// per scanline or icon pixel. Triangle boundaries also stay chunk aligned.
+
 inline constexpr std::size_t uiBatchVertices = 24576;
 std::vector<UiVertex> buildUiMesh(std::span<UiPaint const> paint);
+
+void appendUiMesh(std::span<UiPaint const> paint, std::vector<UiVertex>& vertices);
 std::size_t uiMeshBatches(std::size_t vertices);
 std::uint64_t uiShapeKey(std::span<UiPaint const> paint);
 class UiFrameGate {

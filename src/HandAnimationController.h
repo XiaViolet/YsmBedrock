@@ -1,5 +1,6 @@
 #pragma once
 #include "AnimationSampler.h"
+#include "InnerClassifyRules.h"
 #include "TaczGunState.h"
 
 namespace ysm {
@@ -10,16 +11,17 @@ struct HandItem {
     std::vector<std::string> tags;
     std::string identity;
     bool charged = false, fishing = false;
-    // A third-party gun mod item. Its poses come from the tac:* clip namespace
-    // the model authors, never from item id or category routing.
+
     bool taczGun = false;
     int maxDurability = 0, damage = 0;
     std::map<std::string, int> enchantments;
     std::string taczGunId;
     bool isAddon() const { return !id.empty() && !id.starts_with("minecraft:"); }
     bool isLance() const { return category == "lance" || category == "melee_spear"; }
+
     bool matchesAnimationCategory(std::string_view value) const {
-        return category == value || useAction == value || (isLance() && (value == "lance" || value == "melee_spear"));
+        return innerClassify::matchesFilter(category, useAction, tags, value)
+            || (isLance() && (value == "lance" || value == "melee_spear"));
     }
 };
 void adaptBedrockHandItem(HandItem& item);
@@ -40,7 +42,7 @@ struct HandInput {
     int usingHand = -1, swingingHand = -1, armorValue = 0;
     double swingProgress = 0;
     bool sleeping = false, enabled = true, shieldBlockCooldown = false;
-    // Third-party gun state for the actor; drives the tac:<state>:<type> clips.
+
     std::optional<tacz::GunState> gun;
     bool sprinting = false;
     tacz::CrawlPose crawl = tacz::CrawlPose::None;
@@ -53,8 +55,6 @@ struct HandInput {
     }
 };
 
-// Owns coded hold/use/swing clocks. Animation definitions remain immutable;
-// separate controllers can request the same clip without sharing event cursors.
 class HandAnimationController {
     struct Playback {
         std::string name, identity;

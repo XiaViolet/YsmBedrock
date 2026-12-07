@@ -1,6 +1,4 @@
-// Minecraft Java 1.20.1 ParticleTypes registrations. The registry fixture
-// generated from client.jar checks the complete set and parameterized types.
-// Columns: ID, coverage, native kind, optional Bedrock emitter, optional options.
+
 {"ambient_entity_effect", Approximate, "MobSpellAmbient"},
 {"angry_villager", Corresponding, "VillagerAngry"},
 {"block", Approximate, "Terrain", {}, Block},

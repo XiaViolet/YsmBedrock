@@ -100,8 +100,7 @@ SkinLayers readSkinLayers(ResourcePackManager& packs) {
             auto textures = draw.find("textures");
             bool playerSkin = textures != draw.end() && textures->is_array() && textures->size() == 1
                 && (*textures)[0].is_string() && lowercase((*textures)[0].get<std::string>()) == "texture.default";
-            // A shared alias may be drawn by several controllers. One private or
-            // conditional texture is sufficient to leave its geometry untouched.
+
             std::string references = geometry;
             if (auto arrays = draw.find("arrays"); arrays != draw.end() && arrays->contains("geometries"))
                 references += " " + lowercase(arrays->at("geometries").dump());
@@ -187,7 +186,7 @@ Json readArmGeometry(::Json::Value const& document) {
     Json arms = Json::array();
     unsigned drawableSides = 0;
     std::map<std::string, unsigned> sideByName{{"rightarm", 0}, {"leftarm", 1}};
-    // Opacity and winding correction can append further children with different prefixes.
+
     for (unsigned i = 0; i < bones.size(); ++i) {
         auto const& bone = bones[i];
         auto name = bone["name"].asString({});
@@ -209,7 +208,7 @@ Json readArmGeometry(::Json::Value const& document) {
 std::shared_ptr<GeometryInfo> makeHandRig(IClientInstance& client, GeometryInfo const& source,
     Hands const& hands, Json const& arms) {
     if (arms.at("bones").empty()) return {};
-    // Read from Bedrock's active pack stack, including packed worlds.
+
     auto path = *source.mPtr->mSourceFilePathWithExtension;
     std::replace(path.begin(), path.end(), '\\', '/');
     auto modelPath = path.find("models/");
@@ -223,8 +222,7 @@ std::shared_ptr<GeometryInfo> makeHandRig(IClientInstance& client, GeometryInfo 
     for (auto& base : doc.at("minecraft:geometry")) {
         if (base.at("description").value("identifier", "") != source.mName->getString()) continue;
         auto& bones = base.at("bones");
-        // Keep the pack's bone names, pivots and animations. Only its player-skin
-        // arm faces are replaced. This is a separate hand-only rendering layer.
+
         unsigned mask = 0;
         for (auto& bone : bones) {
             auto name = bone.value("name", "");
@@ -250,8 +248,7 @@ std::shared_ptr<GeometryInfo> makeHandRig(IClientInstance& client, GeometryInfo 
             reinterpret_cast<unsigned char const*>(content.data()), content.size())).substr(0, 32);
         mapped["minecraft:geometry"][0]["description"]["identifier"] = id;
 #ifdef YSM_LL13_EQUIPMENT
-        // This complete, generated rig is local to the skin. The GeometryPtr
-        // retains its GeometryInfo after the private group's lifetime ends.
+
         auto group = std::make_shared<GeometryGroup>();
         group->loadModelPackFromStringSync(id, mapped.dump(), MinEngineVersion::fromString("1.21.0"));
         GeometryPtr rig(*group, HashedString(id));
@@ -261,7 +258,7 @@ std::shared_ptr<GeometryInfo> makeHandRig(IClientInstance& client, GeometryInfo 
         auto group = client.getGeometryGroup();
         std::scoped_lock registering(registrationMutex);
         group->loadModelPackFromStringSync(id, mapped.dump(), MinEngineVersion::fromString("1.21.0"));
-        // Only the actor definition and its baked renderer retain this transient asset.
+
         std::scoped_lock lock(*group->mGeometryLock);
         auto entry = group->mGeometries->extract(HashedString(id));
         return entry.empty() ? nullptr : std::move(entry.mapped());
@@ -303,8 +300,7 @@ void NativeAddonHands::resolve(ActorResourceDefinition& definition, std::string_
     if (!state) return;
     if (auto client = ll::service::getClientInstance()) {
         std::scoped_lock lock(state->mutex);
-        // Pack-supplied player definitions can finish merging after the skin setup pass.
-        // Bind their player-skin slot before the renderer snapshots its textures.
+
         if (state->skinColor) {
             auto skin = definition.mTextureMap->find("default");
             if (skin != definition.mTextureMap->end()
@@ -373,7 +369,7 @@ struct GunLayout {
     std::array<ModelPart const*, 2> arms{};
     std::array<ModelPart const*, 2> placeholders{};
 #ifdef YSM_LL13_EQUIPMENT
-    // A hint only. Other actors and skin changes can supply a different layout.
+
     int lastSocket = -1;
 #endif
 };
@@ -389,8 +385,7 @@ bool hasPlaceholderArmFaces(Geometry const& source, ModelPart const& part) {
 #endif
     if (bone.mBoxes->empty() || !bone.mTextureMeshes->empty()
         || !bone.mMesh->mTris->empty() || !bone.mMesh->mQuads->empty()) return false;
-    // Some rigs park the base arm and the sleeve UV outside the weapon atlas.
-    // Bedrock can still sample a coloured edge there. Keep intentionally textured gloves.
+
     return std::ranges::all_of(*bone.mBoxes, [&](auto const& box) {
         auto const& size = *box.mSize;
         return (size.x == 4 || size.x == 3) && size.y == 12 && size.z == 4 && !box.mUsesFaceUVs
@@ -515,8 +510,7 @@ std::optional<AddonEquipmentPose> nativeShoulders(AnimationComponent const& comp
     std::shared_ptr<DataDrivenGeometry> const& gun) {
     auto* layout = gunLayout(gun);
     if (!layout) return {};
-    // Use the orientations supplied to this render pass. Looking the rig up again
-    // through the client can miss the equipped weapon or initialize another pose.
+
     auto const& hierarchies = *component.mBoneOrientations;
     auto rig = std::ranges::find_if(hierarchies,
         [&](auto const& entry) { return entry.first == gun->mSkeletalHierarchyIndex; });
@@ -525,7 +519,7 @@ std::optional<AddonEquipmentPose> nativeShoulders(AnimationComponent const& comp
     AddonEquipmentPose pose;
     for (unsigned side = 0; side < 2; ++side) {
         pose.shoulders[side] = readLimb(bakedArm(bones, *layout, side));
-        // The mesh already carries its translation in the rendered weapon.
+
         pose.shoulders[side].position = {};
     }
     return pose;
@@ -623,8 +617,7 @@ void alignAddonEquipmentLocators(RenderParams& params, std::vector<BoneOrientati
             }
         }
         if (!sockets[0] && !sockets[1]) continue;
-        // A player-side effects rig may have a marker cube on each locator.
-        // The independent carried equipment has its own component and is drawn separately.
+
         for (unsigned side = 0; side < 2; ++side) {
             if (!sockets[side] || !nativeFrames[side]) continue;
             auto name = side ? "leftitem" : "rightitem";
@@ -654,8 +647,7 @@ std::optional<glm::vec3> scannedGrip(AnimationComponent& component, DataDrivenGe
     std::optional<glm::vec3> source, target;
     for (auto const& [id, bones] : *component.mBoneOrientations) {
         bool native = id == gun.mSkeletalHierarchyIndex;
-        // Measure from the player's wrist. The pack may translate rightItem and
-        // countertranslate its gun child; both transforms already exist in the mesh.
+
         auto bone = findBone(bones, native ? std::string_view("rightarm") : std::string_view(targetName));
         if (bone != bones.end()) {
             auto const& m = *bone->mMatrix->_m;
@@ -715,7 +707,7 @@ AddonGunPaletteScope::AddonGunPaletteScope(SkinnedMesh& mesh, AddonGunGrip const
     auto const& parts = *mesh.mSkinnedParts;
     for (std::size_t i = 0; i < parts.size() && i < mesh.mBoneMatrices->size(); ++i) {
         auto* part = parts[i];
-        // Weapon, magazine and firing effect can be siblings on different arms.
+
         while (part && part != grip.arms[0] && part != grip.arms[1]) part = part->mParent;
         if (!part) continue;
         shift(*mesh.mBoneMatrices, i);

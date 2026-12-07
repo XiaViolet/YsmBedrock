@@ -3,48 +3,74 @@
 #include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
 #include "mc/deps/core/string/HashedString.h"
 #include "mc/deps/minecraft_renderer/renderer/BedrockTextureData.h"
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <stdexcept>
 
 namespace ysm {
+namespace {
+using Clock = std::chrono::steady_clock;
+std::uint64_t elapsedUs(Clock::time_point start) {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+}
+}
 void NativeMenuPreview::reset() {
-    layers = {};
+    uploaded.reset();
     group.reset();
     lastFrame = 0;
 }
-void NativeMenuPreview::draw(MinecraftUIRenderContext& context, UiRect rect, MenuPreviewFrame const& image, std::uint64_t frame) {
+MenuPreviewDrawStats NativeMenuPreview::draw(MinecraftUIRenderContext& context, UiRect rect, MenuPreviewFrame const& image, std::uint64_t frame) {
+    MenuPreviewDrawStats stats;
+    if (rect.w <= 0 || rect.h <= 0) return stats;
     auto textures = context.mClient.getTextureGroup();
-    if (!textures) return;
+    if (!textures) return stats;
     if (group.lock() != textures) { reset(); group = textures; }
-    float side = std::min(rect.w, rect.h);
-    float x = rect.x + (rect.w-side)*.5f, y = rect.y + (rect.h-side)*.5f;
     static std::atomic_uint64_t uploadId{};
     auto create = [&](std::shared_ptr<TextureImage const> const& bitmap) {
         ModelTexture texture;
         texture.uv = bitmap;
         return NativeTextureUpload::create(textures, texture, {}, "menu_" + std::to_string(++uploadId));
     };
-    if (!layers[0].uploaded || frame != lastFrame) {
-        if (!layers[0].uploaded || !layers[0].uploaded->updateColor(image.bitmap)) {
-            layers[0].uploaded = create(std::make_shared<TextureImage const>(image.bitmap));
+    auto accountUpload = [&](std::uint64_t bytes, Clock::time_point start) {
+        ++stats.uploads;
+        stats.uploadBytes += bytes;
+        stats.uploadUs += elapsedUs(start);
+    };
+    auto const& bitmap = image.bitmap;
+    if (!bitmap.width || !bitmap.height || bitmap.rgba.size() != std::size_t(bitmap.width) * bitmap.height * 4) {
+
+        uploaded.reset();
+        lastFrame = 0;
+        return stats;
+    }
+    if (!uploaded || frame != lastFrame) {
+        bool updated = false;
+        if (uploaded) {
+            auto start = Clock::now();
+            updated = uploaded->updateColor(bitmap);
+            if (updated) accountUpload(bitmap.rgba.size(), start);
+        }
+        if (!updated) {
+            auto start = Clock::now();
+            auto copy = std::make_shared<TextureImage const>(bitmap);
+            uploaded = create(copy);
+            accountUpload(copy->rgba.size(), start);
         }
         lastFrame = frame;
     }
-    auto updateLayer = [&](Layer& layer, std::shared_ptr<TextureImage const> const& source) {
-        if (layer.source == source) return;
-        auto uploaded = source ? create(source) : nullptr;
-        layer = {source, std::move(uploaded)};
-    };
-    updateLayer(layers[1], image.background);
-    updateLayer(layers[2], image.foreground);
-    auto drawLayer = [&](Layer const& layer, float scale) {
-        if (!layer.uploaded) return;
-        auto size = side * scale;
-        context.drawImage(*layer.uploaded->textures().color->mClientTexture, {x+(side-size)/2,y+(side-size)/2}, {size,size}, {0,0}, {1,1}, false);
-        context.flushImages(mce::Color(255,255,255), 1.f, HashedString("ui_textured_and_glcolor"));
-    };
-    drawLayer(layers[1], 1.f);
-    drawLayer(layers[0], image.native ? 1.f : static_cast<float>(image.bitmap.width) / ModelPreview::BodyFramePixels);
-    drawLayer(layers[2], 1.f);
+
+    float frameWidth = static_cast<float>(bitmap.width), frameHeight = static_cast<float>(bitmap.height);
+    float fit = std::min(rect.w / frameWidth, rect.h / frameHeight);
+    float drawWidth = frameWidth * fit, drawHeight = frameHeight * fit;
+    context.drawImage(*uploaded->textures().color->mClientTexture,
+        {rect.x + (rect.w - drawWidth) * .5f, rect.y + (rect.h - drawHeight) * .5f}, {drawWidth, drawHeight},
+        {0, 0}, {1, 1}, false);
+    context.flushImages(mce::Color(255,255,255), 1.f, HashedString("ui_textured_and_glcolor"));
+    ++stats.draws;
+    ++stats.flushes;
+    stats.drew = true;
+    return stats;
 }
 }

@@ -17,7 +17,7 @@ using enum ParticleParameters;
 constexpr ParticleMapping pinnedParticles[] = {
 #include "JavaParticleMappings.inc"
 };
-// Compatibility with selectors already accepted from newer Java source packs.
+
 constexpr ParticleMapping laterParticles[] = {
     {"gust", Approximate, "WindExplosion"}, {"small_gust", Approximate, "BreezeWindExplosion"},
     {"dust_plume", Corresponding, "DustPlume"}, {"white_smoke", Corresponding, "WhiteSmoke"},
@@ -46,8 +46,6 @@ using Json = nlohmann::json;
 constexpr std::string_view whitespace = " \t\r\n\f\v";
 constexpr std::string_view punctuation = "{}[],:";
 
-// Java 1.20.5+ uses an inline SNBT compound for particle options. Translate
-// its scalar and container syntax to JSON before reading the supported fields.
 Json structuredOptions(std::string_view input) {
     if (input.size() > 4096) throw std::runtime_error("Particle options exceed the input limit");
     constexpr std::string_view tokenEnd = " \t\r\n\f\v{}[],:";
@@ -179,7 +177,7 @@ void readParticleOptions(ParticleCue& cue, std::string_view args) {
             resource = value.is_object() ? value.at(block ? "Name" : "id").get<std::string>() : value.get<std::string>();
         } else {
             fields >> resource;
-            // The Bedrock provider uses a runtime block ID or item ID.
+
             if (auto end = resource.find_first_of(block ? "[{" : "{["); end != resource.npos) resource.resize(end);
         }
         cue.options.resource = canonicalRegistryId(resource);
@@ -204,8 +202,7 @@ void readParticleOptions(ParticleCue& cue, std::string_view args) {
                 for (std::size_t axis = 0; axis < center.size(); ++axis)
                     center[axis] = readInteger(pos.at(axis)) + .5;
             } else if (type == "minecraft:entity") {
-                // 1.21.1 VibrationParticleOption validates the text codec more
-                // strictly than PositionSource itself or the network codec.
+
                 throw std::runtime_error("Entity position sources are not allowed");
             } else throw std::runtime_error("Invalid vibration position source");
             cue.options.delay = readInteger(options.at("arrival_in_ticks"));
@@ -250,8 +247,7 @@ void readParticleSelector(std::string const& selector, ParticleCue& cue) {
 
 std::span<ParticleMapping const> javaParticleMappings() { return pinnedParticles; }
 void batchCampfireSmoke(std::vector<ParticleCue>& cues) {
-    // Adjacent smoke calls already contain world-space spawns. One manual
-    // emitter can draw nearby particles from this frame in authored order.
+
     std::size_t written = 0;
     for (std::size_t i = 0; i < cues.size(); ++i) {
         auto& cue = cues[i];
@@ -284,8 +280,7 @@ ParticleCoverage ParticleCue::coverage() const {
 }
 
 std::array<double, 3> blockVibrationVelocity(ParticleSpawn const& spawn, std::array<double, 3> const& center) {
-    // Java increments age before dividing by the remaining ticks. The last finite
-    // sample of a static destination is its block center at age lifetime - 1.
+
     std::array<double, 3> velocity{};
     if (spawn.lifetime > 1)
         for (std::size_t axis = 0; axis < velocity.size(); ++axis)
@@ -315,7 +310,7 @@ ParticleCue prepareParticle(std::string selector, std::span<float const> values,
     }
     auto number = [&](std::size_t index, float fallback) { return index < values.size() ? values[index] : fallback; };
     auto integer = [](float value) {
-        // Java's narrowing float-to-int conversion truncates and saturates.
+
         return static_cast<int>(std::clamp(static_cast<double>(value),
             static_cast<double>(std::numeric_limits<int>::min()), static_cast<double>(std::numeric_limits<int>::max())));
     };
@@ -344,8 +339,7 @@ std::vector<ParticleSpawn> expandParticle(ParticleCue const& cue, std::mt19937& 
             next.position[axis] = cue.offset[axis] + (cue.count ? gaussian(random) * cue.delta[axis] : 0);
         for (std::size_t axis = 0; axis < 3; ++axis)
             next.velocity[axis] = cue.count ? gaussian(random) * cue.speed : cue.delta[axis] * cue.speed;
-        // abs_particle still adds the entity origin; only offset rotation is
-        // disabled. The source never rotates the velocity vector.
+
         if (!cue.absolute) {
             auto x = next.position[0], z = next.position[2];
             next.position[0] = x * cosine + z * sine;

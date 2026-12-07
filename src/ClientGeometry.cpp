@@ -1,17 +1,13 @@
 #include "ClientGeometry.h"
+#include "LocatorRules.h"
 #include <array>
 #include <algorithm>
 #include <cmath>
-#include <cctype>
 
 namespace ysm {
 double geometryTextureDimension(Json const& description, char const* key) {
     double value = description.is_object() ? description.value(key, 64.0) : 64.0;
     return value == 0 ? 64.0 : value;
-}
-static bool locator(std::string const& name, std::string const& prefix) {
-    return name.starts_with(prefix) && std::all_of(name.begin() + prefix.size(), name.end(),
-        [](unsigned char c) { return c >= '0' && c <= '9'; });
 }
 static void translate(Json& value, std::array<double, 3> const& offset) {
     if (!value.is_array() || value.size() != 3) return;
@@ -71,8 +67,7 @@ static void stabilizeEdgePointUvs(Json& geometry, ModelTexture const& texture) {
                 auto pos = face.find("uv"), size = face.find("uv_size");
                 if (pos == face.end() || !pos->is_array() || pos->size() != 2 ||
                     size == face.end() || !size->is_array() || size->size() != 2 || (*size)[0] != 0 || (*size)[1] != 0) continue;
-                // At an atlas edge a constant UV can wrap or filter across to the
-                // opposite texel. Address the boundary texel by its center.
+
                 for (int axis = 0; axis < 2; ++axis) {
                     auto& uv = (*pos)[axis];
                     double halfTexel = dimensions[axis] / (2.0 * pixels[axis]);
@@ -98,8 +93,7 @@ static void isolateSignedCubes(ClientGeometry& result) {
             result.oneSidedParts.insert(name);
             continue;
         }
-        // Keep ordinary faces, flat cards and the authored transform on their
-        // existing bone. The child carries only signed closed cuboids. Even two negative axes use this material in Java.
+
         auto leaf = "__ysm_signed_" + std::to_string(leaves.size());
         Json part = {{"name", leaf}, {"parent", name}, {"pivot", bone.value("pivot", Json::array({0,0,0}))},
             {"cubes", Json::array()}};
@@ -130,8 +124,7 @@ static void isolateOpacityParts(ClientGeometry& result) {
             result.opacityParts[name] = name;
             continue;
         }
-        // Isolate a parent's own faces so a zero-alpha parent still poses
-        // its descendants, hand locators and equipment normally.
+
         auto leaf = "__ysm_surface_" + std::to_string(leaves.size());
         Json part = {{"name", leaf}, {"parent", name}, {"pivot", bone.value("pivot", Json::array({0, 0, 0}))}};
         for (auto key : {"cubes", "poly_mesh", "texture_meshes"}) if (bone.contains(key)) {
@@ -212,41 +205,53 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
     std::map<std::string, std::string> nativeNames;
     std::map<std::string, std::string> parents;
     for (auto const& bone : bones) parents.emplace(bone.at("name").get<std::string>(), bone.value("parent", ""));
-    for (auto const& [source, native] : {std::pair{"RightHandLocator", "rightitem"}, std::pair{"LeftHandLocator", "leftitem"}}) {
-        auto found = std::find_if(bones.begin(), bones.end(), [&](auto const& bone) { return bone.at("name") == source; });
-        if (found != bones.end()) {
-            auto name = found->at("name").get<std::string>();
-            nativeNames[name] = "__ysm_world_" + std::string(native);
-            result.itemLocators[native] = name;
-            auto& mask = result.handDrawMasks[native == std::string_view("leftitem") ? 1 : 0];
-            mask = 1;
-            // 2.6.5 enables copies 2 through 8 only when the main locator exists.
-            for (unsigned copy = 2; copy <= 8; ++copy) {
-                auto extra = name + std::to_string(copy);
-                if (std::ranges::none_of(bones, [&](auto const& bone) { return bone.at("name") == extra; })) continue;
-                nativeNames[extra] = std::string("__ysm_") + native + std::to_string(copy);
-                mask |= 1u << (copy - 1);
-            }
-            auto& chains = result.handLocatorChains[native == std::string_view("leftitem") ? 1 : 0];
-            for (unsigned i = 0; i < chains.size(); ++i) {
-                if (!(mask & (1u << i))) continue;
-                auto bone = i == 0 ? name : name + std::to_string(i + 1);
-                while (!bone.empty()) {
-                    if (chains[i].size() >= parents.size()) throw std::runtime_error("Cyclic hand locator hierarchy");
-                    chains[i].push_back(bone);
-                    bone = parents.at(bone);
-                }
+
+    std::vector<std::string> sourceNames;
+    sourceNames.reserve(bones.size());
+    for (auto const& bone : bones) sourceNames.push_back(bone.at("name").get<std::string>());
+    for (auto side : locatorRules::handSides) {
+        auto const nativeName = std::string(locatorRules::handNativeName(side));
+        auto group = locatorRules::handGripGroup(side, sourceNames);
+        if (!group.unmapped.empty()) {
+            auto& ignored = result.unmappedHandLocators[nativeName];
+            for (auto const& name : group.unmapped) ignored.emplace_back(name);
+        }
+        if (!group.primary) continue;
+        auto const hand = side == locatorRules::HandSide::Left ? 1u : 0u;
+        auto& mask = result.handDrawMasks[hand];
+        auto& chains = result.handLocatorChains[hand];
+        for (auto const& entry : group.copies) {
+            nativeNames[std::string(entry.bone)] = locatorRules::attachableGripBone(nativeName, entry.copy);
+            if (!entry.copy) result.itemLocators[nativeName] = std::string(entry.bone);
+            mask |= 1u << entry.maskBit();
+            auto& chain = chains[entry.maskBit()];
+            std::string bone(entry.bone);
+            while (!bone.empty()) {
+                if (chain.size() >= parents.size()) throw std::runtime_error("Cyclic hand locator hierarchy");
+                chain.push_back(bone);
+                bone = parents.at(bone);
             }
         }
     }
-    auto elytra = std::find_if(bones.begin(), bones.end(), [](auto const& bone) { return bone.at("name") == "ElytraLocator"; });
-    if (elytra == bones.end()) elytra = std::find_if(bones.begin(), bones.end(),
-        [](auto const& bone) { return locator(bone.at("name"), "ElytraLocator"); });
-    if (elytra != bones.end()) nativeNames[elytra->at("name").get<std::string>()] = "__ysm_elytra";
-    // The world-space equipment anchor inherits the authored head without
-    // adding a second rotation or scale to the character's visible head.
-    auto head = std::find_if(bones.begin(), bones.end(), [](auto const& bone) { return bone.at("name") == "Head"; });
-    if (head == bones.end()) head = std::find_if(bones.begin(), bones.end(), [](auto const& bone) { return locator(bone.at("name"), "Head"); });
+
+    auto const elytraBoneName = std::string(locatorRules::playerLocatorName(locatorRules::PlayerLocator::Elytra));
+    auto elytraGroup = locatorRules::locatorGroup(elytraBoneName, sourceNames);
+    for (auto const& name : elytraGroup) result.elytraLocators.emplace_back(name);
+    std::string elytraName;
+    if (std::ranges::any_of(elytraGroup, [&elytraBoneName](auto name) { return name == elytraBoneName; }))
+        elytraName = elytraBoneName;
+    else if (!elytraGroup.empty()) elytraName = std::string(elytraGroup.front());
+    if (!elytraName.empty()) nativeNames[elytraName] = "__ysm_elytra";
+    auto const headBoneName = std::string(locatorRules::playerLocatorName(locatorRules::PlayerLocator::Head));
+    auto headGroup = locatorRules::locatorGroup(headBoneName, sourceNames);
+    for (auto const& name : headGroup) result.headLocators.emplace_back(name);
+
+    auto head = std::find_if(bones.begin(), bones.end(), [&headBoneName](auto const& bone) {
+        return bone.at("name") == headBoneName;
+    });
+    if (head == bones.end()) head = std::find_if(bones.begin(), bones.end(), [&headBoneName](Json const& bone) {
+        return locatorRules::isLocatorBone(bone.at("name").get_ref<std::string const&>(), headBoneName);
+    });
     if (head != bones.end()) result.headLocator = head->at("name").get<std::string>();
     auto headPivot = head == bones.end() ? Json::array({0, 24, 0}) : head->value("pivot", Json::array({0, 0, 0}));
     for (std::size_t index = 0; index < bones.size(); ++index) {
@@ -254,7 +259,10 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
         auto native = nativeNames.contains(original) ? nativeNames.at(original) : "__ysm_body_" + std::to_string(index);
         renamed[original] = native;
         result.bodyBones[native] = original;
-        if (locator(original, "RightArm")) result.meleeSpearArms.insert(native);
+
+        if (locatorRules::isLocatorBone(original,
+                locatorRules::firstPersonPartName(locatorRules::FirstPersonPart::RightArm)))
+            result.meleeSpearArms.insert(native);
         if (!bones[index].contains("parent")) result.bodyRoot = native;
     }
     for (auto& bone : bones) {
@@ -266,33 +274,37 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
     auto& bodyDescription = geometry["description"];
     bodyDescription["texture_width"] = geometryTextureDimension(bodyDescription, "texture_width");
     bodyDescription["texture_height"] = geometryTextureDimension(bodyDescription, "texture_height");
-    // Attachable animations address these bones in geometry.humanoid.custom by name.
+
     bones.push_back(Json{{"name", "root"}, {"pivot", {0, 0, 0}}});
     bones.push_back(Json{{"name", "waist"}, {"parent", "root"}, {"pivot", {0, 12, 0}}});
     bones.push_back(Json{{"name", "body"}, {"parent", "waist"}, {"pivot", {0, 24, 0}}});
-    // Bedrock binds camera-relative equipment to the named head when it builds the skeleton.
+
     bones.push_back(Json{{"name", "head"}, {"parent", "body"}, {"pivot", {0, 24, 0}}});
     bones.push_back(Json{{"name", "__ysm_camera_head"}, {"parent", "body"}, {"pivot", {0, 24, 0}}});
-    for (auto const& part : {std::string("RightArm"), std::string("LeftArm"), std::string("Background")}) {
-        bool const background = part == "Background";
-        bool const right = part == "RightArm";
+
+    static constexpr std::array portParts{locatorRules::FirstPersonPart::RightArm,
+        locatorRules::FirstPersonPart::LeftArm, locatorRules::FirstPersonPart::Background};
+    for (auto part : portParts) {
+        auto const partName = std::string(locatorRules::firstPersonPartName(part));
+        bool const background = part == locatorRules::FirstPersonPart::Background;
+        bool const right = part == locatorRules::FirstPersonPart::RightArm;
+        auto const hand = right ? locatorRules::HandSide::Right : locatorRules::HandSide::Left;
         std::string carrier = background ? "__ysm_fp_background" : right ? "rightarm" : "leftarm";
         std::array<double, 3> anchor{};
         if (!background) {
             anchor = {right ? -5.0 : 5.0, 22.0, 0.0};
-            auto item = right ? "rightitem" : "leftitem";
+            auto item = std::string(locatorRules::handNativeName(hand));
             std::array<double, 3> wrist{right ? -6.0 : 6.0, 15.0, 1.0};
             bones.push_back(Json{{"name", carrier}, {"parent", "body"}, {"pivot", anchor}});
             bones.push_back(Json{{"name", item}, {"parent", carrier}, {"pivot", wrist}});
-            // An empty child carries the native equipment axes after Bedrock finishes its animation pass.
-            if (nativeNames.contains(right ? "RightHandLocator" : "LeftHandLocator"))
-                bones.push_back(Json{{"name", std::string("__ysm_equipment_") + item}, {"parent", item}, {"pivot", wrist}});
+
+            if (nativeNames.contains(std::string(locatorRules::handLocatorName(hand))))
+                bones.push_back(Json{{"name", locatorRules::equipmentFrameBone(item)}, {"parent", item}, {"pivot", wrist}});
             result.firstPersonItems[item] = item;
         }
-        auto bodySection = background ? ArmSection{} : armSection(bodySource, part);
-        auto handSection = handSource ? armSection(*handSource, part) : ArmSection{};
-        // A dedicated hand mesh describes what the author intended to show in first person.
-        // A body-only renderable branch can be a held prop. Use the authored hand on that side.
+        auto bodySection = background ? ArmSection{} : armSection(bodySource, partName);
+        auto handSection = handSource ? armSection(*handSource, partName) : ArmSection{};
+
         bool const useHand = !handSection.bones.empty() && (!bodySection.drawable ||
             (handSection.drawable && std::any_of(bodySection.bones.begin(), bodySection.bones.end(), [&](auto const& entry) {
                 return hasArmMesh(*entry.second) && !handSection.bones.contains(entry.first);
@@ -311,7 +323,7 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
         if (background) {
             bones.push_back(Json{{"name", carrier}, {"pivot", anchor}});
         } else {
-            auto origin = selected.at(part)->value("pivot", Json::array({0,0,0})).get<std::array<double,3>>();
+            auto origin = selected.at(partName)->value("pivot", Json::array({0,0,0})).get<std::array<double,3>>();
             for (int axis = 0; axis < 3; ++axis) offset[axis] = anchor[axis] - origin[axis];
         }
         std::map<std::string, std::string> armRenamed;
@@ -325,8 +337,8 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
             auto name = source.at("name").get<std::string>();
             if (!selected.contains(name)) continue;
             auto bone = source;
-            // The native shoulder supplies shoulder rotation. Preserve the authored child rotations.
-            if (!background && name == part) bone.erase("rotation");
+
+            if (!background && name == partName) bone.erase("rotation");
             bone["name"] = armRenamed.at(name);
             auto parent = bone.value("parent", "");
             bone["parent"] = selected.contains(parent) ? armRenamed.at(parent) : carrier;
@@ -352,9 +364,7 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
     isolateSignedCubes(result);
     return result;
 }
-// The v3 bridge emits cube quads in authored order, with shared position
-// indices and X mirrored. Require the exact corner layout of a closed box
-// before applying Java's face-center/normal test. Open planes stay two-sided.
+
 static bool invertedPackedBox(Json const& mesh, std::size_t first) {
     auto const& faces = mesh.at("polys");
     if (faces.size() - first < 6) return false;
@@ -372,8 +382,7 @@ static bool invertedPackedBox(Json const& mesh, std::size_t first) {
             else if (corner != index) return false;
         }
     }
-    // A signed box can bake two coincident corners. Its two broad sides
-    // retain their own normals and UVs, so it still needs the six-face test.
+
     std::array<std::array<double,3>,8> positions{};
     std::array<double,3> center{};
     for (int i = 0; i < 8; ++i) {
@@ -394,9 +403,7 @@ static bool invertedPackedBox(Json const& mesh, std::size_t first) {
     }
     return false;
 }
-// Java omits an atlas rectangle with zero alpha before building the draw
-// lists. Native alpha testing alone can blend neighbouring texels at the
-// edges of the very small UV islands used for these impact effects.
+
 static bool emptyPackedFace(Json const& mesh, Json const& face, TextureImage const& texture) {
     if (!texture.width || !texture.height || texture.rgba.empty()) return false;
     unsigned left = texture.width, right = 0, top = texture.height, bottom = 0;
@@ -410,7 +417,7 @@ static bool emptyPackedFace(Json const& mesh, Json const& face, TextureImage con
         left = std::min(left, u); right = std::max(right, u);
         top = std::min(top, v); bottom = std::max(bottom, v);
     }
-    // Keep point/line samples and large rectangles on the native path.
+
     if (left >= right || top >= bottom || std::uint64_t(right-left) * (bottom-top) > 4096) return false;
     for (auto y = top; y < bottom; ++y)
         for (auto x = left; x < right; ++x)
@@ -429,8 +436,7 @@ static void isolatePackedProjectileSurfaces(ClientGeometry& result, ModelTexture
         for (std::size_t i = 0; i < faces.size();) {
             if (invertedPackedBox(*mesh, i)) {
                 std::fill_n(culled.begin() + i, 6, true);
-                // Bedrock front faces for poly_mesh use the opposite winding
-                // to the packed YSM face plane after the X-axis conversion.
+
                 for (std::size_t f = i; f < i + 6; ++f) std::reverse(faces[f].begin(), faces[f].end());
                 count += 6;
                 i += 6;
@@ -492,9 +498,7 @@ ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target) {
     }
     if (target.kind == ReplacedModelKind::Projectile) {
         if (target.packedV3Geometry) isolatePackedProjectileSurfaces(result, target.texture);
-        // GeoProjectilesRenderer rotates the whole authored model about the
-        // entity origin, Y first then Z. Separate carriers preserve that order
-        // and every authored root's pivot, rotation and animation channels.
+
         result.projectileYawCarrier = "__ysm_projectile_yaw";
         result.projectilePitchCarrier = "__ysm_projectile_pitch";
         for (auto& bone : bones) if (!bone.contains("parent")) bone["parent"] = result.projectilePitchCarrier;
@@ -505,8 +509,7 @@ ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target) {
     auto& description = geometry["description"];
     for (auto key : {"texture_width", "texture_height"})
         if (!description.contains(key) || description.at(key) == 0) description[key] = 64;
-    // Replaced entities own their authored origins and dimensions. Player arm,
-    // head, equipment and model-size carriers must not enter this geometry.
+
     stabilizeEdgePointUvs(geometry, target.texture);
     if (target.boneTransparency) isolateOpacityParts(result);
     isolateSignedCubes(result);
@@ -516,7 +519,8 @@ Json ClientGeometry::report() const {
     return {{"geometry", document}, {"body_bones", bodyBones}, {"arm_bones", armBones},
         {"arm_parts", armParts}, {"arm_carriers", armCarriers}, {"item_locators", itemLocators}, {"hand_draw_masks", handDrawMasks}, {"opacity_parts", opacityParts}, {"one_sided_parts", oneSidedParts},
         {"first_person_items", firstPersonItems}, {"melee_spear_arms", meleeSpearArms},
-        {"head_locator", headLocator}, {"body_root", bodyRoot},
+        {"head_locator", headLocator}, {"head_locators", headLocators}, {"elytra_locators", elytraLocators},
+        {"unmapped_hand_locators", unmappedHandLocators}, {"body_root", bodyRoot},
         {"projectile_yaw_carrier", projectileYawCarrier}, {"projectile_pitch_carrier", projectilePitchCarrier}};
 }
 }

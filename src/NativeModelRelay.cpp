@@ -1,5 +1,6 @@
 #include "Localization.h"
 #include "NativeModelRelay.h"
+#include "ModPaths.h"
 #include "NativeModelRelay.inl"
 #include "NativeShoulderParrot.h"
 #include "NativeReplacedResources.h"
@@ -189,7 +190,7 @@ struct NativeModelRelay::Impl {
         if (root.empty()) return;
         auto connected = native ? endpointsConfirmed && view && view->connected : lastReply != Clock::time_point{};
         auto posed = std::count_if(peers.begin(), peers.end(), [](auto const& entry) { return entry.second->worldPoseReported; });
-        std::ofstream(root / "relay-status.json") << Json{{"connected", connected},
+        std::ofstream(paths::diagnostics(root) / "relay-status.json") << Json{{"connected", connected},
             {"role", native ? (room.host() ? "host" : "guest") : (level ? "external" : "none")},
             {"native_peer_confirmed", endpointsConfirmed}, {"remote_player_states", latest.players.size()},
             {"local_model_approved", latest.approved}, {"bound_remote_models", peers.size()}, {"visible_remote_models", posed},
@@ -238,8 +239,8 @@ NativeModelRelay::NativeModelRelay() : impl(std::make_unique<Impl>()) {}
 NativeModelRelay::~NativeModelRelay() = default;
 void NativeModelRelay::configure(std::filesystem::path directory) {
     impl->root = std::move(directory);
-    impl->measure=std::filesystem::exists(impl->root/"room-metrics.enable");
-    try { impl->transport = ModelRelay::readConfig(impl->root / "relay.json"); }
+    impl->measure=std::filesystem::exists(paths::config(impl->root)/"room-metrics.enable");
+    try { impl->transport = ModelRelay::readConfig(paths::config(impl->root) / "relay.json"); }
     catch (std::exception const& error) { impl->error = error.what(); }
     try { impl->room.start(impl->root); } catch(std::exception const& e){impl->error=e.what();}
     impl->status();
@@ -529,7 +530,7 @@ void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack c
                 try { if (entry->skin.refreshIfReplaced(client,*actor)) ++data.skinReapplications; }
                 catch(std::exception const& error){data.error=error.what();data.status();}
             }
-             
+
             entry->animation.attach(*actor);
             if (!entry->worldPoseReported && entry->animation.hasWorldBodyPose()) {
                 entry->worldPoseReported = true;
@@ -646,7 +647,7 @@ void NativeModelRelay::tick(IClientInstance& client, Player* player, ModelPack c
     if (existing.model) ++data.reusedPreparations;
     else ++data.freshPreparations;
     auto path=data.native?data.view->ready.at(pending->contentKey):std::filesystem::path{};
-    auto trace = data.measure ? data.root / "room-diagnostics" / std::to_string(data.preparingActor) / "animation-status.json" : std::filesystem::path{};
+    auto trace = data.measure ? paths::cache(data.root) / "room-diagnostics" / std::to_string(data.preparingActor) / "animation-status.json" : std::filesystem::path{};
     data.preparation = std::async(std::launch::async, [relay=data.transport,asset,cache,path,existing,trace,texture=pending->texture,owner=pending->xuid]() mutable {
         auto shared=existing;
         if(!shared.model){
@@ -700,7 +701,7 @@ void NativeModelRelay::updateEntityOwners(NativeReplacedResources& resources, Pl
     std::vector<NativeReplacedResources::PeerOwner> owners;
     owners.reserve(impl->peers.size());
     for (auto const& [id, peer] : impl->peers) {
-         
+
         if (!peer->resources.model) continue;
         auto* player = roomActor(local.getLevel(), id);
         auto state = impl->latest.players.find(id);
@@ -734,8 +735,7 @@ void NativeModelRelay::prepareGeometry(RenderController& controller, std::shared
 void NativeModelRelay::updateTexture(IClientInstance& client, ClientSkinInfoData& skin, SerializedSkinRef const& serialized) {
     auto peers = impl->drawing.load(std::memory_order_acquire);
     if (peers) peers->forEachPeer([&](InstalledPeer& target) {
-         
-         
+
         if (target.skin.updateRenderTexture(client, skin, serialized)) target.textureChanged.store(true);
     });
 }

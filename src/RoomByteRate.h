@@ -4,8 +4,7 @@
 #include <cstdint>
 
 namespace ysm {
-// File payload delivered during the last eight 250 ms intervals. Empty
-// intervals age out even when a transfer pauses or finishes.
+
 class RoomByteRate {
     struct Bucket { std::uint64_t interval{}, bytes{}; };
     std::array<Bucket,8> buckets{};

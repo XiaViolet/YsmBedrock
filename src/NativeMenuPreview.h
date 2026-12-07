@@ -1,25 +1,35 @@
 #pragma once
 #include "NativeTextureUpload.h"
 #include "YsmUi.h"
+#include <array>
+#include <cstdint>
 
 class MinecraftUIRenderContext;
 namespace ysm {
 struct MenuPreviewFrame {
     TextureImage bitmap;
-    std::shared_ptr<TextureImage const> background, foreground;
     std::size_t vertices = 0;
     bool native = false;
+
+    std::uint64_t poseDigest = 0;
+
+    unsigned rtWidth = 0, rtHeight = 0;
+    unsigned modelPixels = 0;
+    std::array<int, 4> modelBBox{};
 };
+
+struct MenuPreviewDrawStats {
+    std::uint64_t draws = 0, flushes = 0, uploads = 0, uploadBytes = 0, uploadUs = 0;
+    bool drew = false;
+};
+
 class NativeMenuPreview {
     std::weak_ptr<mce::TextureGroup> group;
     std::uint64_t lastFrame = 0;
-    struct Layer {
-        std::shared_ptr<TextureImage const> source;
-        std::shared_ptr<NativeTextureUpload> uploaded;
-    };
-    std::array<Layer, 3> layers{};
+    std::shared_ptr<NativeTextureUpload> uploaded;
 public:
     void reset();
-    void draw(MinecraftUIRenderContext& context, UiRect rect, MenuPreviewFrame const& image, std::uint64_t frame);
+    [[nodiscard]] MenuPreviewDrawStats draw(MinecraftUIRenderContext& context, UiRect rect,
+        MenuPreviewFrame const& image, std::uint64_t frame);
 };
 }

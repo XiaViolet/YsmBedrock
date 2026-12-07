@@ -13,9 +13,6 @@ struct BedrockWeatherSnapshot {
     int lastEvent = 0, lastData = 0;
 };
 
-// StartGame supplies initial levels; subsequent LevelEvents carry independent
-// rain/thunder targets scaled by 65535. World settings alone do not track them.
-// https://docs.levimc.org/bedboo/reference/differences/world/#weather-levels
 class BedrockWeatherState {
     BedrockWeatherSnapshot value;
 public:

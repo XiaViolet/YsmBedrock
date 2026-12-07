@@ -1,5 +1,4 @@
-// Derived from GeyserMC/mappings sounds.json, MIT. See licenses/GeyserMC-mappings-LICENSE.
-// Commit e9271c00413bc75d0df5b3c4f1d9ca9c9764d4c7.
+
     {"ambient.basalt_deltas.additions", "ambient.basalt_deltas.additions", 1.0f},
     {"ambient.basalt_deltas.loop", "ambient.basalt_deltas.loop", 1.0f},
     {"ambient.basalt_deltas.mood", "ambient.basalt_deltas.mood", 1.0f},

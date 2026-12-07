@@ -1,4 +1,5 @@
 #include "NativePbrDrawProbe.h"
+#include "ModPaths.h"
 #include "ll/api/memory/Hook.h"
 #include "mc/deps/core/renderer/RenderMaterialInfo.h"
 #include "mc/deps/minecraft_renderer/renderer/BedrockTextureData.h"
@@ -79,8 +80,7 @@ void observe(std::string_view entry, mce::MaterialPtr const& material, Slots slo
         {"uploaded_material", !!set.material}, {"slots", roles},
         {"draw_material", material.mRenderMaterialInfoPtr ? material.mRenderMaterialInfoPtr->mHashedName->getString() : ""}});
 }
-// Only inspect queue entries owned by the sampled mesh and controller. Some
-// frame builders take the immediate submission without populating this list.
+
 void observeSkinned(SkinnedMesh const& mesh, ScreenContext& screen, RenderController const* controller,
     MaterialVariants const& material, SortedMeshDrawList* queue, bool hasUniforms) {
     using Clock = std::chrono::steady_clock;
@@ -149,7 +149,7 @@ using Hooks = ll::memory::HookRegistrar<PbrSkinned, PbrMeshSlots, PbrMeshSingle,
 std::unique_ptr<Hooks> hooks;
 }
 void startPbrDrawProbe(std::filesystem::path const& directory, SkinRuntime const& localSkin) {
-    if (!std::filesystem::exists(directory / "pbr-draw-probe.enable")) return;
+    if (!std::filesystem::exists(paths::config(directory) / "pbr-draw-probe.enable")) return;
     auto probe = std::make_shared<Probe>(localSkin, directory / "pbr-draw.jsonl");
     std::ofstream(probe->output) << "{\"probe\":\"mesh submission\"}\n";
     active.store(std::move(probe), std::memory_order_release);

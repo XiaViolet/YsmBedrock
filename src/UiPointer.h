@@ -5,12 +5,9 @@
 
 namespace ysm {
 struct UiPoint { float x, y; };
-// Physical client pixels and native GUI units are separate coordinate spaces.
-// A button event need not carry a position: retain the last motion instead of
-// replacing it with its often-zero x/y fields.
+
 class UiPointer {
-    // Position is a fraction of the client area so a resize preserves the
-    // virtual cursor's position. Only motion events contribute deltas.
+
     std::optional<UiPoint> position, lastFrame, lastGamePosition;
     UiPoint pending{};
     unsigned stalledFrames = 0;
@@ -75,8 +72,7 @@ public:
     std::optional<UiPoint> frame(UiPoint window, float width, float height, float guiWidth, float guiHeight) {
         if (!(width > 0 && height > 0)) return {};
         if (!relative && !touch) {
-            // Compare once per frame. High-polling mice can deliver several
-            // events before Windows publishes a new absolute position.
+
             bool inside = window.x > 0 && window.y > 0 && window.x < width - 1 && window.y < height - 1;
             if (!lastFrame || lastFrame->x != window.x || lastFrame->y != window.y) {
                 stalledFrames = 0;

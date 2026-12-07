@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace ysm {
-// One table of source names is shared by all players using a compiled model.
+
 class BodyPoseLayout {
     std::vector<std::string> names;
     friend class IndexedBodyPose;
@@ -24,8 +24,6 @@ public:
     }
 };
 
-// Each player owns the sample and the pointers into it. Render passes reuse
-// this index until an action clears or replaces the sample.
 class IndexedBodyPose {
     Pose pose;
     std::vector<BonePose const*> slots;

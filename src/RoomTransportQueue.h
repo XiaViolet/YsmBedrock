@@ -47,4 +47,4 @@ private:
     std::deque<Entry> controls, chunks;
     std::size_t bytes = 0;
 };
-} // namespace ysm::room_wire
+}

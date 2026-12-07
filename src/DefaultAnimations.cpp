@@ -1,15 +1,11 @@
 #include "DefaultAnimations.h"
 #include "ContentHash.h"
+#include "LocatorRules.h"
 #include <algorithm>
 
 namespace ysm {
 namespace {
 #include "DefaultAnimations.inc"
-
-std::string_view boneWithoutNumber(std::string_view name) {
-    auto end = name.find_last_not_of("0123456789");
-    return end == name.npos ? std::string_view{} : name.substr(0, end + 1);
-}
 
 struct BoneAlias {
     std::string numbered, base;
@@ -20,25 +16,27 @@ std::vector<BoneAlias> numberedBoneAliases(Json const& geometry) {
     std::map<std::string, std::string> parents;
     for (auto const& bone : geometry.at("minecraft:geometry").at(0).at("bones"))
         parents.emplace(bone.at("name").get<std::string>(), bone.value("parent", ""));
+    auto const leftArm = locatorRules::firstPersonPartName(locatorRules::FirstPersonPart::LeftArm);
+    auto const rightArm = locatorRules::firstPersonPartName(locatorRules::FirstPersonPart::RightArm);
     std::vector<BoneAlias> aliases;
     for (auto const& [name, parent] : parents) {
-        auto source = boneWithoutNumber(name);
+
+        auto source = locatorRules::strippedBoneName(name);
         if (source.empty() || source == name) continue;
         auto ancestor = parents.find(parent);
-        while (ancestor != parents.end() && boneWithoutNumber(ancestor->first) != source)
+        while (ancestor != parents.end() && locatorRules::strippedBoneName(ancestor->first) != source)
             ancestor = parents.find(ancestor->second);
-        // A numbered child already inherits its family's animated transform.
+
         if (ancestor != parents.end()) continue;
-        // Separate outfits can have a complete numbered arm. A second item
-        // locator on the same arm remains independently animated.
+
         bool alternateArm = false;
         auto suffix = std::string_view(name).substr(source.size());
         for (auto it = parents.find(name); it != parents.end(); it = parents.find(it->second)) {
-            auto base = boneWithoutNumber(it->first);
-            if ((base == "RightArm" || base == "LeftArm") && std::string_view(it->first).substr(base.size()) == suffix) {
+            auto base = locatorRules::strippedBoneName(it->first);
+            if ((base == leftArm || base == rightArm) && std::string_view(it->first).substr(base.size()) == suffix) {
                 alternateArm = true;
                 for (auto outer = parents.find(it->second); outer != parents.end(); outer = parents.find(outer->second))
-                    if (boneWithoutNumber(outer->first) == base) { alternateArm = false; break; }
+                    if (locatorRules::strippedBoneName(outer->first) == base) { alternateArm = false; break; }
                 break;
             }
         }
@@ -51,8 +49,7 @@ Json withDefaultAnimations(Json document, bool firstPerson, Json const& geometry
     static Json const body = Json::parse(DefaultBodyAnimations);
     static Json const arm = Json::parse(DefaultFirstPersonAnimations);
     auto const& defaults = firstPerson ? arm : body;
-    // ordered_json stores object members in a vector. Insert both keys before
-    // borrowing either child; adding provenance must not invalidate clips.
+
     if (!document.contains("animations")) document["animations"] = Json::object();
     if (!document.contains("ysm_fallback_animations")) document["ysm_fallback_animations"] = Json::array();
     auto& clips = document.at("animations");
@@ -67,9 +64,8 @@ Json withDefaultAnimations(Json document, bool firstPerson, Json const& geometry
             auto const& source = clip.at("bones");
             auto& bones = clips.at(name).at("bones");
             for (auto const& [numbered, base, alternateArm] : aliases) {
-                // A second grip can be an independently toggled item. Copying
-                // the primary lance's scale here would unhide that extra item.
-                bool itemLocator = base == "RightHandLocator" || base == "LeftHandLocator";
+
+                bool itemLocator = locatorRules::isHandLocatorName(base);
                 if (!alternateArm && (!lance || itemLocator)) continue;
                 if (auto track = source.find(base); track != source.end() && !bones.contains(numbered)) bones[numbered] = *track;
             }

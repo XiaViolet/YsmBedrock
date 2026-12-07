@@ -11,8 +11,7 @@ class HandVisibilityByPass {
     std::array<std::atomic<unsigned>, 2> masks{};
 public:
     explicit HandVisibilityByPass(std::array<unsigned, 2> declared) {
-        // Until this pass has evaluated the model, numbered grips may belong
-        // to an inactive form. Draw only the model's declared primary grips.
+
         std::array<unsigned, 2> primary{declared[0] & 1u, declared[1] & 1u};
         update(false, primary);
         update(true, primary);
@@ -35,7 +34,7 @@ struct ClientGeometry {
     std::map<std::string, std::string> bodyBones;
     std::map<std::string, std::string> armBones;
     std::map<std::string, std::string> armParts;
-    // Drawable part -> owning native bone, for non-inherited transparency.
+
     std::map<std::string, std::string> opacityParts;
     std::set<std::string> oneSidedParts;
     std::set<std::string> armCarriers;
@@ -45,6 +44,10 @@ struct ClientGeometry {
     std::array<std::array<std::vector<std::string>, 8>, 2> handLocatorChains;
     std::array<unsigned, 2> visibleHandMasks(Pose const& pose) const;
     std::map<std::string, std::string> firstPersonItems;
+
+    std::vector<std::string> headLocators, elytraLocators;
+
+    std::map<std::string, std::vector<std::string>> unmappedHandLocators;
     std::string headLocator;
     std::string bodyRoot;
     std::string projectileYawCarrier, projectilePitchCarrier;

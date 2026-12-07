@@ -1,5 +1,6 @@
 #include "NativeBlockQueries.h"
 #include "EntityQueries.h"
+#include "mod/SilentFallback.h"
 #include "NativeWeather.h"
 #include "mc/world/actor/Actor.h"
 #include "mc/world/actor/ActorDefinitionIdentifier.h"
@@ -7,6 +8,8 @@
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/block/Block.h"
 #include "mc/world/level/dimension/Dimension.h"
+#include "mc/world/level/dimension/VanillaDimensions.h"
+#include "mc/entity/components/SynchedActorDataComponent.h"
 #include "mc/world/level/biome/Biome.h"
 #include "mc/world/phys/HitResult.h"
 #include "mc/client/game/IClientInstance.h"
@@ -17,18 +20,46 @@
 #include <numbers>
 
 namespace ysm {
+namespace {
+std::string javaDimensionName(Dimension const& dimension) {
+    auto id = dimension.getDimensionId();
+    if (id == VanillaDimensions::Overworld()) return "minecraft:overworld";
+    if (id == VanillaDimensions::Nether()) return "minecraft:the_nether";
+    if (id == VanillaDimensions::TheEnd()) return "minecraft:the_end";
+
+    auto const& name = *dimension.mTypeId;
+    return name.find(':') != std::string::npos ? canonicalRegistryId(name) : std::string{};
+}
+
+std::optional<int> airSupply(Actor const& subject) {
+
+    (void)subject;
+    return std::nullopt;
+}
+}
+
 BedrockWeatherSnapshot sampleNativeSceneQueries(EntityQueryInput& input, Actor const& subject, BaseActorRenderContext* render) {
-    auto& region = subject.getDimension().getBlockSourceFromMainChunkSource();
+    auto const& dimension = subject.getDimension();
+    auto& region = dimension.getBlockSourceFromMainChunkSource();
+    input.dimensionName = javaDimensionName(dimension);
+    input.airSupply = airSupply(subject);
+
+    input.eyeInWater = subject.isImmersedInWater();
     auto feet = subject.getFeetBlockPos();
     auto weather = readNativeWeather(subject.getLevel());
     input.setBedrockWeather(weather.rain, weather.lightning);
     input.blockY = feet.y;
     if (region.getChunkAt(feet)) {
         input.skyVisible = region.canSeeSky(feet);
-        // The lighting heightmap excludes clear glass. Java also requires
-        // the column above motion-blocking blocks and fluids to be open.
+
         input.blockingHeight = region.getAboveTopSolidBlock(feet.x, feet.z, true, true);
         input.biomeId = canonicalRegistryId(region.getBiome(feet).mHash->getString());
+        auto light = region.getBrightnessPair(feet);
+        input.blockLight = light.block->mValue;
+        input.skyLight = light.sky->mValue;
+    } else {
+        input.blockLight.reset();
+        input.skyLight.reset();
     }
     input.spectator = subject.isSpectator();
     input.onFire = subject.isOnFire();
@@ -41,19 +72,19 @@ BedrockWeatherSnapshot sampleNativeSceneQueries(EntityQueryInput& input, Actor c
     auto horizontal = std::hypot(forward.x, forward.z);
     if (std::isfinite(horizontal) && std::isfinite(forward.y) && (horizontal > 0 || forward.y != 0)) {
         constexpr double degrees = 180 / std::numbers::pi;
-        input.cameraRotation = {-std::atan2(forward.y, horizontal) * degrees,
-            std::atan2(-forward.x, forward.z) * degrees};
+
+        input.cameraRotation = {std::atan2(forward.y, horizontal) * degrees,
+            180 + std::atan2(-forward.x, forward.z) * degrees};
     }
     if (client.getLocalPlayer() != &subject) return weather;
     auto const& hit = client.getLatestHitResult();
     if (hit.mType == HitResultType::Entity) {
-        if (auto* target = hit.getEntity()) {
-            input.hitTargetId = target->getActorIdentifier().mCanonicalName->getString();
-            input.hitTargetType = "entity";
-        }
-    } else if (hit.mType == HitResultType::Tile && region.getChunkAt(hit.mBlock)) {
-        input.hitTargetId = region.getBlock(hit.mBlock).getTypeName();
+        input.hitTargetType = "entity";
+        if (auto* target = hit.getEntity())
+            input.hitTargetId = javaEntityId(target->getActorIdentifier().mCanonicalName->getString());
+    } else if (hit.mType == HitResultType::Tile) {
         input.hitTargetType = "block";
+        if (region.getChunkAt(hit.mBlock)) input.hitTargetId = region.getBlock(hit.mBlock).getTypeName();
     }
     return weather;
 }
@@ -68,6 +99,7 @@ NativeBlockQueryScope::NativeBlockQueryScope(MolangContext& target, Actor const&
         auto [entry, inserted] = sampled.try_emplace(coordinate, nullptr);
         if (inserted && region.getChunkAt(position)) entry->second = &region.getBlock(position);
         auto block = entry->second;
+
         if (!block) return {};
         return blockQueryResult(block->getTypeName(), tags, [block](auto const& tag) {
             return block->hasTag(HashedString(tag));

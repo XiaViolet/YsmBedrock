@@ -1,4 +1,5 @@
 #include "ReplacedModelAssignments.h"
+#include "mod/SilentFallback.h"
 #include <utility>
 
 namespace ysm {
@@ -25,6 +26,7 @@ void ReplacedModelAssignments::assign(Key key, std::shared_ptr<ReplacedModelAssi
 std::set<ReplacedModelAssignments::Key> ReplacedModelAssignments::takeChanged() { return std::exchange(changed, {}); }
 std::optional<SavedReplacedAssignment> ReplacedModelAssignments::saved(Key key) const {
     auto value = find(key.first, key.second);
+
     if (!value) return {};
     auto live = savedRoaming.find(key);
     return SavedReplacedAssignment{key.first, value->owner, value->savedSource,
@@ -33,14 +35,13 @@ std::optional<SavedReplacedAssignment> ReplacedModelAssignments::saved(Key key) 
 void ReplacedModelAssignments::restore(std::int64_t entity, SavedReplacedAssignment const& record,
     std::shared_ptr<ModelPack const> pack) {
     Key key{record.kind, entity};
-    // The release persists the model ID and roaming on the server entity. The
-    // client's new arrow instance samples the shooter's current hand on spawn.
+
     auto observed = find(record.kind, entity);
     std::string item = observed && observed->owner == record.owner ? observed->shootItemId : std::string{};
     if (pack && pack->librarySource != record.source) pack.reset();
     assignments[key] = std::make_shared<ReplacedModelAssignment const>(ReplacedModelAssignment{
         record.owner, std::move(pack), record.roaming, ++serial, std::move(item), record.source, true});
-    // Deserialization builds a new server-side map, detached from the player's.
+
     savedRoaming.erase(key);
     changed.erase(key);
 }
@@ -73,8 +74,7 @@ void ReplacedModelAssignments::updateOwner(std::int64_t owner, std::shared_ptr<M
     MolangRoamingState::validateNamedPayload(roaming, RoamingLimit::LocalOnly);
     auto source = pack ? pack->librarySource : std::string{};
     if (!source.empty()) {
-        // In 2.6.5 the live server capability shares the owner's table while
-        // the client renderer keeps the snapshot sent when tracking started.
+
         auto& live = serverRoaming[{owner,source}];
         if (!live) live = std::make_shared<RoamingPayload>(roaming);
         else if (*live != roaming) {
@@ -85,14 +85,13 @@ void ReplacedModelAssignments::updateOwner(std::int64_t owner, std::shared_ptr<M
     }
     auto next = std::make_shared<ReplacedModelAssignment const>(ReplacedModelAssignment{owner, std::move(pack), roaming, ++serial, {}, std::move(source)});
     owners[owner] = next;
-    // Model/roaming updates reach the current first-passenger vehicle. Entities
-    // from earlier rides and previously fired projectiles retain their snapshot.
+
     if (auto mount = mounts.find(owner); mount != mounts.end() && mount->second.first)
         assign({ReplacedModelKind::Vehicle, mount->second.vehicle}, std::move(next));
 }
 void ReplacedModelAssignments::updatePeer(std::int64_t owner, std::shared_ptr<ModelPack const> pack,
     RoamingPayload const& roaming, std::optional<std::pair<std::int64_t, std::int64_t>> mount) {
-    // A simultaneous model change should affect only the currently ridden vehicle.
+
     if (mount) mounted(mount->first, owner, mount->second);
     else dismounted(owner);
     updateOwner(owner, std::move(pack), roaming);
@@ -103,8 +102,7 @@ void ReplacedModelAssignments::removeOwner(std::int64_t owner) {
     std::erase_if(serverRoaming, [owner](auto const& entry) { return entry.first.first == owner; });
 }
 bool ReplacedModelAssignments::canPresent(ReplacedModelAssignment const& assignment) const {
-    // Local entities keep their saved model after the owner's model is
-    // disabled. Server assets stay subject to the visible, approved peer.
+
     return assignment.pack && (!assignment.savedSource.starts_with("server:") || ownerActive(assignment.owner));
 }
 void ReplacedModelAssignments::mounted(std::int64_t vehicle, std::int64_t rider, std::int64_t firstPassenger) {
@@ -139,8 +137,7 @@ void ReplacedModelAssignments::projectileClientOwnerSet(std::int64_t projectile,
     auto assignment = assignments.find({ReplacedModelKind::Projectile, projectile});
     if (assignment == assignments.end() || assignment->second->owner != owner
         || !assignment->second->shootItemId.empty() || shootItemId.empty()) return;
-    // The client owner event can arrive after a model change. Keep the
-    // launch's earlier model and roaming snapshot when filling in this item.
+
     auto captured = *assignment->second;
     captured.shootItemId = std::move(shootItemId);
     assignment->second = std::make_shared<ReplacedModelAssignment const>(std::move(captured));

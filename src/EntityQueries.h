@@ -4,27 +4,28 @@
 #include <cstdint>
 
 namespace ysm {
-// An empty tag list requests a block ID. The optional predicate keeps the
-// world's own tags available alongside the pinned Java compatibility tags.
+
 MolangValue blockQueryResult(std::string_view blockId, std::span<MolangValue const> tags,
     std::function<bool(std::string const&)> const& hasNativeTag = {}, bool requireAll = false);
 
-// Host snapshot in game units. Head angles have already been converted to
-// YSM's convention; world yaw stays in Minecraft's world convention.
 struct EntityQueryInput {
     std::array<double, 3> position{};
     std::optional<std::array<double, 3>> renderPosition;
-    // The simulation time used to interpolate renderPosition, in ticks.
+
     std::optional<double> positionSampleTicks;
-    // Displacement between the native player's two simulation poses, in blocks per tick.
+
     std::optional<double> verticalTickDisplacement;
     std::optional<std::array<double, 3>> cameraPosition;
     std::array<double, 2> cameraRotation{};
-    std::string hitTargetId, hitTargetType, biomeId, entityType;
+    std::string hitTargetId, hitTargetType, biomeId, entityType, dimensionName;
+    std::optional<int> blockLight, skyLight;
+    std::optional<double> bodyPitch, eyePitch, simulationYawSpeed, attackTime;
+    std::optional<int> airSupply, hurtTime;
+    std::optional<bool> eyeInWater;
     bool player = true;
     bool living = true;
     std::array<double, 3> velocity{};
-    // Local movement input axes, independent of physical displacement.
+
     std::array<double, 3> moveInput{};
     std::optional<double> walkAnimationSpeed, ownerGroundSpeed;
     std::optional<std::array<double,2>> playerAxes;

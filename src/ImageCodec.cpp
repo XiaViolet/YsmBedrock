@@ -33,7 +33,7 @@ static void jpegError(j_common_ptr source) {
     std::longjmp(error->jump, 1);
 }
 static void jpegMessage(j_common_ptr source, int level) {
-    // A truncated scan can otherwise be returned as plausible gray pixels.
+
     if (level < 0) jpegError(source);
 }
 struct JpegDecoder {
@@ -47,8 +47,7 @@ struct JpegDecoder {
     ~JpegDecoder() { if (created) jpeg_destroy_decompress(&info); }
 };
 static TextureImage decodeJpeg(std::string path, std::vector<unsigned char> bytes, std::size_t budget) {
-    // All mutable state and buffers live on the heap before setjmp. No C++
-    // owner is constructed across a libjpeg call that can longjmp on failure.
+
     auto decoder = std::make_unique<JpegDecoder>();
     decoder->info.err = jpeg_std_error(&decoder->error.manager);
     decoder->error.manager.error_exit = jpegError;
@@ -119,8 +118,7 @@ static std::uint32_t little32(unsigned char const* value) {
 }
 static TextureImage decodeWebp(std::string path, std::vector<unsigned char> bytes, std::size_t budget) {
     auto invalid = [&] { throw std::runtime_error("Invalid or incomplete WebP container: " + path); };
-    // The decoder also accepts headerless VP8 fragments. Model assets require
-    // a complete RIFF file, including metadata chunks after the pixel stream.
+
     auto riffSize = little32(bytes.data() + 4);
     if (riffSize < 4 || (riffSize & 1) || riffSize > bytes.size() - 8) invalid();
     auto end = static_cast<std::size_t>(riffSize) + 8;
@@ -169,8 +167,7 @@ static std::uint64_t bigEndian(unsigned char const* value, unsigned count) {
 static void checkAvifContainer(std::vector<unsigned char> const& bytes, std::string const& path) {
     auto invalid = [&] { throw std::runtime_error("Invalid or incomplete AVIF container: " + path); };
     unsigned types = 0;
-    // libavif may finish after locating its image items. Check every top-level
-    // box so a complete image cannot conceal a truncated trailing box.
+
     for (std::size_t offset = 0; offset < bytes.size();) {
         auto remaining = bytes.size() - offset;
         if (remaining < 8) invalid();
@@ -183,14 +180,13 @@ static void checkAvifContainer(std::vector<unsigned char> const& bytes, std::str
             size = bigEndian(box + 8, 8);
         } else if (!size) size = remaining;
         if (size < header || size > remaining) invalid();
-        // A missing avis brand must not make a movie track disappear when the
-        // decoder is explicitly selecting the primary still item.
+
         if (!std::memcmp(box + 4, "moov", 4))
             throw std::runtime_error("Animated AVIF textures are not supported: " + path);
         if (!std::memcmp(box + 4, "ftyp", 4)) {
             if (++types != 1 || offset || size < header + 8 || ((size - header) & 3)) invalid();
             for (std::size_t brand = header; brand < size; brand += 4) {
-                if (brand == header + 4) continue; // minor version, not a brand
+                if (brand == header + 4) continue;
                 if (!std::memcmp(box + brand, "avis", 4))
                     throw std::runtime_error("Animated AVIF textures are not supported: " + path);
             }
@@ -213,8 +209,7 @@ static void transformAvif(TextureImage& image, avifImage const& source, std::siz
     auto width = angle & 1 ? crop.height : crop.width;
     auto height = angle & 1 ? crop.width : crop.height;
     std::vector<unsigned char> transformed(textureSize(width, height, budget, image.path));
-    // MIAF: crop first, then counterclockwise rotation, then mirror. Convert to
-    // RGBA before cropping so odd offsets in subsampled chroma remain correct.
+
     for (std::uint32_t y = 0; y < crop.height; ++y) for (std::uint32_t x = 0; x < crop.width; ++x) {
         auto dx = x, dy = y;
         if (angle == 1) { dx = y; dy = crop.width - 1 - x; }
@@ -245,7 +240,7 @@ static TextureImage decodeAvif(std::string path, std::vector<unsigned char> byte
     if (!decoder->imageSizeLimit) throw std::runtime_error("Model package exceeds decoded texture memory limit");
     decoder->imageCountLimit = 1;
     decoder->allowIncremental = AVIF_FALSE;
-    decoder->allowProgressive = AVIF_FALSE; // decode the final quality of a progressive still
+    decoder->allowProgressive = AVIF_FALSE;
     decoder->imageContentToDecode = AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA | AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS;
     check(avifDecoderSetSource(decoder.get(), AVIF_DECODER_SOURCE_PRIMARY_ITEM));
     check(avifDecoderSetIOMemory(decoder.get(), bytes.data(), bytes.size()));

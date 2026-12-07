@@ -226,7 +226,7 @@ RelayFrame ModelRelay::exchange(RelayPose const& state, std::uint64_t serial) co
     auto receipts = Json::object();
     for (auto const& [peer, seen] : state.receipts)
         receipts[peer] = {seen.session, seen.model, seen.sequence};
-    // Bedrock ActorUniqueIDs can exceed the exact integer range of JSON clients.
+
     auto shoulders = Json::array();
     for (auto bird : state.shoulderBirds) shoulders.push_back(bird ? Json(std::to_string(bird)) : Json(nullptr));
     auto message = Json{{"shoulder_birds",std::move(shoulders)}, {"protocol", 1}, {"xuid", state.xuid}, {"session", state.session}, {"serial", serial},

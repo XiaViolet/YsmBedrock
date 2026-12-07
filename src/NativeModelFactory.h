@@ -10,8 +10,7 @@ class ActorRenderer;
 namespace mce { class TextureGroup; }
 namespace ysm {
 struct NativeModelInstance {
-    // Model destruction precedes its definition. Native models retain a weak
-    // resource reference; the instance provides the strong resource ownership.
+
     std::shared_ptr<ActorResourceDefinition> definition;
     std::shared_ptr<DataDrivenModel> model;
     NativeModelInstance() = default;

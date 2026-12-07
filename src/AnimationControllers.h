@@ -15,8 +15,7 @@ struct ReplacedAnimationInput {
     std::string shootItemId, throwableItem, hookedEntity;
     MolangValue projectileOwner;
 };
-// Definitions are immutable. Each owner has its own state, child controllers,
-// playback clocks and event cursors; drawing the same time only observes them.
+
 class AnimationControllers {
     struct Impl;
     std::unique_ptr<Impl> impl;
@@ -37,8 +36,7 @@ public:
         HandInput const& input);
     Pose sampleReplaced(AnimationSampler const& sampler, ReplacedModelKind kind, double time,
         AnimationEvaluation& evaluation, ReplacedAnimationInput const& input);
-    // Re-evaluate continuous channels at the last accepted playback clocks.
-    // No controller transitions, instructions, hooks or owner state advances.
+
     Pose observePlayer(AnimationSampler const& sampler, MolangContext& context) const;
     bool hasActiveStageAnimation(std::string const& name) const;
     Json swingStates() const;

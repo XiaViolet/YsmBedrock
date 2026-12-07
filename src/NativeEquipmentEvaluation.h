@@ -13,8 +13,6 @@ unsigned evaluatedEquipmentChannels(AnimationComponent& component, RenderParams&
 struct EquipmentObservationCost { long long ns{}; unsigned states{}, clips{}; };
 EquipmentObservationCost lastEquipmentObservation();
 
-// Scope each observation to one actor draw. Nested actors and repeated
-// evaluations cannot borrow each other's equipment channels.
 struct NativeEquipmentPass {
     static thread_local NativeEquipmentPass* active;
     NativeEquipmentPass* previous;

@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 namespace ysm {
+
 enum class PbrEncoding { OldPbr, LabPbr13 };
 enum class PbrLayer { Normal, Material };
 using PbrTexel = std::array<std::uint8_t, 4>;
@@ -29,7 +30,6 @@ inline PbrTexel convertPbrTexel(unsigned char const* pixel, PbrEncoding encoding
     return {static_cast<std::uint8_t>(metal ? 255 : 0), emission, roughness, subsurface};
 }
 
-// Returns whether the converted material actually uses the fourth (subsurface) channel.
 inline bool convertPbrImage(std::span<unsigned char const> source, std::span<unsigned char> output,
     PbrEncoding encoding, PbrLayer layer) {
     if (source.size() != output.size() || source.size() % 4 != 0)

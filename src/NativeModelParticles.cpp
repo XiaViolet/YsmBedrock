@@ -63,9 +63,6 @@ ParticleType nativeKind(std::string_view name) {
     return ParticleType::Undefined;
 }
 
-// The SDK declares slot_map_handle as an empty placeholder. The installed
-// client returns an eight-byte handle through a hidden output parameter.
-// Keep its ABI and slot-map view guarded by verified 1.26.60.05 entry bytes.
 using CreateEmitter = void* (*)(ParticleSystemEngine*, std::uint64_t*, HashedString const&, Vec3 const&, MolangVariableMap);
 CreateEmitter createEmitterFunction() {
     static auto function = []() -> CreateEmitter {
@@ -82,8 +79,7 @@ CreateEmitter createEmitterFunction() {
 ParticleSystem::ParticleEmitterActual* resolveEmitter(ParticleSystemEngine& engine, std::uint64_t handle, std::string const& name) {
     auto slot = static_cast<std::uint32_t>(handle);
     if (slot == UINT32_MAX) return nullptr;
-    // Native accessor: validate sparse index and generation, then dense index.
-    // This borrowed pointer is used only synchronously, never across ticks.
+
     auto* sparse = ll::memory::dAccess<std::uint64_t*>(&engine, 0x38);
     auto* sparseEnd = ll::memory::dAccess<std::uint64_t*>(&engine, 0x40);
     if (!sparse || !sparseEnd || slot >= static_cast<std::size_t>(sparseEnd - sparse)) return nullptr;
@@ -124,8 +120,7 @@ void updateTrackedParticles(ParticleSystemEngine* engine) {
                 arrived = false;
                 continue;
             }
-            // The native effect still integrates during its last tick. Java's
-            // last finite position is the target, so hold it there until expiry.
+
             Vec3 world, velocity;
             emitter->getParticleWorldPositionAndVelocity(particle, world, velocity);
             auto correction = signal.center - world;
@@ -147,7 +142,7 @@ void updateTrackedParticles(ParticleSystemEngine* engine) {
             emitter->getParticleWorldPositionAndVelocity(particle, position, velocity);
             auto const& origin = *emitter->mEmitterWorldPosition;
             auto age = particle.mParticleAge->count();
-            // Sample by simulation age so high rendering rates still capture arrival.
+
             auto interval = std::max<std::int64_t>(50000000, particle.mParticleLifetime->count() / 62);
             if (vibrationSamples.empty() || vibrationSamples.back().at("age_ns").get<std::int64_t>() / interval != age / interval)
                 vibrationSamples.push_back({{"age_ns", age}, {"position", {position.x, position.y, position.z}},
@@ -216,8 +211,7 @@ void applyTint(ParticleSystem::CommonParticle& particle, std::optional<std::arra
     particle.mRenderSize->y *= scale;
     particle.mRenderSizePrev = *particle.mRenderSize;
 }
-// The Java particle provider draws its own randomness after the model's
-// emitter has positioned each spawn. Keep that stream separate from scripts.
+
 std::mt19937 moteRandom{std::random_device{}()};
 float moteUnit() { return std::generate_canonical<float, 24>(moteRandom); }
 Vec3 moteVelocity(std::string_view id, bool spore) {
@@ -231,7 +225,7 @@ Vec3 moteVelocity(std::string_view id, bool spore) {
     }
     auto length = std::sqrt(direction.dot(direction));
     if (length > 0) direction = direction * ((1 + moteUnit() + moteUnit()) * 1.2f / length);
-    direction.y += 2.f; // Java particles start with an upward bias of 0.1 block/tick.
+    direction.y += 2.f;
     if (!spore) {
         direction = Vec3(direction.x * 0.1f, direction.y * -0.1f, direction.z * 0.1f);
         if (id == "white_ash") {
@@ -343,7 +337,7 @@ void dispatchModelParticles(IClientInstance& client, std::span<ParticleCue const
                     initialSporeVelocity = moteVelocity(id, true);
                     auto speed = std::sqrt(initialSporeVelocity->dot(*initialSporeVelocity));
                     auto direction = speed > 0 ? *initialSporeVelocity * (1.f / speed) : Vec3(0, 1, 0);
-                    // creaking_heart_trail reads these inputs while creating the emitter.
+
                     MolangMemberArray axes(MolangStruct_XYZ{}, direction);
                     variables.setMolangVariable(HashedString("variable.direction"), MolangScriptArg(axes));
                     variables.setMolangVariable(HashedString("variable.particle_initial_speed"), MolangScriptArg(speed));
@@ -388,21 +382,14 @@ void dispatchModelParticles(IClientInstance& client, std::span<ParticleCue const
                 auto const& spawn = spawns[index];
                 auto particleIndex = index;
                 if (id == "note") noteColor(*created->mMolangVariableMap, spawn.velocity[0]);
-                // The source passes velocity into the particle provider, then
-                // changes ONLY lifetime. Keep the native effect's initialized
-                // motion and shape; do not overwrite them after creation.
-                // Reuse any initialized particle. Manual emission takes an
-                // offset from this emitter's transform, not a world position.
+
                 if (index >= initialized) {
                     auto previous = created->mParticles->size();
                     std::array<double, 3> offset;
                     for (std::size_t axis = 0; axis < 3; ++axis)
                         offset[axis] = spawn.position[axis] - spawns.front().position[axis];
                     created->emitParticleManually(vector(offset), vector(spawn.velocity, 20), 1);
-                    // The manual entry prepares render/Molang context but its
-                    // rate component may expose no manual capacity (note and
-                    // other instant effects). The native provider still knows
-                    // how to initialize one particle from the same resource.
+
                     if (created->mParticles->size() == previous)
                         created->_emitNewParticle(*effect, vector(offset), vector(spawn.velocity, 20), 1, 0);
                     if (created->mParticles->size() != previous + 1) {
@@ -418,7 +405,7 @@ void dispatchModelParticles(IClientInstance& client, std::span<ParticleCue const
                 if (javaCampfire) {
                     if (!smokeSampleHandle && smokeSamples.empty()) smokeSampleHandle = handle;
                     auto velocity = vector(spawn.velocity, 20);
-                    // CosyProvider adds at most 1/500 block/tick to vertical speed.
+
                     velocity.y += moteUnit() * 0.04f;
                     particle.mVelocity = velocity;
                     particle.mVelocityPrev = velocity;
@@ -452,8 +439,7 @@ void dispatchModelParticles(IClientInstance& client, std::span<ParticleCue const
                         {"initialized_particles", initialized}, {"native_lifetime_ns", particle.mParticleLifetime->count()}});
                 }
             }
-            // Existing particles finish; no later automatic emission or shared
-            // vanilla effect resource is modified.
+
             if (cue.options.color && cue.options.endColor && colorTransitions.size() < 4096)
                 colorTransitions.push_back({handle, effectName, *cue.options.color, *cue.options.endColor});
             if (cue.options.blockDestination && cue.lifetime > 1)

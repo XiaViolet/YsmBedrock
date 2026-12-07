@@ -2,8 +2,11 @@
 #include "ModelPreview.h"
 #include "ModelResourceLimits.h"
 #include "HandAnimationController.h"
+#include "LocatorRules.h"
 #include "MolangPhysics.h"
 #include "YsmUi.h"
+#include "ui/UiCatalogProjection.h"
+#include "ui/UiPreviewFrame.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
@@ -59,11 +62,60 @@ TextureImage PreviewShoulders::readSkin(std::string path, std::string_view bytes
     std::vector<unsigned char>().swap(skin.encoded);
     return skin;
 }
+namespace {
+
+std::uint64_t digestMix(std::uint64_t hash, void const* data, std::size_t size) {
+    auto const* bytes = static_cast<unsigned char const*>(data);
+    for (std::size_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+std::uint64_t digestMixName(std::uint64_t hash, std::string const& name) {
+    constexpr unsigned char terminator = 0xff;
+    hash = digestMix(hash, name.data(), name.size());
+    return digestMix(hash, &terminator, 1);
+}
+template<class T>
+std::uint64_t digestMixValue(std::uint64_t hash, T const& value) {
+    return digestMix(hash, &value, sizeof(value));
+}
+}
+std::uint64_t ModelPreview::poseDigest(Pose const& bones, BoneVisuals const& visuals) {
+    constexpr std::uint64_t fnvOffset = 1469598103934665603ull;
+    auto hash = fnvOffset;
+    for (auto const& [name, bone] : bones) {
+        hash = digestMixName(hash, name);
+        hash = digestMixValue(hash, bone.position);
+        hash = digestMixValue(hash, bone.rotation);
+        hash = digestMixValue(hash, bone.scale);
+        for (bool driven : bone.driven) {
+            const unsigned char flag = driven ? 1 : 0;
+            hash = digestMix(hash, &flag, sizeof(flag));
+        }
+    }
+    constexpr unsigned char separator = 0xfe;
+    hash = digestMix(hash, &separator, 1);
+    for (auto const& [name, visual] : visuals) {
+        hash = digestMixName(hash, name);
+        hash = digestMixValue(hash, visual.color);
+        hash = digestMixValue(hash, visual.alpha);
+        hash = digestMixValue(hash, visual.glow);
+        const unsigned char cutout = visual.cutout ? 1 : 0;
+        hash = digestMix(hash, &cutout, sizeof(cutout));
+    }
+
+    return hash ? hash : 1;
+}
 ModelPreview::ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSampler const> bodySampler)
     : geometry(source.mainGeometry), textures(source.textures),
       background(source.previewBackground), foreground(source.previewForeground),
+      thumbnailImage(source.thumbnail ? source.thumbnail : source.icon),
       noLighting(source.descriptor.at("properties").value("gui_no_lighting", false)),
       forceCutout(source.descriptor.at("properties").value("all_cutout", false)),
+      catalogFixedRotation(field(source.descriptor.at("properties"), "disable_preview_rotation") == true),
+      catalogWidthScale(source.widthScale), catalogHeightScale(source.heightScale),
       sampler(bodySampler ? std::move(bodySampler) : std::make_shared<AnimationSampler const>(source.bodyAnimations(), geometry)),
       controllers(source.controllers,ControllerPolicy::SourcePackage) {
     evaluation.expressions.physics=std::make_shared<MolangPhysics>();
@@ -71,7 +123,8 @@ ModelPreview::ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSam
     evaluation.expressions.roaming.emplace(std::move(fields),RoamingRole::Producer,RoamingLimit::LocalOnly);
 }
 Json ModelPreview::report() const {return {{"expression_failures",evaluation.expressions.failures},{"diagnostics",evaluation.expressions.diagnostics},{"pose",AnimationSampler::report(lastPose)}};}
-PreviewPoseView ModelPreview::samplePose(std::string const& clip, double time, std::size_t texture) const {
+PreviewPoseView ModelPreview::samplePose(std::string const& clip, double time, std::size_t texture,
+    PreviewCamera const* inventoryView) const {
     auto& context = evaluation.expressions;
     context.queries["query.life_time"] = time;
     context.queries["query.anim_time"] = time;
@@ -81,14 +134,19 @@ PreviewPoseView ModelPreview::samplePose(std::string const& clip, double time, s
     entity.onGround = true;
     entity.tick = static_cast<std::int64_t>(time * 20);
     entity.renderTicks = time * 20;
+    if (inventoryView) {
+        entity.headYaw = inventoryView->headYaw;
+        entity.headPitch = inventoryView->headPitch;
+    }
     queries.bind(context, entity);
     if (!textures.empty()) context.queries["ysm.texture_name"] = textures[std::min(texture, textures.size() - 1)].name;
     HandInput input;
     input.enabled = true;
-    // Java GUI entities stop the coded main predicate and loop the chosen clip in player.cap.
+
     lastPose = controllers.samplePlayer(*sampler, "", 0, time, evaluation, input, {}, clip.empty() ? "idle" : clip, time, true);
     context.soundCues.clear();
     context.particleCues.clear();
+    lastPoseDigest = poseDigest(lastPose, context.boneVisuals);
     return {lastPose, context.boneVisuals};
 }
 using ShoulderMounts = std::array<std::optional<glm::dmat4>, 2>;
@@ -97,7 +155,8 @@ struct GeometryFaces {
     glm::dvec2 low{std::numeric_limits<double>::max()}, high{std::numeric_limits<double>::lowest()};
     void append(Json const& model, Pose const& pose, BoneVisuals const& visuals, glm::dmat4 const& transformRoot,
         TextureImage const& skin, bool cullFaces, bool forceCutout, ShoulderMounts* mounts,
-        ClientGeometry const* arms = nullptr, std::string_view carrier = {}, glm::dvec3* palm = nullptr) {
+        ClientGeometry const* arms = nullptr, std::string_view carrier = {}, glm::dvec3* palm = nullptr,
+        PreviewHandGrips* grips = nullptr) {
         auto const& bones = model.at("bones");
         std::map<std::string,Json const*> byName;std::map<std::string,glm::dmat4> transforms;std::set<std::string> visiting;
         for(auto const& b:bones)byName[b.at("name").get<std::string>()]=&b;
@@ -130,8 +189,7 @@ struct GeometryFaces {
             if(auto v=visuals.find(name);v!=visuals.end())visual=v->second;
             if(visual.alpha==0)continue;
             auto transform = world(name);
-            // A zero basis collapses every cube on this bone to a point. The
-            // preview has no previous-pose interpolation, so skip it before UVs.
+
             auto zero = glm::dvec4(0.0);
             if (transform[0] == zero && transform[1] == zero && transform[2] == zero) continue;
             auto m = transformRoot * transform;
@@ -175,7 +233,7 @@ struct GeometryFaces {
             for(auto const& cube:*cubes) {
                 bool oneSided = cullFaces && (forceCutout || signedClosedCube(cube, boneInflate)) && visual.alpha == 255 && visual.color == BoneVisual{}.color;
                 auto origin=triple(field(cube,"origin")),dimensions=triple(field(cube,"size"));
-                // The cube overrides its owning bone, including an explicit zero.
+
                 auto inflateField = cube.find("inflate");
                 double inflate = inflateField != cube.end() && inflateField->is_number()
                     ? inflateField->get<double>() : boneInflate;
@@ -198,13 +256,12 @@ struct GeometryFaces {
                         auto authored=uv.find(faceNames[layout]);
                         if(authored==uv.end()||!authored->is_object())continue;
                         auto pos=texturePair(field(*authored,"uv"));
-                        // The 2.6.5 preview samples the UV origin if the size is omitted.
+
                         auto sz=texturePair(field(*authored,"uv_size"));
                         u0=pos.x;v0=pos.y;uw=sz.x;vh=sz.y;
                     }
                     Face face;for(int i=0;i<4;++i)face.p[i]=v[indices[f][i]];
-                    // Hidden scale-zero bones have no drawable surface. Their
-                    // distant pivots must not shrink the visible character.
+
                     auto cross=glm::cross(face.p[1]-face.p[0],face.p[3]-face.p[0]);
                     if(glm::dot(cross,cross)<1.e-16 || (oneSided && cross.z >= 0))continue;
                     for(auto const& point:face.p){low=glm::min(low,glm::dvec2(point.x,point.y));high=glm::max(high,glm::dvec2(point.x,point.y));}
@@ -216,8 +273,10 @@ struct GeometryFaces {
             }
         }
         if (arms && palm) {
+
+            auto hand = carrier == "leftarm" ? locatorRules::HandSide::Left : locatorRules::HandSide::Right;
             auto side = std::string(carrier == "leftarm" ? "Left" : "Right");
-            for (auto const& joint : {side + "HandLocator", side + "Hand"}) {
+            for (auto const& joint : {std::string(locatorRules::handLocatorName(hand)), side + "Hand"}) {
                 bool found = false;
                 for (auto const& [name, source] : arms->armBones) {
                     if (source != joint || arms->armParts.at(name) != carrier) continue;
@@ -229,9 +288,23 @@ struct GeometryFaces {
                 if (found) break;
             }
         }
+        if (grips) {
+            for (std::size_t side = 0; side < grips->slots.size(); ++side) {
+                auto locator = locatorRules::handLocatorName(locatorRules::handSides[side]);
+                if (!byName.contains(std::string(locator))) continue;
+                for (auto const& [name, bone] : byName) {
+                    auto copy = locatorRules::mappedGripCopy(name, locator);
+                    if (!copy) continue;
+                    auto pivot = sourcePoint(triple(field(*bone, "pivot")));
+                    auto slot = *copy ? *copy - 1 : 0;
+                    grips->slots[side][slot] = glm::mat4(glm::translate(transformRoot * world(name), pivot));
+                }
+            }
+        }
         if (mounts) {
             for (std::size_t side = 0; side < mounts->size(); ++side) {
-                auto name = side == 0 ? "LeftShoulderLocator" : "RightShoulderLocator";
+                auto name = std::string(locatorRules::playerLocatorName(side == 0
+                    ? locatorRules::PlayerLocator::LeftShoulder : locatorRules::PlayerLocator::RightShoulder));
                 auto it = byName.find(name);
                 if (it == byName.end()) continue;
                 auto pivot = sourcePoint(triple(field(*it->second,"pivot")));
@@ -248,8 +321,7 @@ std::vector<GunArmVertex> gunArmVertices(ClientGeometry const& geometry, bool le
     glm::dvec3 palm(std::numeric_limits<double>::quiet_NaN());
     mesh.append(model, {}, {}, glm::dmat4(1), unusedSkin, false, false, nullptr,
         &geometry, left ? "leftarm" : "rightarm", &palm);
-    // A gun animates a vanilla-sized limb. Fit the source shoulder-to-palm
-    // length without stretching individual axes or changing its authored UVs.
+
     auto armPoint = [](glm::dvec3 p) { return glm::vec3(-p.x, 22.0 - p.y, p.z); };
     float sign = left ? 1.f : -1.f;
     glm::vec3 shoulder(5.f * sign, 0.f, 0.f), contact(6.f * sign, 10.f, 0.f);
@@ -276,17 +348,17 @@ std::vector<GunArmVertex> gunArmVertices(ClientGeometry const& geometry, bool le
     return result;
 }
 GeometryFaces ModelPreview::collect(std::string const& clip, double time, PreviewCamera const& view,
-    std::size_t texture, PreviewPose const* live, PreviewShoulders shoulders) const {
+    std::size_t texture, PreviewPose const* live, PreviewShoulders shoulders, PreviewHandGrips* grips) const {
     GeometryFaces geometryFrame;
     auto& [faces, low, high] = geometryFrame;
     auto const& image=*textures[std::min(texture,textures.size()-1)].uv;
     auto const& model=geometry.at("minecraft:geometry").at(0);
     auto frame = live ? PreviewPoseView{live->bones, live->visuals} : samplePose(clip, time, texture);
-    // The texture screen tilts the camera ten degrees and turns the model
-    // about its own vertical axis. Pitch stays in screen space at every yaw.
+
     auto camera = rotate({10.0 - view.pitch, 0, 0}) * rotate({0, 180.0 + view.yaw, 0});
     std::array<std::optional<glm::dmat4>, 2> mounts{};
-    geometryFrame.append(model, frame.bones, frame.visuals, camera, image, true, forceCutout, live ? &mounts : nullptr);
+    geometryFrame.append(model, frame.bones, frame.visuals, camera, image, true, forceCutout,
+        live ? &mounts : nullptr, nullptr, {}, nullptr, live ? grips : nullptr);
     auto playerLow = low, playerHigh = high;
     if (shoulders.model && shoulders.pose) {
         for (std::size_t side = 0; side < mounts.size(); ++side) {
@@ -296,7 +368,7 @@ GeometryFaces ModelPreview::collect(std::string const& clip, double time, Previe
             try {
                 geometryFrame.append(*shoulders.model, *shoulders.pose, {}, *mounts[side], *shoulders.skins[side], true, false, nullptr);
             } catch (Json::exception const&) {
-                // A malformed active resource pack must leave the player and any other shoulder intact.
+
                 faces.resize(start);
                 low = bodyLow;
                 high = bodyHigh;
@@ -308,16 +380,11 @@ GeometryFaces ModelPreview::collect(std::string const& clip, double time, Previe
     return geometryFrame;
 }
 
-PreviewMesh ModelPreview::mesh(std::string const& clip, double time, PreviewCamera const& view, std::size_t texture, PreviewPose const* live) const {
+namespace {
+template<class ProjectXY>
+PreviewMesh projectFaces(std::vector<Face> const& faces, ProjectXY projectXY, bool noLighting) {
     PreviewMesh output;
-    if (textures.empty()) return output;
-    output.skin = textures[std::min(texture, textures.size() - 1)].uv;
-    if (!live) { output.background = background; output.foreground = foreground; }
-    auto [faces, low, high] = collect(clip, time, view, texture, live, {});
-    if (faces.empty() || !std::isfinite(high.x - low.x) || !std::isfinite(high.y - low.y)) return output;
-    auto center = (high + low) * .5;
-    double scale = (1.0 - 16.0 / BodyFramePixels) * view.zoom / std::max({high.x-low.x, high.y-low.y, 1.0});
-    // Translucent fragments are blended back to front after the opaque depth pass.
+
     double nearZ = std::numeric_limits<double>::lowest(), farZ = std::numeric_limits<double>::max();
     std::vector<std::pair<double, std::size_t>> order;
     order.reserve(faces.size());
@@ -340,14 +407,14 @@ PreviewMesh ModelPreview::mesh(std::string const& clip, double time, PreviewCame
         PreviewMeshVertex quad[4];
         for (int i = 0; i < 4; ++i) {
             auto const& p = face.p[i];
-            quad[i] = {static_cast<float>(.5 + view.panX + (p.x - center.x) * scale),
-                       static_cast<float>(.5 + view.panY - (p.y - center.y) * scale),
+            auto const xy = projectXY(p);
+            quad[i] = {static_cast<float>(xy.x), static_cast<float>(xy.y),
                        nearZ == farZ ? .5f : static_cast<float>((nearZ - p.z) / (nearZ - farZ)),
                        static_cast<float>(face.uv[i].x / face.tw), static_cast<float>(face.uv[i].y / face.th), color};
         }
         for (int i : {1, 2}) {
             auto a = quad[0], b = quad[i], c = quad[i+1];
-            // Front-facing UI triangles use the same winding as the menu rectangles.
+
             auto cross = (b.x-a.x)*(c.y-a.y) - (c.x-a.x)*(b.y-a.y);
             if (!std::isfinite(cross) || cross == 0) continue;
             if (cross > 0) std::swap(b,c);
@@ -356,14 +423,167 @@ PreviewMesh ModelPreview::mesh(std::string const& clip, double time, PreviewCame
     }
     return output;
 }
+
+PreviewMesh projectMesh(GeometryFaces const& frame, PreviewCamera const& view,
+    double frameAspect, double fill, bool noLighting) {
+    auto const& low = frame.low;
+    auto const& high = frame.high;
+    if (frame.faces.empty() || !std::isfinite(high.x - low.x) || !std::isfinite(high.y - low.y)) return {};
+    auto center = (high + low) * .5;
+    double scale = fill * view.zoom / std::max({high.y - low.y, (high.x - low.x) / frameAspect, 1.0});
+    return projectFaces(frame.faces, [&](glm::dvec3 const& p) {
+        return glm::dvec2(.5 + view.panX + (p.x - center.x) * (scale / frameAspect),
+                         .5 + view.panY - (p.y - center.y) * scale);
+    }, noLighting);
+}
+}
+PreviewMesh ModelPreview::mesh(std::string const& clip, double time, PreviewCamera const& view, std::size_t texture, PreviewPose const* live) const {
+    PreviewMesh output;
+    if (textures.empty()) return output;
+    output.skin = textures[std::min(texture, textures.size() - 1)].uv;
+    if (!live) { output.background = background; output.foreground = foreground; }
+    auto geometryFrame = collect(clip, time, view, texture, live, {});
+    auto vertices = projectMesh(geometryFrame, view, 1.0, 1.0 - 16.0 / BodyFramePixels, noLighting);
+    output.vertices = std::move(vertices.vertices);
+    return output;
+}
+PreviewMesh ModelPreview::meshInFrame(std::string const& clip, double time, PreviewCamera const& view,
+    std::size_t texture, float frameAspect, PreviewPose const* live) const {
+    PreviewMesh output;
+    if (textures.empty()) return output;
+    output.skin = textures[std::min(texture, textures.size() - 1)].uv;
+    if (!live) { output.background = background; output.foreground = foreground; }
+    auto geometryFrame = collect(clip, time, view, texture, live, {});
+    auto vertices = projectMesh(geometryFrame, view, frameAspect > 0 ? frameAspect : 1.0, FrameFill, noLighting);
+    output.vertices = std::move(vertices.vertices);
+    return output;
+}
+GeometryFaces ModelPreview::collectLibrary(std::string const& clip, double time, PreviewCamera const& view,
+    TextureImage const& skin, std::size_t texture) const {
+    auto pose = samplePose(clip, time, texture, &view);
+
+    auto root = glm::scale(glm::dmat4(1), glm::dvec3(-1)) * rotate({view.pitch, 0, 0}) * rotate({0, view.yaw, 0});
+    root = glm::translate(root, glm::dvec3(0, ui::javaLibraryModelLiftBlocks * ui::javaLibraryModelUnitsPerBlock, 0));
+    root = glm::scale(root, glm::dvec3(catalogWidthScale, catalogHeightScale, catalogWidthScale));
+    GeometryFaces frame;
+    frame.append(geometry.at("minecraft:geometry").at(0), pose.bones, pose.visuals, root, skin, false, forceCutout, nullptr);
+    return frame;
+}
+
+PreviewMesh ModelPreview::meshInLibrary(std::string const& clip, double time, PreviewCamera const& view,
+    std::size_t texture) const {
+    if (textures.empty()) return {};
+    auto skin = textures[std::min(texture, textures.size() - 1)].uv;
+    if (!skin) return {};
+    auto frame = collectLibrary(clip, time, view, *skin, texture);
+    auto mesh = projectFaces(frame.faces, [&](glm::dvec3 const& p) { return ui::javaLibraryProject(view, p); }, noLighting);
+    mesh.skin = std::move(skin);
+    return mesh;
+}
+
+PreviewMesh ModelPreview::meshInCatalogCard(std::size_t texture, PreviewPose const& pose) const {
+    if (textures.empty()) return {};
+    auto skin = textures[std::min(texture, textures.size() - 1)].uv;
+    if (!skin) return {};
+    namespace card = ui::catalogProjection;
+    bool const fixed = catalogFixedRotation;
+
+    constexpr double liftBlocks = 0.01;
+    auto root = rotate({card::pitch(fixed), 0, 0}) * rotate({0, 180.0 - card::bodyYaw(fixed), 0});
+    root = glm::translate(root, glm::dvec3(0, liftBlocks * card::modelUnitsPerBlock, 0));
+    root = glm::scale(root, glm::dvec3(catalogWidthScale, catalogHeightScale, catalogWidthScale));
+
+    root = glm::scale(glm::dmat4(1), glm::dvec3(-1)) * root;
+    GeometryFaces geometryFrame;
+    geometryFrame.append(geometry.at("minecraft:geometry").at(0), pose.bones, pose.visuals,
+        root, *skin, false, forceCutout, nullptr);
+    constexpr double pixelsPerUnit = card::pixelsPerBlock / card::modelUnitsPerBlock;
+
+    auto result = projectFaces(geometryFrame.faces, [&](glm::dvec3 const& p) {
+        return glm::dvec2((card::anchorX + p.x * pixelsPerUnit) / card::cardWidth,
+                         (card::anchorY + card::yOffset(fixed) + p.y * pixelsPerUnit) / card::clipHeight);
+    }, noLighting);
+    result.skin = std::move(skin);
+    return result;
+}
+namespace {
+void projectHandGrips(PreviewHandGrips& grips, double scale, glm::dvec2 center,
+    int size, PreviewCamera const& view) {
+    auto const ratio = scale / size;
+    double const panRatio = static_cast<double>(ModelPreview::BodyFramePixels) / size;
+    auto projection = glm::translate(glm::dmat4(1), glm::dvec3(
+        .5 + panRatio * view.panX - center.x * ratio,
+        .5 + panRatio * view.panY + center.y * ratio, 0));
+    projection = glm::scale(projection, glm::dvec3(ratio, -ratio, ratio));
+    for (auto& hand : grips.slots)
+        for (auto& grip : hand)
+            if (grip) *grip = glm::mat4(projection * glm::dmat4(*grip));
+}
+
+void rasterizeFaces(TextureImage& result, std::vector<Face> const& faces, auto projectXY, bool noLighting) {
+    int const width = static_cast<int>(result.width), height = static_cast<int>(result.height);
+    std::vector<double> depth(result.width * result.height, std::numeric_limits<double>::lowest());
+    for (auto const& face : faces) for (int tri = 0; tri < 2; ++tri) {
+        auto const& image = *face.image;
+        double tw = face.tw, th = face.th;
+        int ids[3] = {0, tri ? 2 : 1, tri ? 3 : 2}; glm::dvec3 p[3]; glm::dvec2 uv[3];
+        for (int i = 0; i < 3; ++i) {
+            auto const& source = face.p[ids[i]];
+            auto const xy = projectXY(source);
+            p[i] = {xy.x, xy.y, source.z};
+            uv[i] = face.uv[ids[i]];
+        }
+        double area = (p[1].x-p[0].x)*(p[2].y-p[0].y)-(p[1].y-p[0].y)*(p[2].x-p[0].x);
+        if (std::abs(area) < .000001) continue;
+
+        auto minX = static_cast<int>(std::clamp(std::floor(std::min({p[0].x,p[1].x,p[2].x})), 0., double(width)));
+        auto maxX = static_cast<int>(std::clamp(std::ceil(std::max({p[0].x,p[1].x,p[2].x})), -1., double(width - 1)));
+        auto minY = static_cast<int>(std::clamp(std::floor(std::min({p[0].y,p[1].y,p[2].y})), 0., double(height)));
+        auto maxY = static_cast<int>(std::clamp(std::ceil(std::max({p[0].y,p[1].y,p[2].y})), -1., double(height - 1)));
+        for (int y = minY; y <= maxY; ++y) for (int x = minX; x <= maxX; ++x) {
+            double b = ((x+.5-p[0].x)*(p[2].y-p[0].y)-(y+.5-p[0].y)*(p[2].x-p[0].x))/area;
+            double c = ((p[1].x-p[0].x)*(y+.5-p[0].y)-(p[1].y-p[0].y)*(x+.5-p[0].x))/area, a = 1-b-c;
+            if (a<0 || b<0 || c<0) continue;
+            double z = a*p[0].z + b*p[1].z + c*p[2].z;
+            auto pixel = y*width+x;
+            if (z < depth[pixel]) continue;
+            auto t = uv[0]+b*(uv[1]-uv[0])+c*(uv[2]-uv[0]);
+            int tx = std::clamp(static_cast<int>(t.x/tw*image.width), 0, static_cast<int>(image.width)-1);
+            int ty = std::clamp(static_cast<int>(t.y/th*image.height), 0, static_cast<int>(image.height)-1);
+            auto offset = (ty*image.width+tx)*4;
+            if (image.rgba[offset+3] < 32) continue;
+            depth[pixel] = z;
+            for (int k = 0; k < 3; ++k)
+                result.rgba[pixel*4+k] = static_cast<unsigned char>(image.rgba[offset+k]*(noLighting ? 1.0 : face.light)*face.visual.color[k]/255);
+            result.rgba[pixel*4+3] = static_cast<unsigned char>(image.rgba[offset+3]*face.visual.alpha/255);
+        }
+    }
+}
+}
+
+TextureImage ModelPreview::renderInLibrary(std::string const& clip, double time, PreviewCamera const& view,
+    std::size_t texture, unsigned width, unsigned height) const {
+    TextureImage result{"", width, height, {}, std::vector<unsigned char>(std::size_t(width) * height * 4), "rgba"};
+    if (!width || !height || textures.empty()) return result;
+    auto const& skin = textures[std::min(texture, textures.size() - 1)].uv;
+    if (!skin) return result;
+    auto frame = collectLibrary(clip, time, view, *skin, texture);
+    rasterizeFaces(result, frame.faces, [&](glm::dvec3 const& p) {
+        return ui::javaLibraryProject(view, p) * glm::dvec2(width, height);
+    }, noLighting);
+    return result;
+}
+
 TextureImage ModelPreview::render(std::string clip,double time,PreviewCamera const& view,std::size_t texture,
-    bool decorations, PreviewPose const* live, PreviewShoulders shoulders) const {
-    // Leave the player's existing HUD framing intact when an attachment extends above it.
+    bool decorations, PreviewPose const* live, PreviewShoulders shoulders, PreviewHandGrips* grips) const {
+    if (grips) *grips = {};
+    PreviewHandGrips bodyGrips;
+
     bool perched = live && (shoulders.skins[0] || shoulders.skins[1]);
     int size = BodyFramePixels + (perched ? BodyFramePixels / 2 : 0);
     TextureImage result;result.width=size;result.height=size;result.rgba.resize(size*size*4);result.format="rgba";
     if(textures.empty())return result;
-    auto [faces, low, high] = collect(clip, time, view, texture, live, shoulders);
+    auto [faces, low, high] = collect(clip, time, view, texture, live, shoulders, grips ? &bodyGrips : nullptr);
     auto finish = [&]() -> TextureImage {
         if (decorations && background) {
             auto model = std::move(result.rgba);
@@ -378,25 +598,14 @@ TextureImage ModelPreview::render(std::string clip,double time,PreviewCamera con
     };
     if(faces.empty()||!std::isfinite(high.x-low.x)||!std::isfinite(high.y-low.y))return finish();
     double scale=(BodyFramePixels-16)/std::max({high.x-low.x,high.y-low.y,1.0})*view.zoom;auto center=(high+low)*.5;
-    std::vector<double> depth(size*size,std::numeric_limits<double>::lowest());
-    for(auto const& face:faces)for(int tri=0;tri<2;++tri) {
-        auto const& image = *face.image;
-        double tw = face.tw, th = face.th;
-        int ids[3]={0,tri?2:1,tri?3:2};glm::dvec3 p[3];glm::dvec2 uv[3];
-        for(int i=0;i<3;++i){auto source=face.p[ids[i]];p[i]={(source.x-center.x)*scale+size*.5+BodyFramePixels*view.panX,
-            size*.5+BodyFramePixels*view.panY-(source.y-center.y)*scale,source.z};uv[i]=face.uv[ids[i]];}
-        double area=(p[1].x-p[0].x)*(p[2].y-p[0].y)-(p[1].y-p[0].y)*(p[2].x-p[0].x);if(std::abs(area)<.000001)continue;
-        int minx=std::max(0,static_cast<int>(std::floor(std::min({p[0].x,p[1].x,p[2].x})))),maxx=std::min(size-1,static_cast<int>(std::ceil(std::max({p[0].x,p[1].x,p[2].x}))));
-        int miny=std::max(0,static_cast<int>(std::floor(std::min({p[0].y,p[1].y,p[2].y})))),maxy=std::min(size-1,static_cast<int>(std::ceil(std::max({p[0].y,p[1].y,p[2].y}))));
-        for(int y=miny;y<=maxy;++y)for(int x=minx;x<=maxx;++x) {
-            double b=((x+.5-p[0].x)*(p[2].y-p[0].y)-(y+.5-p[0].y)*(p[2].x-p[0].x))/area;
-            double c=((p[1].x-p[0].x)*(y+.5-p[0].y)-(p[1].y-p[0].y)*(x+.5-p[0].x))/area;double a=1-b-c;
-            if(a<0||b<0||c<0)continue;double z=a*p[0].z+b*p[1].z+c*p[2].z;auto pixel=y*size+x;if(z<depth[pixel])continue;
-            auto t=uv[0]+b*(uv[1]-uv[0])+c*(uv[2]-uv[0]);int tx=std::clamp(static_cast<int>(t.x/tw*image.width),0,static_cast<int>(image.width)-1),ty=std::clamp(static_cast<int>(t.y/th*image.height),0,static_cast<int>(image.height)-1);
-            auto offset=(ty*image.width+tx)*4;if(image.rgba[offset+3]<32)continue;
-            depth[pixel]=z;for(int k=0;k<3;++k)result.rgba[pixel*4+k]=static_cast<unsigned char>(image.rgba[offset+k]*(noLighting ? 1.0 : face.light)*face.visual.color[k]/255);result.rgba[pixel*4+3]=static_cast<unsigned char>(image.rgba[offset+3]*face.visual.alpha/255);
-        }
+    if (grips) {
+        projectHandGrips(bodyGrips, scale, center, size, view);
+        *grips = std::move(bodyGrips);
     }
+    rasterizeFaces(result, faces, [&](glm::dvec3 const& p) {
+        return glm::dvec2((p.x-center.x)*scale+size*.5+BodyFramePixels*view.panX,
+            size*.5+BodyFramePixels*view.panY-(p.y-center.y)*scale);
+    }, noLighting);
     return finish();
 }
 }

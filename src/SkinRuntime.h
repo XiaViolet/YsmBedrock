@@ -17,8 +17,7 @@ class ActorResourceDefinition;
 namespace mce { class TextureGroup; struct Image; }
 namespace ysm {
 class NativeTextureUpload;
-// One immutable model variant. The room's warm model cache keeps only weak
-// references to native resources once the last visible owner releases them.
+
 class SkinTextureResources {
     friend class SkinRuntime;
     ModelTexture variant;
@@ -45,8 +44,7 @@ class SkinRuntime {
     std::atomic<std::shared_ptr<TextureBindingState>> textureBinding;
     bool active = false;
 public:
-    // Pure CPU preparation. Published once, only after the caller revalidates
-    // the actor, world session and selection. Native skin/GPU calls stay in apply.
+
     struct PreparedData {
         std::string owner;
         std::string key;
@@ -57,6 +55,8 @@ public:
     };
     using Prepared = std::unique_ptr<PreparedData>;
     static Prepared prepare(ModelPack const& pack, std::string_view owner, std::string const& geometry);
+
+    static std::string_view playerSkinReadiness(IClientInstance& client, Player& player);
     SkinRuntime();
     ~SkinRuntime();
     void apply(IClientInstance& client, Player& player, ModelPack const& pack, std::string_view owner = {},

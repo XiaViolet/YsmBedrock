@@ -12,8 +12,7 @@
 #include <vector>
 
 namespace ysm {
-// Compare both ownership and the aliased pointer. This permits native geometry
-// registration to validate a palette without taking a strong lease per mesh.
+
 template<class T>
 class RenderResourceIdentity {
     std::weak_ptr<T> owner;
@@ -27,7 +26,6 @@ public:
     bool expired() const { return owner.expired(); }
 };
 
-// Entity-owned attributes. They affect this bone's surface, never its children.
 struct BoneVisual {
     std::array<int, 3> color{255, 255, 255};
     int alpha = 255;
@@ -35,16 +33,13 @@ struct BoneVisual {
     bool cutout = false;
     bool operator==(BoneVisual const&) const = default;
 };
-// The opaque eye layer needs depth from a matching cutout draw. Glint,
-// damage overlays, custom alpha and tint keep their native materials.
+
 inline bool supportsArkeGlowLayer(BoneVisual const& v, std::string_view material) {
     auto base = material.substr(0, material.find('.'));
     return v.glow == 15 && v.alpha == 255 && v.color == BoneVisual{}.color
         && (base == "entity_alphatest" || base == "entity_alphatest_one_sided");
 }
-// A cloned native mesh has no stable address in the preparation cache.
-// The caller already established the draw owner. Require every non-null
-// palette slot to belong to it and at least one YSM-generated part name.
+
 template<class Parts, class Resolve>
 bool resolveOwnedPalette(Parts const& parts, std::span<BoneVisual> result, Resolve&& resolve) {
     bool recognized = false;
@@ -69,8 +64,7 @@ struct BoneDrawPlan {
 };
 std::optional<BoneVisual> uniformBoneVisual(std::span<BoneVisual const> visuals);
 BoneDrawPlan planBoneDraws(std::span<BoneVisual const> visuals);
-// The renderer supplies a predicate only for rigid skinning palettes whose
-// current and previous transforms both collapse the bone to a point.
+
 template <class Collapsed>
 std::size_t omitCollapsedMaterialPasses(BoneDrawPlan& plan, std::span<BoneVisual const> visuals, Collapsed collapsed) {
     if (plan.uniform || plan.groups.empty()) return 0;
@@ -78,8 +72,7 @@ std::size_t omitCollapsedMaterialPasses(BoneDrawPlan& plan, std::span<BoneVisual
         return std::all_of(group.bones.begin(), group.bones.end(), collapsed);
     });
     if (plan.groups.size() == 1) {
-        // Zero-alpha geometry has no pass in the original plan. A full
-        // palette would expose it if it can still cover any pixels.
+
         for (std::size_t i = 0; i < visuals.size(); ++i)
             if (visuals[i].alpha == 0 && !collapsed(i)) return omitted;
         plan.uniform = plan.groups.front().visual;
@@ -88,8 +81,6 @@ std::size_t omitCollapsedMaterialPasses(BoneDrawPlan& plan, std::span<BoneVisual
     return omitted;
 }
 
-// A native skinned draw typically uses a small palette. Collect its index masks
-// on the stack and materialize index lists only for passes that need masking.
 template <class Collapsed>
 BoneDrawPlan planMixedRigidDraws(std::span<BoneVisual const> visuals, Collapsed collapsed, std::size_t& omitted) {
     auto generalPlan = [&] {
@@ -126,8 +117,7 @@ BoneDrawPlan planMixedRigidDraws(std::span<BoneVisual const> visuals, Collapsed 
     omitted = used - visible;
     if (!visible) return {};
     if (visible == 1) {
-        // A surviving material can draw the entire palette only if the
-        // zero-alpha bones cannot cover pixels in either interpolated pose.
+
         bool needsMask = false;
         for (std::size_t i = 0; i < visuals.size() && !needsMask; ++i)
             needsMask = visuals[i].alpha == 0 && !collapsed(i);
@@ -146,7 +136,5 @@ BoneDrawPlan planMixedRigidDraws(std::span<BoneVisual const> visuals, Collapsed 
     return plan;
 }
 
-// A collapsed affine transform has three zero basis columns and a valid
-// homogeneous translation. An unpopulated palette entry is not evidence of collapse.
 bool collapsedSkinMatrix(std::span<float const, 16> matrix);
 }

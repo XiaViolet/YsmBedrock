@@ -1,7 +1,9 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,10 +15,15 @@ std::string_view javaEntityId(std::string_view bedrockId, int boatVariant = -1);
 bool hasJavaBlockTag(std::string_view bedrockId, std::string_view tag);
 bool hasJavaBiomeTag(std::string_view bedrockId, std::string_view tag);
 std::string canonicalRegistryId(std::string_view id);
-std::string javaItemCategory(std::string_view nativeCategory, std::vector<std::string> const& tags);
 
-// Java's client-player ElytraModel state, retained across model changes.
-// advance() corresponds to one rendered equipped wing layer, not one game tick.
+inline bool hasJavaItemTag(std::span<std::string const> tags, std::string_view filter) {
+    auto wanted = canonicalRegistryId(filter);
+    if (wanted.empty()) return false;
+    return std::ranges::any_of(tags, [&](std::string const& value) {
+        return canonicalRegistryId(value) == wanted;
+    });
+}
+
 class JavaElytraPose {
     float roll = 0;
 public:

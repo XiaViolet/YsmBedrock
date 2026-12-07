@@ -19,8 +19,7 @@ struct RoomView {
     std::uint64_t uploadRate{}, downloadRate{}, rateLimit{};
     RoomPeerRates peerRates;
 };
-// The client tick owns transport I/O. The serial worker owns the protocol,
-// authorization and disk cache. Only copied values cross this boundary.
+
 class NativeRoomSync {
     struct Impl;
     std::unique_ptr<Impl> impl;

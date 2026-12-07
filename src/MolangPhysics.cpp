@@ -8,13 +8,11 @@
 #include <stdexcept>
 
 namespace ysm {
-// C++ adaptation of the pinned YSM FirstOrder, SecondOrder (MicroCraft),
-// PhysicsManager and ModelBuiltins.physics, under Apache-2.0.
+
 void MolangPhysics::advance(double seconds, bool stabilizeFirstOrder) {
     auto ticks = static_cast<float>(seconds * 20);
     validClock = std::isfinite(ticks) && seconds >= 0;
-    // Keep the host's wider animation clock usable. An unrepresentable F32
-    // physics clock fails only a program that actually reads physics.
+
     if (!validClock) return;
     if (lastTicks <= 0) { lastTicks = ticks; return; }
     if (ticks <= lastTicks) return;
@@ -25,10 +23,7 @@ void MolangPhysics::advance(double seconds, bool stabilizeFirstOrder) {
         state.failure.clear();
         if (state.first) {
             float alpha = delta / state.a;
-            // The legacy rig may pick a response shorter than a skipped
-            // render interval. Euler becomes unstable at delta/response >= 2.
-            // A step of one response reaches the held input. Any remaining
-            // time at that input keeps the same value.
+
             if (stabilizeFirstOrder && state.a > 0 && (alpha >= 2 || !std::isfinite(state.value))) {
                 state.value = state.input;
                 continue;
@@ -38,8 +33,7 @@ void MolangPhysics::advance(double seconds, bool stabilizeFirstOrder) {
         }
         float frequency = std::clamp(state.a, 0.0f, 5.0f), damping = std::clamp(state.b, 0.0f, 1.0f);
         if (frequency == 0) {
-            // Java produces a NaN step count, casts it to zero and retains
-            // the simulation, while still recording the current input.
+
             state.inputFunction = state.input;
             continue;
         }
@@ -49,8 +43,7 @@ void MolangPhysics::advance(double seconds, bool stabilizeFirstOrder) {
         float k3 = state.c * damping / 2 / pi / frequency;
         float maximum = static_cast<float>(std::sqrt(4 * k2 + k1 * k1)) - k1;
         auto cycles = std::ceil(static_cast<double>(delta / maximum));
-        // Java's float NaN -> int cast yields zero. Tiny nonzero frequencies
-        // can likewise overflow intermediate coefficients without advancing.
+
         if (std::isnan(cycles) || cycles <= 0) { state.inputFunction = state.input; continue; }
         if (!std::isfinite(cycles) || cycles > 10000 || cycles > budget) {
             state.failure = "Physics step budget exceeded";
@@ -86,12 +79,11 @@ double MolangPhysics::evaluate(bool first, std::span<MolangValue const> args) {
             throw std::runtime_error("Physics name budget exceeded");
         states.emplace(name, State{first, values[0], values[1], values[2], values[3]});
         nameBytes += name.size();
-        // Source creation returns the input, while its simulation starts at 0.
+
         return values[0];
     }
     auto& state = found->second;
-    // First creation fixes the dynamics type for a shared name. Every read,
-    // including a repeated one, updates arguments for the next owner step.
+
     state.input = values[0]; state.a = values[1]; state.b = values[2]; state.c = values[3];
     if (!state.failure.empty()) throw std::runtime_error(state.failure);
     if (!std::isfinite(state.value)) throw std::runtime_error("Non-finite physics state: " + name);

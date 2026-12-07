@@ -4,7 +4,7 @@
 #include <memory>
 
 namespace ysm {
-// A playing or pending voice owns a ticket. Queued work with no voices is discarded.
+
 struct AudioTicket {
     enum Status { Waiting, Ready, Failed };
     std::atomic<Status> status{Waiting};

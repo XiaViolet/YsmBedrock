@@ -12,8 +12,7 @@
 #include <stdexcept>
 
 namespace ysm {
-// uploadTexture(ImageBuffer) describes each upload as a color image. Publish the
-// actual layer kinds on our color texture before native consumers inspect its set.
+
 void describePbrLayers(BedrockTexture& base, NativeTextureSet const& source) {
     using Layer = cg::TextureSetLayerType;
     auto imageDescription = [](std::shared_ptr<BedrockTextureData> const& map) -> cg::ImageDescription const* {
@@ -86,8 +85,7 @@ std::shared_ptr<NativeTextureUpload> NativeTextureUpload::create(std::shared_ptr
 }
 std::shared_ptr<NativeTextureUpload> NativeTextureUpload::createSkin(std::shared_ptr<mce::TextureGroup> const& group,
     ModelTexture const& texture, PbrEncoding encoding) {
-    // Separate generations can overlap during a reload or a failed apply.
-    // Their destructors must never unload one another's locations.
+
     static std::atomic_uint64_t serial{};
     return uploadAt(group, texture, encoding, "textures/ysm_bedrock/ysm.client.shared_" + std::to_string(++serial));
 }
@@ -121,7 +119,7 @@ bool NativeTextureUpload::residentIn(std::shared_ptr<mce::TextureGroup> const& g
             && group->getTexture(location, false, std::nullopt, Layer::Color).mClientTexture == handle;
     };
     auto const& set = impl->textures;
-    // Normal and MER are uploaded at separate resource locations as data images.
+
     if ((set.normal && !live(set.normal)) || (set.material && !live(set.material)) || !live(set.color)) return false;
     auto const& info = *set.color->mTextureSetDescription->mLayerInfo;
     auto has = [&](Layer layer) { return std::ranges::any_of(info, [&](auto const& i){ return i.mLayerType == layer; }); };

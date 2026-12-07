@@ -1,5 +1,6 @@
 #include "Localization.h"
 #include "NativeRoomSync.h"
+#include "ModPaths.h"
 #include "RoomAssets.h"
 #include <chrono>
 #include <condition_variable>
@@ -22,7 +23,7 @@ struct Settings {
     std::vector<std::string> shares;
 };
 Settings settings(fs::path const& root) {
-    auto file = root / "room-sync.json";
+    auto file = paths::config(root) / "room-sync.json";
     Json defaults{{"auto_receive_current",true},{"shared_only",false},{"denied_content_keys",Json::array()},
         {"shared_models",Json::array()},{"bytes_per_second",RoomRules::defaultBytesPerSecond},{"cache_mib",512}};
     if (!fs::exists(file)) {
@@ -109,8 +110,7 @@ struct NativeRoomSync::Impl {
             std::unique_lock lock(mutex);
             auto hasWork=[&]{return stop.stop_requested() || generation!=live || !input.empty() || !commands.empty() || !shots.empty() || local.has_value();};
             if(endpoints.empty() && publications.empty() && verifications.empty()){
-                 
-                 
+
                 wake.wait(lock,hasWork);
             }else{
                 wake.wait_for(lock,std::chrono::milliseconds(25),hasWork);
@@ -124,7 +124,7 @@ struct NativeRoomSync::Impl {
             std::deque<Shot> newShots;newShots.swap(shots);
             auto state=std::exchange(local,{});
             bool haveEndpoints=!endpoints.empty();
-             
+
             auto congested=outgoingBytes>maxBacklog-(256u<<10) || output.size()>440;
             lock.unlock();
             try {
@@ -219,7 +219,7 @@ struct NativeRoomSync::Impl {
                         room->setRules(rules);activeRules=std::move(rules);
                     }
                     else if(task=="cycle-rate" || (next==RoomRole::Host && (task=="toggle-auto" || task.starts_with("deny:") || task.starts_with("allow:")))){
-                        auto path=root/"room-sync.json";
+                        auto path=paths::config(root)/"room-sync.json";
                         if(fs::file_size(path)>65536)throw std::runtime_error("Room settings are too large");
                         auto config=Json::parse(std::ifstream(path));
                         if(task=="cycle-rate"){
@@ -262,7 +262,7 @@ struct NativeRoomSync::Impl {
                         }else if(!current && pendingSource.empty() && !std::ranges::any_of(publications,[&](auto const& job){
                             return job.worn && job.generation==live && job.revision==sourceRevision;
                         })){
-                             
+
                             source.clear();message=gameText("正在重新准备上传文件", "Preparing file for upload again");
                         }
                     }
@@ -275,7 +275,7 @@ struct NativeRoomSync::Impl {
                         if(split!=std::string::npos)room->acceptOffer(task.substr(6,split-6),task.substr(split+1));
                     }
                 }
-                 
+
                 if(!haveEndpoints){
                     if(!source.empty() || current){
                         source.clear();key.clear();current.reset();pendingSource.clear();++sourceRevision;
@@ -305,8 +305,7 @@ struct NativeRoomSync::Impl {
                     nextRates=Clock::now()+std::chrono::seconds(1);
                 }
                 if(!congested) batch=room->tick(ms);
-                 
-                 
+
                 auto running=std::count_if(verifications.begin(),verifications.end(),[](auto const& job){return job.task.valid();});
                 VerifyJob* best=nullptr;
                 for(auto& job:verifications){
@@ -399,12 +398,10 @@ NativeRoomSync::NativeRoomSync():impl(std::make_unique<Impl>()){}
 NativeRoomSync::~NativeRoomSync(){stop();}
 void NativeRoomSync::start(fs::path const& root){
     stop();
-     
-     
-     
+
     impl->root=fs::canonical(root);
     fs::create_directories(impl->root/"room-share");
-    if(!fs::exists(impl->root/"room-sync.json"))settings(impl->root);
+    if(!fs::exists(paths::config(impl->root)/"room-sync.json"))settings(impl->root);
     if(!impl->wire.start())return;
     impl->worker=std::jthread([this](std::stop_token stop){impl->run(stop);});
 }

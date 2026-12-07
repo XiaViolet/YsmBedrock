@@ -17,8 +17,7 @@ struct NamedKey {
     char const* token;
     char const* name;
 };
-// Tokens that are not a single letter or digit. "+" stays out: it is the
-// modifier separator, so a chord could not express that key unambiguously.
+
 inline constexpr NamedKey kNamedKeys[] = {
     {8, "backspace", "Backspace"}, {9, "tab", "Tab"}, {13, "enter", "Enter"}, {27, "esc", "Esc"},
     {32, "space", "Space"}, {33, "pageup", "Page Up"}, {34, "pagedown", "Page Down"}, {35, "end", "End"},
@@ -31,15 +30,12 @@ inline bool digit(char c) { return c >= '0' && c <= '9'; }
 inline char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 }
 
-// One key assignment: a Windows virtual-key code plus the modifiers that must
-// be held. ui-settings.json stores it as "alt+shift+f"; an empty value leaves
-// the action unbound.
 struct KeyChord {
     int key = 0;
     bool alt = false, control = false, shift = false;
     bool empty() const { return key == 0; }
     bool operator==(KeyChord const&) const = default;
-    // A captured chord travels through UiCommand as a key code plus these bits.
+
     unsigned modifiers() const { return (alt ? 4u : 0u) | (control ? 2u : 0u) | (shift ? 1u : 0u); }
     static KeyChord captured(int code, unsigned modifiers) {
         return {code, (modifiers & 4u) != 0, (modifiers & 2u) != 0, (modifiers & 1u) != 0};
@@ -47,13 +43,12 @@ struct KeyChord {
     static bool modifierKey(int code) {
         return code == 16 || code == 17 || code == 18 || (code >= 160 && code <= 165) || code == 0x5B || code == 0x5C;
     }
-    // Shift is an optional extra so sneaking never blocks a menu key; the other
-    // modifiers must match exactly, which keeps plain keys out of Ctrl/Alt combos.
+
     bool matches(int code, bool altDown, bool controlDown, bool shiftDown) const {
         if (key != code || alt != altDown || control != controlDown) return false;
         return !shift || shiftDown;
     }
-    // Round-trip token for ui-settings.json, and the display form for the menu.
+
     static std::string token(int code) {
         if (code >= 'A' && code <= 'Z') return std::string(1, keybind::lower(static_cast<char>(code)));
         if (code >= '0' && code <= '9') return std::string(1, static_cast<char>(code));
@@ -140,8 +135,6 @@ struct KeyChord {
     }
 };
 
-// Consume ordered game input events. Reading Windows' asynchronous key state
-// here races quick press/release pairs that are already queued by the game.
 class KeyBindings {
     std::array<bool, 256> held{};
     mutable std::mutex mutex;
@@ -171,7 +164,7 @@ public:
         default: return -1;
         }
     }
-    // Defaults keep the shipped Alt+Y / Z shortcuts working when a setting is missing.
+
     static KeyChord defaultChord(KeyAction action) {
         return action == KeyAction::ModelMenu ? KeyChord{'Y', true, false, false} : KeyChord{'Z', false, false, false};
     }
@@ -200,12 +193,12 @@ public:
         auto previous = held[key];
         held[key] = down;
         if (!down || previous) return KeyAction::None;
-        // The Windows key opens the start menu; never claim chords pressed with it.
+
         if (held[0x5B] || held[0x5C]) return KeyAction::None;
         bool alt = altHeld(), control = controlHeld(), shift = shiftHeld();
         bool menuMatches = !menu.empty() && menu.matches(key, alt, control, shift);
         bool wheelMatches = !roulette.empty() && roulette.matches(key, alt, control, shift);
-        // A deliberate Shift binding takes priority over the sneak-friendly fallback.
+
         if (wheelMatches && (!menuMatches || (roulette.shift && !menu.shift))) return KeyAction::Roulette;
         if (menuMatches) return KeyAction::ModelMenu;
         return KeyAction::None;

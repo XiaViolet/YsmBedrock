@@ -1,5 +1,6 @@
 #include "ModelAudio.h"
 #include "DeferredModelAudio.h"
+#include "mod/SilentFallback.h"
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -17,6 +18,7 @@
 namespace ysm {
 std::optional<GameSound> resolveGameSound(std::string_view selector) {
     auto colon = selector.find(':');
+
     if (colon == std::string_view::npos) return {};
     auto space = selector.substr(0, colon);
     auto name = selector.substr(colon + 1);
@@ -26,7 +28,10 @@ std::optional<GameSound> resolveGameSound(std::string_view selector) {
                 || c == '_' || c == '-' || c == '.' || (path && c == '/');
         });
     };
-    if (name.empty() || !valid(space, false) || !valid(name, true)) return {};
+    if (name.empty() || !valid(space, false) || !valid(name, true)) {
+        silentfallback::invalidInput("动画音效选择器的命名空间或名称字符非法");
+        return {};
+    }
     if (!space.empty() && space != "minecraft") return GameSound{std::string(selector)};
     struct Mapping { std::string_view java, bedrock; float pitch; };
     static constexpr Mapping mappings[]{
@@ -82,11 +87,16 @@ unsigned opusFrames(Bytes packet) {
 }
 
 std::optional<AudioInfo> inspectAudio(Bytes bytes) {
+
     if (bytes.size() < 27 || !starts(bytes, "OggS") || bytes[4] || (bytes[5] & ~7)) return {};
     std::size_t firstBody = 27u + bytes[26];
-    if (firstBody > bytes.size()) return {};
+    if (firstBody > bytes.size()) {
+        silentfallback::corruptData(std::string("Ogg 首页段表超出数据范围（文件被截断），size=") + std::to_string(bytes.size()));
+        return {};
+    }
     AudioInfo info;
     info.opus = starts(bytes.subspan(firstBody), "OpusHead");
+
     if (!info.opus && !starts(bytes.subspan(firstBody), "\1vorbis")) return {};
     auto serial = little(bytes, 14, 4);
     std::uint32_t sequence = 0;
@@ -246,7 +256,10 @@ struct DeferredModelAudio::Worker {
 DeferredModelAudio::DeferredModelAudio() : worker(std::make_unique<Worker>()) {}
 DeferredModelAudio::~DeferredModelAudio() = default;
 std::shared_ptr<AudioTicket> DeferredModelAudio::request(std::shared_ptr<ModelAudio const> const& clip) {
-    if (!clip || !clip->readEncoded) return {};
+    if (!clip || !clip->readEncoded) {
+        silentfallback::invalidInput("DeferredModelAudio::request 收到空音频或没有按需读取器");
+        return {};
+    }
     auto& w = *worker;
     std::lock_guard lock(w.mutex);
     std::erase_if(w.live, [](auto const& e){ return e.second.ticket.expired(); });
@@ -255,6 +268,7 @@ std::shared_ptr<AudioTicket> DeferredModelAudio::request(std::shared_ptr<ModelAu
     auto bytes = clip->info.opus ? opusWaveSize(clip->info, Worker::budget) : clip->encodedSize;
     std::size_t used = 0;
     for (auto const& [id, entry] : w.live) used += entry.bytes;
+
     if (w.live.size() >= 32 || bytes > Worker::budget - used) return {};
     std::erase_if(w.jobs, [](auto const& job){ return job.ticket.expired(); });
     if (!w.thread.joinable()) w.thread = std::jthread([&w](std::stop_token s){ w.run(s); });

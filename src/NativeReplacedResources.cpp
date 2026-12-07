@@ -54,6 +54,7 @@
 #include "mc/world/actor/provider/ActorRiding.h"
 #include "mc/deps/vanilla_components/StrictActorIDEntityContextPair.h"
 #include "ShoulderLocator.h"
+#include "LocatorRules.h"
 #include "mc/world/actor/player/Inventory.h"
 #include "mc/world/item/Item.h"
 #include "mc/world/item/ItemStack.h"
@@ -114,6 +115,9 @@ struct TargetPlayback {
     std::uint64_t passengerDraws = 0;
     int lastPassengerSeat = -1;
     std::array<float, 3> lastPassengerOffset{};
+
+    std::string lastPassengerGroupBone;
+    int lastPassengerGroupSeat = -2;
     TargetPlayback(ModelPack const& pack, ReplacedModelTarget const& target, ClientGeometry built)
         : geometry(std::move(built)), sampler(pack.targetAnimations(target), target.geometry),
           controllers(target.controllers, ControllerPolicy::SourcePackage), kind(target.kind),
@@ -201,10 +205,7 @@ struct TargetPlayback {
         replaced.onFire = input.onFire;
         replaced.hasPassengers = input.hasRider;
         replaced.velocity = input.velocity;
-        // In this Bedrock client StickInGroundSubcomponent sets the actor's
-        // OnGroundFlagComponent, including wall hits. Restrict that host
-        // signal to the AbstractArrow family, as YSM's IArrowExtraInfo does;
-        // ordinary grounded vehicles/projectiles are not embedded arrows.
+
         replaced.inGround = kind == ReplacedModelKind::Projectile
             && actor.hasType(ActorType::AbstractArrow)
             && projectileReachedBlock(input.onGround, contact, {interpolated.x, interpolated.y, interpolated.z});
@@ -375,7 +376,7 @@ struct NativeReplacedResources::Impl {
         stream << renderReports.dump(2);
         stream.close();
         if (!stream) return;
-        // Readers and crash recovery see the last complete report.
+
         std::error_code error;
         std::filesystem::rename(pending, path, error);
     }
@@ -414,8 +415,7 @@ struct NativeReplacedResources::Storage {
     struct Seat { WeakEntityRef bird; std::int64_t owner; bool left; bool mounted; };
     std::map<SeatKey, Seat> shoulderSeats;
     void trackShoulders(Level& level);
-    // AddActor can precede player/model installation and even the first client
-    // tick. Tie that observation to the actual client registry generation.
+
     struct SpawnHand { WeakEntityRef actor; std::int64_t owner; std::string hand; int selected, sent; };
     std::map<std::int64_t, SpawnHand> spawnHands;
     std::set<Key> toPublish;
@@ -456,7 +456,7 @@ void NativeReplacedResources::entityLoaded(Actor const& actor, CompoundTag const
         storage->records.insert_or_assign(key, Storage::Entry{actor.getEntityContext().getWeakRef(), std::move(record)});
         storage->toPublish.insert(key);
     } catch (std::exception const&) {
-        // Ignore malformed optional metadata on this native entity.
+
     }
 }
 void NativeReplacedResources::entitySaving(Actor const& actor, CompoundTag& tag) {
@@ -498,8 +498,7 @@ void NativeReplacedResources::Storage::trackShoulders(Level& level) {
             auto& bird = *birds[i];
             shoulderSeats.insert_or_assign({&level,ids[i]}, Seat{bird.getEntityContext().getWeakRef(),ownerId,slots.sides[0]==ids[i],true});
         }
-        // During chunk construction the NBT can arrive before either passenger
-        // link. Do not retire that saved side until an actual mount was seen.
+
         std::erase_if(shoulderSeats, [&](auto const& entry) {
             if (entry.first.first != &level || entry.second.owner != ownerId || !entry.second.mounted
                 || std::find(ids.begin(), ids.begin()+count, entry.first.second) != ids.begin()+count) return false;
@@ -522,8 +521,7 @@ std::optional<bool> NativeReplacedResources::savedShoulderSeat(Actor const& bird
 void NativeReplacedResources::serverTick(Level& level) {
     std::scoped_lock lock(mutex);
     storage->trackShoulders(level);
-    // Bind persistent records to authoritative ECS generations, including
-    // across chunk unloads and worlds with recycled runtime IDs.
+
     if (level.getCurrentTick().tickID % 80 == 0)
         std::erase_if(storage->records, [&](auto const& item) {
             if (item.second.actor.lock().template tryUnwrap<Actor>()) return false;
@@ -544,7 +542,7 @@ void NativeReplacedResources::serverTick(Level& level) {
             auto const& pos = *component->mCollisionPos;
             contact = {true, {pos.x, pos.y, pos.z}};
         } else if (component->mWasOnGround || component->mOnGroundTime > 0) {
-            // A deserialized, already embedded arrow may lack its transient ray hit.
+
             auto pos = actor->getPosition();
             contact = {true, {pos.x, pos.y, pos.z}};
         }
@@ -662,6 +660,17 @@ std::optional<glm::mat4> NativeReplacedResources::passengerTransform(
     std::scoped_lock poseLock(entry.playback->mutex);
     auto const& ctx = entry.playback->evaluation.expressions;
     if (!entry.playback->meshDraws) return {};
+    if (entry.playback->lastPassengerGroupSeat != seat) {
+        entry.playback->lastPassengerGroupBone.clear();
+        entry.playback->lastPassengerGroupSeat = seat;
+        if (ctx.boneRig) {
+            std::vector<std::string> boneNames;
+            boneNames.reserve(ctx.boneRig->size());
+            for (auto const& entry : *ctx.boneRig) boneNames.push_back(entry.first);
+            if (auto groupBone = locatorRules::passengerLocator(static_cast<unsigned>(seat), boneNames))
+                entry.playback->lastPassengerGroupBone = std::string(*groupBone);
+        }
+    }
     alpha = std::clamp(alpha, 0.0f, 1.0f);
     auto feet = [alpha](Actor const& a) {
         auto p = a.getInterpolatedPosition(alpha);
@@ -789,7 +798,7 @@ void NativeReplacedResources::updatePeerOwners(std::span<PeerOwner const> peers)
     for (auto id : impl->peerOwnerIds) if (!active.contains(id) && id != impl->ownerId) impl->assignments.removeOwner(id);
     impl->peerOwnerIds = std::move(active);
 }
-// A network arrow can already be in the vanilla batch when its room message arrives.
+
 void NativeReplacedResources::preparePeerArrows(IClientInstance& client, std::filesystem::path const& path) {
     auto* level = client.getLevel();
     std::array<std::int64_t, 4> work{};
@@ -864,8 +873,7 @@ void NativeReplacedResources::projectileClientSpawned(Actor const& projectile, L
         selected = localPlayer->getSelectedItemSlot();
         sent = localPlayer->mSentSelectedSlot;
         equipped = itemName(localPlayer->getSelectedItem());
-        // Crossbow replication can restore the firing slot while handling
-        // the spawn. Read the local input that was already sent at that point.
+
         int slot = localPlayer->mSentSelectedSlot;
         auto const& inventory = localPlayer->getInventory();
         if (slot >= 0 && slot < 9 && slot < inventory.getContainerSize()) stack = &inventory.getItem(slot);
@@ -895,8 +903,7 @@ void NativeReplacedResources::observeProjectile(Actor const& projectile) {
     if (!impl->assignments.ownerActive(owner)) return;
     auto entity = projectile.getOrCreateUniqueID().rawID;
     if (impl->assignments.find(ReplacedModelKind::Projectile, entity)) return;
-    // The client can first observe an entity after receiving its owner packet.
-    // Don't infer the launch item from what that owner happens to hold now.
+
     impl->assignments.projectileOwnerSet(entity, owner);
 }
 Json NativeReplacedResources::assignmentReport(bool enabled) const {
@@ -926,9 +933,14 @@ Json NativeReplacedResources::assignmentReport(bool enabled) const {
             std::scoped_lock playbackLock(playback.mutex);
             route["animation_samples"] = playback.calls;
             route["bones_applied"] = playback.lastApplied;
-            if (playback.kind == ReplacedModelKind::Vehicle)
-                route["passenger_locator"] = {{"draws", playback.passengerDraws}, {"seat", playback.lastPassengerSeat},
-                    {"offset", playback.lastPassengerOffset}};
+            if (playback.kind == ReplacedModelKind::Vehicle) {
+                Json seat = {{"draws", playback.passengerDraws}, {"seat", playback.lastPassengerSeat},
+                    {"offset", playback.lastPassengerOffset}, {"java_group_bone", playback.lastPassengerGroupBone}};
+                if (playback.lastPassengerSeat >= 0)
+                    seat["port_formula_bone"] = locatorRules::portPassengerLocatorName(
+                        static_cast<unsigned>(playback.lastPassengerSeat));
+                route["passenger_locator"] = std::move(seat);
+            }
             auto controllers = playback.controllers.report();
             auto const& coded = controllers.at("coded");
             bool selected = std::any_of(coded.begin(), coded.end(), [](auto const& controller) {
@@ -969,9 +981,7 @@ void NativeReplacedResources::collectRetired() {
         std::erase_if(storage->spawnHands, [](auto const& observed) {
             return !observed.second.actor.lock().template tryUnwrap<Actor>();
         });
-    // Track engine registry generations, never dereference a cached Actor*.
-    // Chunk unload retires client drawing state, not the connection's model
-    // assignment: the same entity may return with its captured pack later.
+
     std::erase_if(impl->actorRefs, [&](auto const& tracked) {
         auto context = tracked.second.lock();
         auto actor = context.template tryUnwrap<Actor>();
@@ -1172,8 +1182,7 @@ std::shared_ptr<ActorRenderer> NativeReplacedResources::resolveRenderer(Actor& a
         }
     }
     if (!prototype) {
-        // Free cameras and first-person views need not enqueue a body draw.
-        // Ask the native dispatcher for the same player renderer explicitly.
+
         auto dispatcher = client.getEntityRenderDispatcher();
         auto* local = client.getLocalPlayer();
         if (!dispatcher || !local) return original;
@@ -1200,15 +1209,13 @@ std::shared_ptr<ActorRenderer> NativeReplacedResources::resolveRenderer(Actor& a
     if (impl->failed.contains(failureKey)) return original;
     if (entry.renderer) return entry.renderer;
     try {
-        // The dispatcher can leave the individual renderer empty for batchable mobs.
+
         auto textures = original ? std::shared_ptr<mce::TextureGroup>(original->mTextureGroup) : client.getTextureGroup();
         auto renderer = NativeModelFactory::createRenderer(entry.instance, textures);
-        // A queued draw can outlive the cache entry. Keep uploaded texture
-        // locations alive until that last renderer reference is released.
+
         entry.renderer = std::shared_ptr<ActorRenderer>(renderer.get(),
             [renderer, texture = entry.texture, definition = entry.instance.definition](ActorRenderer*) {});
-        // The world draw list can resolve the renderer by actor ID after
-        // dispatch. Register the same instance for projectiles and vehicles.
+
         if (auto dispatcher = client.getEntityRenderDispatcher()) {
             auto const& id = *entry.instance.model->mName;
             auto [slot, installed] = dispatcher->mDataDrivenRenderers->try_emplace(id,
@@ -1240,8 +1247,7 @@ std::shared_ptr<DataDrivenModel> NativeReplacedResources::resolveModel(Actor& ac
     auto const& pack = *assignment->pack;
     auto identity = pack.localContentKey + "/" + target->id;
     if (original->mName->getString().starts_with("ysm.replaced.")) return original;
-    // Cold-loaded actors can request their vanilla model before the local
-    // player has drawn. Only the player prototype owns our surface controller.
+
     auto prototype = impl->prototype.lock();
     if (!prototype) return original;
     auto source = prototype->mResourceDefinition.lock();
@@ -1275,7 +1281,7 @@ std::shared_ptr<DataDrivenModel> NativeReplacedResources::resolveModel(Actor& ac
         next.targetIdentity = identity;
         next.instance = NativeModelFactory::createTarget(*prototype, found->second, bones,
             "ysm.replaced.probe.actor_" + std::to_string(key.second),
-            // The 2.6.5 vehicle renderer submits geometry directly after yaw.
+
             target->kind == ReplacedModelKind::Vehicle ? 1.f : 0.7f);
         auto texture = impl->textures[identity].lock();
         if (!texture) texture = NativeTextureUpload::create(client.getTextureGroup(), target->texture,

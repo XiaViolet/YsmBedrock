@@ -25,4 +25,3 @@ public:
     Snapshot get(IClientInstance& client, std::array<int, 2> variants);
 };
 }
-

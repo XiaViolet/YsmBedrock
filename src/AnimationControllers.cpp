@@ -3,6 +3,7 @@
 #include "HandAnimationController.h"
 #include "JavaVanillaInputs.h"
 #include "CodedAnimationPlayer.h"
+#include "anim/StageNames.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -107,7 +108,7 @@ struct Playback {
 constexpr double endingLength = 3.0 / 20.0;
 using EndingProgress = std::map<std::string, Triple>;
 bool needsEndingProgress(std::vector<Playback> const& players, double time) {
-    // A player which starts ending in this update still has zero fade.
+
     return std::any_of(players.begin(), players.end(), [time](auto const& player) {
         return !player.retired && player.endingAt >= 0 && time > player.endingAt && time - player.endingAt < endingLength;
     });
@@ -173,6 +174,18 @@ std::string eventController(std::string name) {
     return name;
 }
 constexpr std::array<char const*, 6> EquipmentSlots{"mainhand", "offhand", "feet", "legs", "chest", "head"};
+MolangValue ridePredicate(HandInput const& input, std::span<MolangValue const> args) {
+    if (args.size() < 2 || args.size() > 3 || !args[0].isString() || !args[1].isString()) return {};
+    auto const& type = args[0].string();
+    auto const& filter = args[1].string();
+    auto const* target = type == stages::vehicle && input.vehicle ? &*input.vehicle
+        : type == stages::passenger && input.passenger ? &*input.passenger : nullptr;
+    if (!target || !target->alive || filter.size() < 2) return 0.0;
+    if (filter.front() == '$') return target->id == filter.substr(1) ? 1.0 : 0.0;
+    if (filter.front() != '#') return 0.0;
+    auto tag = canonicalRegistryId(std::string_view(filter).substr(1));
+    return !tag.empty() && std::ranges::find(target->tags, tag) != target->tags.end() ? 1.0 : 0.0;
+}
 void bindEquipmentQueries(MolangContext& context, HandInput const& input, bool firstPerson = false) {
     static constexpr std::array<char const*, 6> presence{
         "ysm.has_mainhand", "ysm.has_offhand", "ysm.has_boots", "ysm.has_leggings", "ysm.has_chest_plate", "ysm.has_helmet"};
@@ -189,9 +202,7 @@ void bindEquipmentQueries(MolangContext& context, HandInput const& input, bool f
     context.queries["ysm.swinging"] = swinging ? 1.0 : 0.0;
     context.queries["ysm.swinging_arm"] = swinging ? static_cast<double>(input.swingingHand) : 0.0;
     context.queries["ysm.swing_time"] = swinging ? input.swingProgress : 0.0;
-    // Third-party anchors the shipped model packs rely on. TaCZ models gate
-    // their whole locomotion set on ctrl.tac_hold_gun, and ParCool is not
-    // ported, so the state it compares against is the empty string.
+
     context.queries["ctrl.tac_hold_gun"] = input.items[0].taczGun ? 1.0 : 0.0;
     context.queries["ctrl.parcool_state"] = std::string();
     context.queries["query.is_using_item"] = input.usingHand >= 0 && !input.sleeping ? 1.0 : 0.0;
@@ -200,6 +211,9 @@ void bindEquipmentQueries(MolangContext& context, HandInput const& input, bool f
         context.queries["ysm.person_view"] = 0.0;
     }
     auto equipment = std::make_shared<HandInput const>(input);
+    context.functions["ctrl.ride"] = [equipment](std::span<MolangValue const> args) {
+        return ridePredicate(*equipment, args);
+    };
     auto select = [equipment](std::span<MolangValue const> args) -> HandItem const* {
         if (args.empty() || !args.front().isString()) return nullptr;
         auto slot = AnimationSampler::normalized(args.front().string());
@@ -264,23 +278,24 @@ void bindEquipmentQueries(MolangContext& context, HandInput const& input, bool f
                 || (std::string_view(operation) == "swing" && (input.swingingHand < 0 || input.sleeping))) return 0.0;
             auto const& item = input.equipment(slot);
             auto filter = args[1].string();
-            if (filter == "empty") return item.id.empty() ? 1.0 : 0.0;
+            if (filter == "empty") return item.id.empty() || item.id == "minecraft:air" ? 1.0 : 0.0;
+            if (filter.starts_with('#')) {
+                if (canonicalRegistryId(std::string_view(filter).substr(1)).empty()) return {};
+                return hasJavaItemTag(item.tags, std::string_view(filter).substr(1)) ? 1.0 : 0.0;
+            }
             if (filter.size() < 2) return 0.0;
             auto value = filter.substr(1);
             if (filter[0] == '$') return (item.id.empty() ? "minecraft:air" : item.id) == value ? 1.0 : 0.0;
-            if (filter[0] == '#') return std::find(item.tags.begin(), item.tags.end(), value) != item.tags.end() ? 1.0 : 0.0;
             return !armor && filter[0] == ':' && item.matchesAnimationCategory(value) ? 1.0 : 0.0;
         };
     }
 }
 std::optional<AnimationLayer> armorRequest(AnimationSampler const& sampler, std::string const& slot, HandInput const& input) {
     auto const& item = input.equipment(slot);
-    if (item.id.empty()) return {};
-    auto name = slot + "$" + item.id;
-    if (!sampler.hasClip(name)) {
-        name = sampler.conditionalClips().matchingTag(slot, item.tags);
-        if (name.empty() && sampler.hasClip(slot + ":default")) name = slot + ":default";
-    }
+
+    if (item.id.empty() || item.id == "minecraft:air") return {};
+    auto name = sampler.armorCondition().doTest(slot, item.id, item.tags);
+    if (name.empty() && sampler.hasClip(slot + ":default")) name = slot + ":default";
     if (name.empty()) return {};
     AnimationLayer request{name, 0};
     request.loop = AnimationLoop::Loop;
@@ -292,7 +307,7 @@ std::optional<AnimationLayer> mountRequest(AnimationSampler const& sampler, Hand
     auto name = prefix + "$" + mount->id;
     if (!sampler.hasClip(name)) {
         name = sampler.conditionalClips().matchingTag(prefix, mount->tags);
-        if (name.empty() && prefix == "vehicle") name = mount->legacyAnimation.empty() ? "sit" : mount->legacyAnimation;
+        if (name.empty() && prefix == stages::vehicle) name = mount->legacyAnimation.empty() ? "sit" : mount->legacyAnimation;
     }
     if (name.empty()) return {};
     AnimationLayer request{name, 0};
@@ -306,7 +321,7 @@ struct AnimationControllers::Impl {
     std::set<std::string> diagnostics;
     std::size_t compileErrors = 0;
     struct Fallback {
-        bool overridden = false, reloadOnSelection = false;
+        bool overridden = false, reloadOnSelection = false, pendingSelection = false;
         CodedAnimationPlayer player;
         double lastRequestTime = -1;
         std::optional<AnimationLayer> selected;
@@ -323,8 +338,6 @@ struct AnimationControllers::Impl {
     std::optional<ReplacedModelKind> replacedKind;
     std::vector<std::string> lastStages;
 
-    // Controller definitions, event roots, and the eight authored parallel clip
-    // names are fixed for a model. Build their original lexical order once.
     struct StageGroups {
         enum Group { PreParallel, PreMain, PostMain, PreHold, PostHold, PreSwing,
             PostSwing, PreUse, PostUse, Parallel, Count };
@@ -336,21 +349,28 @@ struct AnimationControllers::Impl {
         if (sampler.functionLibrary() == groups.library) return groups;
         StageGroups next;
         next.library = sampler.functionLibrary();
-        constexpr std::array<std::string_view, StageGroups::Count> names{"pre_parallel", "pre_main", "post_main",
-            "pre_hold", "post_hold", "pre_swing", "post_swing", "pre_use", "post_use", "parallel"};
+        constexpr std::array<std::string_view, StageGroups::Count> names{stages::groupPreParallel,
+            stages::groupPreMain, stages::groupPostMain, stages::groupPreHold, stages::groupPostHold,
+            stages::groupPreSwing, stages::groupPostSwing, stages::groupPreUse, stages::groupPostUse,
+            stages::groupParallel};
         std::set<std::string> controllers;
         for (auto const& [name, def] : definitions) controllers.insert(name);
         for (auto const& event : next.library->eventNames())
             if (event.find("_ctrl_") != std::string::npos) controllers.insert(eventController(event));
         for (std::size_t i = 0; i < names.size(); ++i) {
-            auto prefix = "player." + std::string(names[i]);
+            auto prefix = stages::stageName(stages::player, names[i]);
             bool parallel = i == StageGroups::PreParallel || i == StageGroups::Parallel;
             std::map<std::string, std::string> roots;
             for (auto const& name : controllers)
-                if ((!parallel && name == prefix) || name.starts_with(prefix + "_")) roots.emplace(name, "");
+                if ((!parallel && name == prefix) || (name.starts_with(prefix + "_") && name.size() > prefix.size() + 1))
+                    roots.emplace(name, "");
             if (parallel) for (int n = 0; n < 8; ++n) {
-                auto clip = std::string(names[i]) + std::to_string(n);
-                if (sampler.hasClip(clip)) roots[prefix + "_" + std::to_string(n)] = std::move(clip);
+                auto suffix = std::to_string(n);
+                auto clip = std::string(names[i]) + suffix;
+                auto name = prefix + "_" + suffix;
+                if (sampler.hasNonemptyClip(clip)
+                    || (sampler.hasClip(clip) && !next.library->events(controllerEvent(name)).empty()))
+                    roots[name] = std::move(clip);
             }
             next.stages[i].assign(roots.begin(), roots.end());
         }
@@ -358,8 +378,6 @@ struct AnimationControllers::Impl {
         return groups;
     }
 
-    // Updating an MSVC std::map by copy assignment clears and reallocates its
-    // entire tree, even when the same thousands of bones are present next frame.
     void rememberPose(Pose const& authored) {
         auto saved = playerPose.begin();
         for (auto const& [name, value] : authored) {
@@ -370,9 +388,10 @@ struct AnimationControllers::Impl {
         playerPose.erase(saved, playerPose.end());
     }
 
-    void select(Fallback& fallback, AnimationLayer request) {
+    void select(Fallback& fallback, AnimationLayer request, bool scripted = false) {
         request.restart = request.restart || fallback.reloadOnSelection;
         fallback.reloadOnSelection = false;
+        fallback.pendingSelection = scripted;
         fallback.selected = std::move(request);
     }
     void coded(std::string const& name, Fallback& fallback, AnimationSampler const& sampler, double time,
@@ -384,9 +403,9 @@ struct AnimationControllers::Impl {
         FunctionBindings bindings(context);
         MolangDeferredScope deferred(context, &fallback.player);
         if (sampler.needsControllerActions()) {
-        bindings.bind("ctrl.set_animation", [this, &fallback, &context, additive = name.starts_with("player.parallel_")
-                || name.starts_with("fp.arm.parallel_") || name.starts_with("vehicle.parallel_")
-                || name.starts_with("projectile.parallel_")](auto args) -> MolangValue {
+        bindings.bind("ctrl.set_animation", [this, &fallback, &context, additive = name.starts_with(stages::playerParallelPrefix)
+                || name.starts_with(stages::firstPersonArmParallelPrefix) || name.starts_with(stages::vehicleParallelPrefix)
+                || name.starts_with(stages::projectileParallelPrefix)](auto args) -> MolangValue {
             if (args.empty() || args.size() > 2 || !args[0].isString()) throw std::runtime_error("Invalid ctrl.set_animation arguments");
             if (args[0].string().empty()) return {};
             AnimationLayer selected{args[0].string(), 0, false, {}, false};
@@ -395,7 +414,7 @@ struct AnimationControllers::Impl {
             if (loop >= 10 && loop < 11) selected.loop = AnimationLoop::Loop;
             else if (loop >= 11 && loop < 12) selected.loop = AnimationLoop::Once;
             else if (loop >= 12 && loop < 13) selected.loop = AnimationLoop::Hold;
-            context.submit([this, &fallback, selected] { select(fallback, selected); });
+            context.submit([this, &fallback, selected] { select(fallback, selected, true); });
             return {};
         });
         bindings.bind("ctrl.set_beginning_transition_length", [&fallback, &context](auto args) -> MolangValue {
@@ -416,6 +435,7 @@ struct AnimationControllers::Impl {
                 fallback.player.reset(evaluation);
                 fallback.selected.reset();
                 fallback.reloadOnSelection = false;
+                fallback.pendingSelection = false;
             });
             return {};
         });
@@ -437,11 +457,15 @@ struct AnimationControllers::Impl {
         }
         auto command = override.value_or(paused ? CodedPlayState::Pause : defaults.empty() ? CodedPlayState::Stop : CodedPlayState::Continue);
         if (!override && !defaults.empty()) select(fallback, defaults.front());
-        auto* selected = fallback.selected ? &*fallback.selected : nullptr;
+        auto* selected = fallback.selected && (command == CodedPlayState::Continue || fallback.pendingSelection)
+            ? &*fallback.selected : nullptr;
         fallback.player.process(sampler, selected, time, pose, playerPose, evaluation,
             fallback.transitionLength.value_or(transitionLength), command,
             fallback.transitionLength ? std::map<double, double>{} : points, activeStatus);
-        if (command == CodedPlayState::Continue && fallback.selected) fallback.selected->restart = false;
+        if (selected) {
+            fallback.selected->restart = false;
+            if (command != CodedPlayState::Stop) fallback.pendingSelection = false;
+        }
     }
 
     void stage(std::string const& name, AnimationSampler const& sampler, double time, Pose& pose,
@@ -454,7 +478,13 @@ struct AnimationControllers::Impl {
             auto [active, created] = instances.try_emplace(name);
             if (created) active->second.name = name;
             if (process(active->second, sampler, time, pose, playerPose, evaluation, 1)) {
-                if (!fallback.overridden) fallback.player.reset(evaluation);
+                if (!fallback.overridden) {
+                    fallback.player.reset(evaluation);
+                    fallback.selected.reset();
+                    fallback.reloadOnSelection = false;
+                    fallback.pendingSelection = false;
+                    fallback.transitionLength.reset();
+                }
                 fallback.overridden = true;
                 return;
             }
@@ -470,13 +500,14 @@ struct AnimationControllers::Impl {
             points ? *points : std::map<double, double>{});
     }
 
-    void armor(std::string const& category, AnimationSampler const& sampler, double time, Pose& pose,
+    void armor(std::string_view category, AnimationSampler const& sampler, double time, Pose& pose,
         AnimationEvaluation& evaluation, HandInput const& input) {
         if (!input.enabled) return;
         for (auto const* slot : EquipmentSlots) {
-            auto name = category + ".armor_" + slot;
+            auto name = stages::armorStage(category, slot);
+
             bool automatic = std::string_view(slot) != "mainhand" && std::string_view(slot) != "offhand"
-                && (sampler.conditionalClips().contains(slot) || sampler.hasClip(std::string(slot) + ":default"));
+                && (sampler.armorCondition().hasTest(slot) || sampler.hasClip(std::string(slot) + ":default"));
             if (!automatic && !definitions.contains(name) && sampler.functionLibrary()->events(controllerEvent(name)).empty()) continue;
             auto request = armorRequest(sampler, slot, input);
             stage(name, sampler, time, pose, evaluation, request ? std::span<AnimationLayer const>(&*request, 1) : std::span<AnimationLayer const>{});
@@ -536,8 +567,7 @@ struct AnimationControllers::Impl {
         MolangDeferredScope controllerDeferred(context, &instance);
         auto const& definition = definitions.at(instance.name);
         if (instance.state.empty() && !definition.states.contains(definition.initial)) {
-            // Java source controllers may deliberately have no initial state.
-            // Their presence suppresses the coded slot without adding a pose.
+
             instance.output.clear();
             instance.lastTime = time;
             instance.handled = true;
@@ -551,8 +581,7 @@ struct AnimationControllers::Impl {
         }
         while (true) {
             auto const& state = definition.states.at(instance.state);
-            // Initialization of a nonempty state does not consume its first
-            // transition until the next update, matching Java's player setup.
+
             if (initialized && !state.animations.empty() && !state.builtin && state.child.empty()) break;
             initialized = false;
             bool any = false, all = true, active = false;
@@ -570,8 +599,7 @@ struct AnimationControllers::Impl {
                 auto failures = context.failures;
                 bool accepts = next.condition->evaluate(context).number() != 0;
                 if (!accepts || context.failures != failures) continue;
-                // Java stops this update at the first true transition even if
-                // its source destination is absent. No entry/exit hook runs.
+
                 if (!definition.states.contains(next.name)) break;
                 if (!visited.insert(next.name).second) {
                     diagnostics.insert("Controller transition cycle: " + instance.name);
@@ -624,8 +652,7 @@ struct AnimationControllers::Impl {
                 if (playback.retired) continue;
                 AnimationLayer layer{choice.name, local, false,
                     "controller:" + instance.name + ":" + std::to_string(instance.generation) + ":" + std::to_string(i), false, applies, applies};
-                // PLAY_ONCE begins its ending transition on the update that
-                // observes completion, keeping the last actually drawn raw pose.
+
                 if (!blending && playback.running && playback.endingAt < 0
                     && !info->loop && !info->hold && local >= info->length) {
                     layer.finishEvents = true;
@@ -633,15 +660,14 @@ struct AnimationControllers::Impl {
                     playback.endingAt = time;
                     instance.finished[i] = true;
                 }
-                // Loop/hold completion stays true after the first traversal.
+
                 instance.finished[i] = instance.finished[i] || (!blending && local > info->length);
                 bool ending = playback.endingAt >= 0;
                 double clipTime = ending ? info->length : std::max(0.0, local - playback.loopOffset);
                 if (!ending && clipTime > info->length) {
                     if (info->loop) {
                         double remainder = info->length > 0 ? std::fmod(clipTime, info->length) : 0;
-                        // Source AnimationPlayer flushes/reset keys only once
-                        // per update, and muted updates retain instruction keys.
+
                         playback.soundCycle = AnimationSampler::advanceCycle(playback.soundCycle, 1, context);
                         if (applies)
                             playback.eventCycle = AnimationSampler::advanceCycle(playback.eventCycle, 1, context);
@@ -673,8 +699,7 @@ struct AnimationControllers::Impl {
                     else for (int axis = 0; axis < 3; ++axis) output[axis] = start[axis] + (output[axis] - start[axis]) * alpha;
                 }
             } else if (fadeToLower) for (auto& [name, bone] : instance.output) for (int c = 0; c < 3; ++c) if (bone.driven[c]) {
-                // Bedrock controllers attenuate ending contributions before
-                // blending the resulting group back into the lower channels.
+
                 double progress = endingProgress.at(name)[c];
                 if (progress == 0) continue;
                 BonePose lower;
@@ -777,9 +802,7 @@ AnimationControllers::AnimationControllers(Json const& document, ControllerPolic
                 catch (std::runtime_error const& error) {
                     if (policy == ControllerPolicy::Strict) throw;
                     ++impl->compileErrors;
-                    // YSM FrontendPrograms.compile replaces a failed source
-                    // program with constant zero, including an entire entry/
-                    // exit statement block. Never guess the missing operator.
+
                     if (impl->diagnostics.size() < 128)
                         impl->diagnostics.insert("Invalid source controller program replaced with 0: "
                             + name + "/" + stateName + "/" + field + ": " + error.what());
@@ -795,8 +818,16 @@ AnimationControllers::AnimationControllers(Json const& document, ControllerPolic
                 for (auto const& value : values) {
                     if (!transitions && value.is_string()) output.push_back({value.get<std::string>(), {}});
                     else if (value.is_object() && !value.empty()) {
-                        for (auto const& [target, condition] : value.items())
-                            output.push_back({target, expression(condition, [&](auto const& text) { return compile(text, std::string(field) + "/" + target); })});
+                        for (auto const& [target, condition] : value.items()) {
+                            if (policy == ControllerPolicy::SourcePackage && !transitions && condition.is_string()
+                                && condition.get_ref<std::string const&>().find_first_not_of(" \t\r\n\f\v") == std::string::npos) {
+                                output.push_back({target, {}});
+                            } else {
+                                output.push_back({target, expression(condition, [&](auto const& text) {
+                                    return compile(text, std::string(field) + "/" + target);
+                                })});
+                            }
+                        }
                     } else throw std::runtime_error("Invalid controller reference");
                 }
             };
@@ -807,8 +838,7 @@ AnimationControllers::AnimationControllers(Json const& document, ControllerPolic
             for (auto const& sound : sounds) {
                 if (!sound.is_object()) throw std::runtime_error("Invalid controller sound effect");
                 auto effect = sound.value("effect", std::string{});
-                // Honor nonblank authored selectors. The upstream controller's
-                // negated isNoneBlank check currently drops these selectors.
+
                 if (effect.find_first_not_of(" \t\r\n\f\v") != std::string::npos)
                     state.sounds.push_back(std::move(effect));
             }
@@ -835,8 +865,7 @@ std::set<std::string> AnimationControllers::roamingFields(AnimationSampler const
         auto names = program.roamingFields();
         fields.insert(names.begin(), names.end());
     };
-    // Upstream ExpressionSet.select includes all controller definitions in
-    // both sets; only animation files and exclusive event routes are split.
+
     for (auto const& [name, definition] : impl->definitions) for (auto const& [stateName, state] : definition.states) {
         if (state.entry) include(*state.entry);
         if (state.exit) include(*state.exit);
@@ -869,7 +898,7 @@ bool AnimationControllers::hasActiveStageAnimation(std::string const& name) cons
 Json AnimationControllers::swingStates() const {
     Json states = Json::object();
     for (auto const& [name, instance] : impl->instances) {
-        if (name == "player.swing" || name.starts_with("player.pre_swing") || name.starts_with("player.post_swing"))
+        if (name == stages::playerSwing || name.starts_with(stages::playerPreSwing) || name.starts_with(stages::playerPostSwing))
             states[name] = instance.state;
     }
     return states;
@@ -919,11 +948,10 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     sampler.bindFunctions(evaluation);
     sampler.recoverHeadPose(impl->playerPose, evaluation.expressions);
     auto& context = evaluation.expressions;
-    auto [capEntry, capInserted] = impl->fallbacks.try_emplace("player.cap");
+    auto [capEntry, capInserted] = impl->fallbacks.try_emplace(std::string(stages::playerCap));
     auto& cap = capEntry->second;
-    // Expose the controller's playback phase to earlier stages as well as its
-    // own keyframes and subsequent parallel layers.
-    if (capInserted) cap.player = CodedAnimationPlayer("player.cap");
+
+    if (capInserted) cap.player = CodedAnimationPlayer(std::string(stages::playerCap));
     bool extraRequested = !extra.empty() && sampler.hasClip(extra);
     auto& playingExtra = context.queries["ctrl.playing_extra_animation"];
     playingExtra = !guiPreview && extraRequested && cap.player.active() ? 1.0 : 0.0;
@@ -944,10 +972,11 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     }
     Pose result;
     impl->lastStages.clear();
-    auto stage = [&](std::string const& name, std::span<AnimationLayer const> defaults = {}, bool paused = false) {
-        double transition = name == "player.main" || name == "player.hold_offhand" || name == "player.hold_mainhand"
-            || name == "player.use" || name == "player.vehicle" || name == "player.passenger" ? 0.1 : 0;
-        impl->stage(name, sampler, time, result, evaluation, defaults, transition, paused);
+    auto stage = [&](std::string_view name, std::span<AnimationLayer const> defaults = {}, bool paused = false) {
+        double transition = name == stages::playerMain || name == stages::playerHoldOffhand
+            || name == stages::playerHoldMainhand || name == stages::playerUse || name == stages::playerVehicle
+            || name == stages::playerPassenger ? 0.1 : 0;
+        impl->stage(std::string(name), sampler, time, result, evaluation, defaults, transition, paused);
     };
     using Groups = Impl::StageGroups;
     auto const& groups = impl->playerGroups(sampler);
@@ -959,17 +988,16 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
             stage(name, std::span<AnimationLayer const>(&fallback, 1));
         }
     };
-    auto hand = [&](char const* name, char const* owner, int slot = -1) {
+    auto hand = [&](std::string_view name, std::string_view owner, int slot = -1) {
         std::vector<AnimationLayer> fallback;
         for (auto const& layer : handLayers) if (layer.timelineId == owner) fallback.push_back(layer);
         stage(name, fallback, fallback.empty() && slot >= 0 && (input.usingHand == slot || input.swingingHand == slot));
     };
     multi(Groups::PreParallel);
-    auto vehicle = mountRequest(sampler, input.vehicle ? &*input.vehicle : nullptr, "vehicle", input.enabled);
-    stage("player.vehicle", vehicle ? std::span<AnimationLayer const>(&*vehicle, 1) : std::span<AnimationLayer const>{});
+    auto vehicle = mountRequest(sampler, input.vehicle ? &*input.vehicle : nullptr, std::string(stages::vehicle), input.enabled);
+    stage(stages::playerVehicle, vehicle ? std::span<AnimationLayer const>(&*vehicle, 1) : std::span<AnimationLayer const>{});
     multi(Groups::PreMain);
-    // The gun-aware coded default also runs when a model defines unrelated
-    // controllers. stage() still honors an authored player.main override.
+
     std::string mainState = base;
     if (mainEnabled && input.items[0].taczGun && tacz::clipsEnabled()) {
         auto gunned = "tac:" + base;
@@ -983,39 +1011,38 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
         evaluation.timelineCursors.erase(main.name);
         evaluation.activeBase = main.name;
     }
-    stage("player.main", mainEnabled ? std::span<AnimationLayer const>(&main, 1) : std::span<AnimationLayer const>{});
+    stage(stages::playerMain, mainEnabled ? std::span<AnimationLayer const>(&main, 1) : std::span<AnimationLayer const>{});
     multi(Groups::PostMain);
     multi(Groups::PreHold);
-    hand("player.hold_offhand", "hand.hold_offhand", 1);
-    hand("player.hold_mainhand", "hand.hold_mainhand", 0);
+    hand(stages::playerHoldOffhand, stages::handHoldOffhand, 1);
+    hand(stages::playerHoldMainhand, stages::handHoldMainhand, 0);
     multi(Groups::PostHold);
-    if (input.items[0].taczGun || impl->fallbacks.contains("player.fire"))
-        hand("player.fire", "hand.fire");
+    if (input.items[0].taczGun || impl->fallbacks.contains(std::string(stages::playerFire)))
+        hand(stages::playerFire, stages::handFire);
     multi(Groups::PreSwing);
-    hand("player.swing", "hand.swing");
+    hand(stages::playerSwing, stages::handSwing);
     multi(Groups::PostSwing);
     multi(Groups::PreUse);
-    hand("player.use", "hand.use");
+    hand(stages::playerUse, stages::handUse);
     multi(Groups::PostUse);
-    auto passenger = mountRequest(sampler, input.passenger ? &*input.passenger : nullptr, "passenger", input.enabled);
-    stage("player.passenger", passenger ? std::span<AnimationLayer const>(&*passenger, 1) : std::span<AnimationLayer const>{});
+    auto passenger = mountRequest(sampler, input.passenger ? &*input.passenger : nullptr, std::string(stages::passenger), input.enabled);
+    stage(stages::playerPassenger, passenger ? std::span<AnimationLayer const>(&*passenger, 1) : std::span<AnimationLayer const>{});
     AnimationLayer selected{extra, extraTime, false, {}, false};
     if (guiPreview) selected.loop = AnimationLoop::Loop;
-    impl->lastStages.push_back("player.cap");
+    impl->lastStages.push_back(std::string(stages::playerCap));
     selected.restart = extraRequested && (cap.lastRequestTime < 0 || extraTime < cap.lastRequestTime
         || extraSerial != impl->lastExtraSerial);
     impl->lastExtraSerial = extraSerial;
     selected.seekOnStart = playback != ExtraPlayback::Local;
     selected.skipPastEvents = playback == ExtraPlayback::Snapshot;
     cap.lastRequestTime = extraRequested ? extraTime : -1;
-    impl->coded("player.cap", cap, sampler, time, result, evaluation,
+    impl->coded(std::string(stages::playerCap), cap, sampler, time, result, evaluation,
         extraRequested ? std::span<AnimationLayer const>(&selected, 1) : std::span<AnimationLayer const>{}, 0, false, {},
         extraRequested && !guiPreview ? &playingExtra : nullptr);
     multi(Groups::Parallel);
-    impl->armor("player", sampler, time, result, evaluation, input);
+    impl->armor(stages::player, sampler, time, result, evaluation, input);
     sampler.resetUndriven(result, time, impl->poseHistory);
-    // Keep authored/reset output separate from per-draw head rotation.
-    // Beginning transitions must not capture the previous camera angle.
+
     impl->rememberPose(result);
     sampler.finishPose(result, context);
     impl->playerTime = time;
@@ -1039,28 +1066,39 @@ Pose AnimationControllers::sampleFirstPerson(AnimationSampler const& sampler, do
     auto& context = evaluation.expressions;
     bindEquipmentQueries(context, input, true);
     context.queries["ctrl.playing_extra_animation"] = 0.0;
-    // Body-exclusive init/update hooks never run in the first-person owner.
-    // Its controller predicates and instruction events keep their own clocks.
+
     Pose result;
     impl->lastStages.clear();
-    auto stage = [&](std::string const& name, std::span<AnimationLayer const> defaults = {}) {
-        impl->stage(name, sampler, time, result, evaluation, defaults);
+    auto stage = [&](std::string_view name, std::span<AnimationLayer const> defaults = {}) {
+        impl->stage(std::string(name), sampler, time, result, evaluation, defaults);
     };
-    if (contains("fp.arm.misc") || !sampler.functionLibrary()->events(controllerEvent("fp.arm.misc")).empty()) stage("fp.arm.misc");
+    std::string const miscStage(stages::firstPersonArmMisc);
+    if (contains(miscStage) || !sampler.functionLibrary()->events(controllerEvent(miscStage)).empty())
+        stage(stages::firstPersonArmMisc);
     std::map<std::string, std::string> parallel;
-    for (auto const& name : matching("fp.arm.parallel")) if (name.starts_with("fp.arm.parallel_")) parallel[name] = "";
+    constexpr std::string_view parallelPrefix = stages::firstPersonArmParallelPrefix;
+    auto isParallel = [parallelPrefix](std::string_view name) {
+        return name.starts_with(parallelPrefix) && name.size() > parallelPrefix.size();
+    };
+    for (auto const& name : matching(std::string(stages::firstPersonArmParallel))) if (isParallel(name)) parallel[name] = "";
     for (auto const& event : sampler.functionLibrary()->eventNames()) {
         auto name = eventController(event);
-        if (name.starts_with("fp.arm.parallel_")) parallel[name] = "";
+        if (isParallel(name)) parallel[name] = "";
     }
-    for (int i = 0; i < 8; ++i) if (sampler.hasClip("parallel" + std::to_string(i)))
-        parallel["fp.arm.parallel_" + std::to_string(i)] = "parallel" + std::to_string(i);
+    for (int i = 0; i < 8; ++i) {
+        auto suffix = std::to_string(i);
+        auto clip = std::string(stages::groupParallel) + suffix;
+        auto name = std::string(parallelPrefix) + suffix;
+        if (sampler.hasNonemptyClip(clip)
+            || (sampler.hasClip(clip) && !sampler.functionLibrary()->events(controllerEvent(name)).empty()))
+            parallel[name] = std::move(clip);
+    }
     for (auto const& [name, clip] : parallel) {
         AnimationLayer request{clip, time, true};
         request.loop = AnimationLoop::Loop;
         stage(name, clip.empty() ? std::span<AnimationLayer const>{} : std::span<AnimationLayer const>(&request, 1));
     }
-    impl->armor("fp.arm", sampler, time, result, evaluation, input);
+    impl->armor(stages::firstPersonArm, sampler, time, result, evaluation, input);
     sampler.resetUndriven(result, time, impl->poseHistory);
     impl->rememberPose(result);
     sampler.finishPose(result, context, false);
@@ -1103,52 +1141,50 @@ Pose AnimationControllers::sampleReplaced(AnimationSampler const& sampler, Repla
     auto declared = [&](std::string const& name) {
         return contains(name) || !sampler.functionLibrary()->events(controllerEvent(name)).empty();
     };
-    auto stage = [&](std::string const& suffix, std::initializer_list<char const*> admission,
+    auto stage = [&](std::string_view suffix, std::initializer_list<char const*> admission,
                      std::string const& selected, double transition = 0.0) {
-        auto name = category + "." + suffix;
+        auto name = stages::stageName(category, suffix);
         bool accept = declared(name) || std::any_of(admission.begin(), admission.end(),
             [&](auto clip) { return sampler.hasNonemptyClip(clip); });
         if (!accept) return;
         AnimationLayer request{selected, time};
-        // Vehicle/projectile predicates retain the animation file's loop type.
+
         impl->stage(name, sampler, time, result, evaluation,
             input.present && !selected.empty() ? std::span<AnimationLayer const>(&request, 1) : std::span<AnimationLayer const>{}, transition);
     };
-    auto parallel = [&](char const* group, bool additive) {
+    auto parallel = [&](std::string_view group, bool additive) {
         for (int index = 0; index < 8; ++index) {
             auto suffix = std::string(group) + "_" + std::to_string(index);
-            auto name = category + "." + suffix;
+            auto name = stages::stageName(category, suffix);
             auto clip = std::string(group) + std::to_string(index);
             if (!declared(name) && !sampler.hasNonemptyClip(clip)) continue;
             AnimationLayer request{clip, time, additive};
-            // ParallelPredicate explicitly loops, unlike the main/move/ride predicates.
+
             request.loop = AnimationLoop::Loop;
             impl->stage(name, sampler, time, result, evaluation,
                 sampler.hasClip(clip) ? std::span<AnimationLayer const>(&request, 1) : std::span<AnimationLayer const>{});
         }
     };
-    if (kind == ReplacedModelKind::Vehicle) parallel("pre_parallel", false);
-    stage("pre_main", {}, "");
+    if (kind == ReplacedModelKind::Vehicle) parallel(stages::groupPreParallel, false);
+    stage(stages::groupPreMain, {}, "");
     if (kind == ReplacedModelKind::Vehicle) {
-        stage("main", {"water", "ground", "fly"}, input.inWater ? "water" : input.onGround ? "ground" : "fly", .1);
+        stage(stages::groupMain, {"water", "ground", "fly"}, input.inWater ? "water" : input.onGround ? "ground" : "fly", .1);
         auto moving = std::sqrt(input.velocity[0] * input.velocity[0] + input.velocity[2] * input.velocity[2]) > .05;
-        stage("move", {"forward", "idle"}, moving ? "forward" : "idle", .1);
-        // Vanilla has no VehicleOrigin rotation. The source origin controller
-        // only receives rotation from the optional aircraft integrations.
-        impl->lastStages.push_back("vehicle.origin");
-        stage("ride", {"has_ride", "not_ride"}, input.hasPassengers ? "has_ride" : "not_ride", .1);
+        stage(stages::groupMove, {"forward", "idle"}, moving ? "forward" : "idle", .1);
+
+        impl->lastStages.push_back(std::string(stages::vehicleOrigin));
+        stage(stages::groupRide, {"has_ride", "not_ride"}, input.hasPassengers ? "has_ride" : "not_ride", .1);
     } else {
         auto main = input.inWater ? "water" : input.onFire ? "fire" : input.inGround ? "ground" : "air";
-        // The pinned source requests air but advertises fly in ANIM_LIST.
-        // Honor authored air; keep existing fly-only source packs usable.
+
         if (std::string_view(main) == "air" && !sampler.hasClip("air") && sampler.hasNonemptyClip("fly")) {
             main = "fly";
             context.diagnose("Projectile air/fly compatibility: using fly");
         }
-        stage("main", {"water", "ground", "fly", "fire", "air"}, main, .1);
+        stage(stages::groupMain, {"water", "ground", "fly", "fire", "air"}, main, .1);
     }
-    stage("post_main", {}, "");
-    parallel("parallel", true);
+    stage(stages::groupPostMain, {}, "");
+    parallel(stages::groupParallel, true);
     sampler.resetUndriven(result, time, impl->poseHistory);
     impl->rememberPose(result);
     sampler.finishPose(result, context, false);
