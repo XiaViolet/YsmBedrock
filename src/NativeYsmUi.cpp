@@ -1,4 +1,5 @@
 #include "NativeYsmUi.h"
+#include "NativeTextureResidency.h"
 #include "ModPaths.h"
 #include "PortraitCadence.h"
 #include "NativeMenuPreview.h"
@@ -31,6 +32,7 @@
 #include "mc/client/renderer/TextureGroup.h"
 #include "mc/deps/minecraft_renderer/renderer/BedrockTextureData.h"
 #include "mc/deps/minecraft_renderer/renderer/BedrockTexture.h"
+#include "mc/deps/minecraft_renderer/renderer/TexturePtr.h"
 #include "mc/deps/core_graphics/ImageBuffer.h"
 #include "mc/deps/core/image/Image.h"
 #include "mc/client/gui/screens/ScreenContext.h"
@@ -182,6 +184,8 @@ struct NativeYsmUi::Impl {
         std::shared_ptr<BedrockTextureData const> texture;
     };
     std::vector<ResolvedImage> imageResolved;
+    std::vector<int> cardSlotAt;
+    std::uint64_t drawnCardRevision = 0;
     std::weak_ptr<mce::TextureGroup> imageSlotsGroup;
 
     std::vector<UiVertex> cursorMesh;
@@ -293,6 +297,7 @@ struct NativeYsmUi::Impl {
         std::weak_ptr<TextureImage const> owner;
     };
     std::map<void const*, ImageTexture> imageTextures;
+    std::array<ImageTexture, 10> cardTextures;
     uiframe::WriteThrottle catalogImageReport;
     std::unique_ptr<ResourceLocation> textLocation;
     std::shared_ptr<BedrockTextureData const> textTexture;
@@ -357,60 +362,66 @@ struct NativeYsmUi::Impl {
         return texture != nullptr;
     }
 
+    static bool liveImage(ImageTexture const& entry, std::shared_ptr<mce::TextureGroup> const& group) {
+        return entry.group.lock() == group && entry.location && residentColorTexture(*group, *entry.location, entry.texture);
+    }
+
+    static void releaseImage(ImageTexture& entry) {
+        if (entry.location) if (auto owner = entry.group.lock()) owner->unloadTexture(*entry.location, false);
+        entry = {};
+    }
+
     std::shared_ptr<BedrockTextureData const> resolveImageTexture(std::shared_ptr<TextureImage const> const& image,
-                                                                 std::shared_ptr<mce::TextureGroup> const& group) {
+        std::shared_ptr<mce::TextureGroup> const& group, int cardSlot = -1) {
         if (!image || !image->width || !image->height ||
             image->rgba.size() != std::size_t(image->width) * image->height * 4) return {};
-        auto& entry = imageTextures[static_cast<void const*>(image.get())];
-
-        if (entry.owner.lock() != image) {
-            if (entry.texture && entry.location)
-                if (auto previous = entry.group.lock()) previous->unloadTexture(*entry.location, false);
-            entry = {};
-        }
-        entry.owner = image;
-
-        auto matchesImage = [&](std::shared_ptr<BedrockTextureData const> const& texture) {
-            if (!texture) return false;
-            return texture->mTextureDescription->mWidth == image->width &&
-                   texture->mTextureDescription->mHeight == image->height;
+        auto& entry = cardSlot >= 0 ? cardTextures.at(cardSlot) : imageTextures[image.get()];
+        auto matches = [&] {
+            return liveImage(entry, group) && entry.texture->mTextureDescription->mWidth == image->width &&
+                entry.texture->mTextureDescription->mHeight == image->height;
         };
-        if (matchesImage(entry.texture) && entry.group.lock() == group) {
-            return entry.texture;
-        }
-        if (entry.texture || entry.location) {
-            if (entry.texture && entry.location)
-                if (auto previous = entry.group.lock()) previous->unloadTexture(*entry.location, false);
-            entry.texture.reset();
-            entry.location.reset();
-        }
         auto makeImage = [&] {
-            mce::Image bitmap(image->width, image->height, 1, mce::ImageFormat::RGBA8Unorm, mce::ImageUsage::Data);
-            bitmap.resizeImageBytesToFitImageDescription();
-            std::memcpy(bitmap.mImageBytes.data(), image->rgba.data(), std::min(bitmap.mImageBytes.size(), image->rgba.size()));
+            mce::Image bitmap(image->width, image->height, 1, mce::ImageFormat::RGBA8Unorm, mce::ImageUsage::SRGB);
             bitmap.mAlphaUsage = mce::AlphaUsage::Transparent;
+            bitmap.resizeImageBytesToFitImageDescription();
+            std::memcpy(bitmap.mImageBytes.data(), image->rgba.data(), image->rgba.size());
             return cg::ImageBuffer(std::move(bitmap));
         };
-        auto location = std::make_unique<ResourceLocation>(Core::PathView("textures/ysm_ui/image_" + std::to_string(++imageId)));
-        auto texture = group->uploadTexture(*location, makeImage()).mBedrockTextureData;
-        if (!texture || texture->mIsMissingTexture != IsMissingTexture::No || !matchesImage(texture)) {
-            group->unloadTexture(*location, false);
-            return {};
+        if (matches()) {
+            if (entry.owner.lock() == image) return entry.texture;
+            if (cardSlot >= 0 && group->updateTextureInPlace(*entry.location, makeImage()) && matches()) {
+                entry.owner = image;
+                ++frameStats.imageUploads;
+                return entry.texture;
+            }
         }
-        ++frameStats.imageUploads;
-        entry.location = std::move(location);
-        entry.texture = std::move(texture);
+        releaseImage(entry);
+        auto path = cardSlot >= 0 ? "textures/ysm_ui/card_slot_" + std::to_string(cardSlot)
+                                  : "textures/ysm_ui/image_" + std::to_string(++imageId);
+        entry.location = std::make_unique<ResourceLocation>(Core::PathView(path));
         entry.group = group;
+        entry.texture = group->uploadTexture(*entry.location, makeImage()).mBedrockTextureData;
+        if (!matches()) { releaseImage(entry); return {}; }
+        entry.owner = image;
+        ++frameStats.imageUploads;
         return entry.texture;
     }
 
-    void pruneImageTextures() {
+    void pruneImageTextures(bool all = false) {
         for (auto it = imageTextures.begin(); it != imageTextures.end();) {
-            if (!it->second.owner.expired()) { ++it; continue; }
-            if (it->second.texture && it->second.location)
-                if (auto group = it->second.group.lock()) group->unloadTexture(*it->second.location, false);
+            if (!all && !it->second.owner.expired()) { ++it; continue; }
+            releaseImage(it->second);
             it = imageTextures.erase(it);
         }
+    }
+
+    void clearImages() {
+        imageResolved.clear();
+        imageSlots.clear();
+        cardSlotAt.clear();
+        imageSlotsGroup.reset();
+        for (auto& entry : cardTextures) releaseImage(entry);
+        pruneImageTextures(true);
     }
     bool closeUi() {
 
@@ -420,11 +431,12 @@ struct NativeYsmUi::Impl {
         touchWindow = nullptr;
         if (ui.isOpen()) { retireTexture=true; ++previewGeneration; lastRenderer.reset(); previewKeyValid=false; }
         ui.close();pointer.reset();
+        clearImages();
         return std::exchange(capture,false);
     }
 };
 NativeYsmUi::NativeYsmUi():impl(std::make_unique<Impl>()){}
-NativeYsmUi::~NativeYsmUi(){impl->clearTexture();impl->clearTextTexture();}
+NativeYsmUi::~NativeYsmUi(){impl->clearImages();impl->clearTexture();impl->clearTextTexture();}
 std::optional<std::uint64_t> NativeYsmUi::updateHud(bool enabled, bool debugOverlay, Json const& settings,
     std::shared_ptr<ModelPreview const> preview, std::size_t textureIndex, ModelLoadProgress loading, std::string const& locale) {
     std::scoped_lock lock(impl->mutex);
@@ -719,6 +731,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
         transientScene.animatePreview = true;
     } else if (!hudOnly) {
         auto const& bar = *gui->mHUDHotbarRectangle;
+        impl->ui.setShiftDown((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
         impl->ui.draw(impl->width, impl->height, bar._y0);
         auto touches = NativeMenuTouch::take();
         impl->deliveredTouch |= deliverMenuTouches(touches,impl->ui,impl->pointer,impl->width,impl->height);
@@ -788,10 +801,14 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                 impl->imageSlots.clear();impl->imageResolved.clear();impl->imageSlotsGroup.reset();
             }
         } else {
-            if (sceneChanged || impl->imageSlotsGroup.lock() != group) {
+            bool const rebuildSlots = sceneChanged || impl->imageSlotsGroup.lock() != group;
+            if (rebuildSlots) {
                 impl->pruneImageTextures();
                 uiframe::collectImageSlots(scene.paint, impl->imageSlots);
                 impl->imageResolved.assign(impl->imageSlots.size(), {});
+                impl->cardSlotAt.assign(scene.paint.size(), -1);
+                for (std::size_t i = 0; i < scene.cardFrames.size(); ++i)
+                    impl->cardSlotAt.at(scene.cardFrames[i].paintIndex) = static_cast<int>(i);
                 impl->imageSlotsGroup = group;
                 ++impl->frameStats.paintScans;impl->frameStats.paintItemsScanned+=scene.paint.size();
             }
@@ -817,10 +834,13 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                 auto& resolved = impl->imageResolved[slot];
 
                 // Bedrock binds one texture per flush; uploading a new image can also change that binding.
-                if (!resolved.texture || resolved.image != paint.image) flushBatch();
-                if (resolved.image != paint.image) resolved = Impl::ResolvedImage{paint.image, {}};
-                if (!resolved.texture) resolved.texture = impl->resolveImageTexture(paint.image, group);
-                else ++impl->frameStats.imageCacheHits;
+                int cardSlot = impl->cardSlotAt[index];
+                bool frameChanged = cardSlot < 0 || rebuildSlots || scene.cardFrameRevision != impl->drawnCardRevision;
+                auto const& entry = cardSlot >= 0 ? impl->cardTextures.at(cardSlot) : impl->imageTextures[paint.image.get()];
+                if (!resolved.texture || resolved.texture != entry.texture || (frameChanged && resolved.image != paint.image) || !Impl::liveImage(entry, group)) {
+                    flushBatch();
+                    resolved = {paint.image, impl->resolveImageTexture(paint.image, group, cardSlot)};
+                } else ++impl->frameStats.imageCacheHits;
                 auto const ready = resolved.texture &&
                     resolved.texture->mTextureDescription->mWidth == paint.image->width &&
                     resolved.texture->mTextureDescription->mHeight == paint.image->height;
@@ -841,6 +861,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                 pendingTexture = resolved.texture.get();
             }
             flushBatch();
+            impl->drawnCardRevision = scene.cardFrameRevision;
             if (sampleCatalog) {
                 auto const file = impl->frameDiagnostics.parent_path() / "ui-catalog-images.json";
                 std::ofstream(file) << Json{{"session", impl->menuSession}, {"scene_revision", scene.revision},

@@ -1,4 +1,5 @@
 #include "NativeTextureUpload.h"
+#include "NativeTextureResidency.h"
 #include "mc/client/renderer/TextureGroup.h"
 #include "mc/deps/core/image/Image.h"
 #include "mc/deps/core/file/PathView.h"
@@ -112,11 +113,8 @@ bool NativeTextureUpload::residentIn(std::shared_ptr<mce::TextureGroup> const& g
     auto live = [&](auto const& handle) {
         auto [width, height] = impl->sizes.at(index);
         auto const& location = *impl->locations.at(index++);
-        return handle->mIsMissingTexture == IsMissingTexture::No
-            && handle->mTextureDescription->mWidth == width && handle->mTextureDescription->mHeight == height
-            && (static_cast<unsigned char>(handle->mTextureLoadState) & static_cast<unsigned char>(TextureLoadState::LoadedBit))
-            && group->isLoaded(location, false, Layer::Color)
-            && group->getTexture(location, false, std::nullopt, Layer::Color).mClientTexture == handle;
+        return residentColorTexture(*group, location, handle) &&
+            handle->mTextureDescription->mWidth == width && handle->mTextureDescription->mHeight == height;
     };
     auto const& set = impl->textures;
 

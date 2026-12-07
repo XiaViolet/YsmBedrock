@@ -1109,6 +1109,8 @@ int wmain(int argc, wchar_t** argv) {
             if (auto source = input.find("pack"); source != input.end()) {
                 auto const& path = source->get_ref<std::string const&>();
                 pack = ysm::ModelPack::load(std::filesystem::path(std::u8string(reinterpret_cast<char8_t const*>(path.data()), path.size())));
+                if (input.value("live_cards", false))
+                    ysm::uiCatalogWorker().configure(std::filesystem::u8path(path).parent_path());
                 snapshot.descriptor = pack->descriptor;
         snapshot.authorAvatars = pack->authorAvatars;
         snapshot.renderer = std::make_shared<ysm::ModelPreview>(*pack);
@@ -1180,7 +1182,18 @@ int wmain(int argc, wchar_t** argv) {
                         {e.value("dx",0.f),e.value("dy",0.f)},e.value("force_relative",false));
                     if(point) ui.mouse(e.value("button",0),e.value("value",0),point->x,point->y);
                 }
-                else if(op!="draw")throw std::runtime_error("Unknown UI event");
+                else if(op=="wait_card_frame") {
+                    auto draw = [&]() -> ysm::UiScene const& {
+                        return ui.draw(input.value("width",640.f),input.value("height",360.f),input.value("hotbar_top",-1.f));
+                    };
+                    auto before = draw().cardFrameRevision;
+                    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                    while (std::chrono::steady_clock::now() < deadline) {
+                        auto const& next = draw();
+                        if (!next.loadingCards && next.cardFrameRevision != before) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                    }
+                } else if(op!="draw")throw std::runtime_error("Unknown UI event");
                 auto const& scene=ui.draw(input.value("width",640.f),input.value("height",360.f),input.value("hotbar_top",-1.f));auto commands=ysm::Json::array();
                 for(auto const& c:ui.takeCommands()){commands.push_back({{"kind",c.kind},{"key",c.key},{"value",c.value},{"label",c.label},{"generation",c.generation}});
                     if (!c.texture.empty()) commands.back()["texture"] = c.texture;
@@ -1196,6 +1209,7 @@ int wmain(int argc, wchar_t** argv) {
                 auto split=std::min(scene.overlayStart,scene.paint.size());auto paint=std::span<ysm::UiPaint const>(scene.paint);
                 auto main=ysm::buildUiMesh(paint.first(split)),cursor=ysm::buildUiMesh(scene.cursor);
                 frame["scene_revision"]=scene.revision;
+                frame["card_frame_revision"]=scene.cardFrameRevision;
                 frame["mesh_vertices"]=main.size()+cursor.size();frame["mesh_batches"]=ysm::uiMeshBatches(main.size())+ysm::uiMeshBatches(cursor.size());
                 for(auto const& p:scene.paint)if(!p.text.empty())frame["text"].push_back({{"text",p.text},{"x",p.rect.x},{"y",p.rect.y},{"w",p.rect.w},{"h",p.rect.h},{"centered",p.centered}});
                 if(input.value("paint",false)) {
@@ -1211,6 +1225,7 @@ int wmain(int argc, wchar_t** argv) {
                         }
                     }
                     frame["overlay_start"]=scene.overlayStart;
+                    if(scene.previewForeground)frame["preview_foreground"]=scene.previewForeground->path;
                     if(scene.preview)frame["preview"]={{"x",scene.preview->x},{"y",scene.preview->y},{"w",scene.preview->w},{"h",scene.preview->h}};
                 }
                 frames.push_back(std::move(frame));
@@ -1236,10 +1251,16 @@ int wmain(int argc, wchar_t** argv) {
             };
             auto first = ysm::cardart::render(pack, renderer);
             ysm::Json result{{"version", ysm::cardCacheVersion}, {"first", digest(first)}, {"frames", ysm::Json::array()}};
+            std::optional<ysm::cardart::FrameKey> previousPose;
+            std::shared_ptr<ysm::TextureImage const> lastFrame;
             for (auto const& event : options.at("events")) {
                 double t = event.at("time");
                 state.update(event.value("hover", false), event.value("focus", false), t);
-                auto image = ysm::cardart::render(actor, renderer, pack.selectedTexture, t, options.value("tile", false), state);
+                auto image = ysm::cardart::render(actor, renderer, pack.selectedTexture, t, options.value("tile", false), state, {},
+                    options.value("skip_static", false) ? &previousPose : nullptr);
+                bool reused = !image && lastFrame;
+                if (image) lastFrame = image;
+                else image = lastFrame;
                 if (image && event.contains("output_rgba")) {
                     auto file = event.at("output_rgba").get<std::string>();
                     std::ofstream out(std::filesystem::path(std::u8string(file.begin(), file.end())), std::ios::binary);
@@ -1249,6 +1270,46 @@ int wmain(int argc, wchar_t** argv) {
                 std::size_t visible = 0;
                 if (image) for (std::size_t i = 3; i < image->rgba.size(); i += 4) visible += image->rgba[i] != 0;
                 result["frames"].push_back({{"pixels", visible}, {"rgba", digest(image)}});
+                if (options.value("skip_static", false)) result["frames"].back()["reused"] = reused;
+            }
+            if (options.value("skin_cache", false)) {
+                auto mesh = actor.catalogFrame(pack.selectedTexture, 0., true, -1, -1, -1);
+                auto skin = mesh.skin;
+                std::vector<std::shared_ptr<ysm::TextureImage const>> skins;
+                auto initial = renderer.skinUploadCount();
+                for (int n = 0; n < 16; ++n) skins.push_back(std::make_shared<ysm::TextureImage>(*skin));
+                for (int pass = 0; pass < 2; ++pass) {
+                    for (auto const& item : skins) { mesh.skin = item; renderer.render(mesh, 16); }
+                    result["skin_uploads"].push_back(renderer.skinUploadCount() - initial);
+                }
+                mesh.skin = std::make_shared<ysm::TextureImage>(*skin);
+                renderer.render(mesh, 16);
+                mesh.skin = skins.back();
+                renderer.render(mesh, 16);
+                mesh.skin = skins.front();
+                renderer.render(mesh, 16);
+                result["skin_uploads"].push_back(renderer.skinUploadCount() - initial);
+            }
+            if (auto rates = options.find("card_rates"); rates != options.end()) {
+                auto model = std::make_shared<ysm::ModelPreview>(pack);
+                auto& worker = ysm::UiCardAnimator::instance();
+                std::vector<ysm::UiCardAnimator::Card> cards;
+                for (int i = 0; i < 5; ++i) cards.push_back({std::to_string(i), 0, model, i == 0});
+                for (int cap : *rates) {
+                    worker.show(cards, 1, {}, cap);
+                    std::vector<std::shared_ptr<ysm::TextureImage const>> seen(cards.size());
+                    std::vector<int> counts(cards.size());
+                    auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+                    while (std::chrono::steady_clock::now() < end) {
+                        for (std::size_t i = 0; i < cards.size(); ++i) {
+                            auto image = worker.image(cards[i]);
+                            if (image && image != seen[i]) { ++counts[i]; seen[i] = std::move(image); }
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    }
+                    worker.show({}, 1);
+                    result["card_rates"].push_back(counts);
+                }
             }
             if (options.value("live_tiles", false)) {
                 auto model = std::make_shared<ysm::ModelPreview>(pack);

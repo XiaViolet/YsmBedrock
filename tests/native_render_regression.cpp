@@ -1,4 +1,5 @@
 #include "BoneVisual.h"
+#include "NativeTextureResidency.h"
 #include "NativePoseLayout.h"
 #include "HandSlotBinding.h"
 #include "ShieldBlockReaction.h"
@@ -20,6 +21,35 @@ using namespace ysm;
 
 void require(bool passed, char const* label) {
     if (!passed) throw std::runtime_error(label);
+}
+
+void textureResidency() {
+    struct Handle {
+        IsMissingTexture mIsMissingTexture = IsMissingTexture::No;
+        TextureLoadState mTextureLoadState = TextureLoadState::LoadedBit;
+    } image, replacement;
+    struct Group {
+        Handle* bound;
+        bool loaded = true;
+        bool isLoaded(int slot, bool, cg::TextureSetLayerType layer) const {
+            return loaded && slot == 3 && layer == cg::TextureSetLayerType::Color;
+        }
+        struct Binding { Handle* mClientTexture; };
+        Binding getTexture(int, bool, std::nullopt_t, cg::TextureSetLayerType) const { return {bound}; }
+    } group{&image};
+    require(residentColorTexture(group, 3, &image), "uploaded icon");
+    image.mIsMissingTexture = IsMissingTexture::Yes;
+    require(!residentColorTexture(group, 3, &image), "missing tile is not a cache hit");
+    image.mIsMissingTexture = IsMissingTexture::No;
+    image.mTextureLoadState = TextureLoadState::PendingBit;
+    require(!residentColorTexture(group, 3, &image), "pending upload is not drawable");
+    image.mTextureLoadState = TextureLoadState::LoadedBit;
+    group.loaded = false;
+    require(!residentColorTexture(group, 3, &image), "unloaded group slot");
+    group.loaded = true;
+    group.bound = &replacement;
+    require(!residentColorTexture(group, 3, &image) && residentColorTexture(group, 3, &replacement),
+            "group rebind invalidates stale handle and accepts replacement");
 }
 
 void boneLayout() {
@@ -213,6 +243,7 @@ void skinPublication() {
 }
 
 int main() {
+    textureResidency();
     skinPublication();
     ShieldBlockReaction reaction;
     require(!reaction.sample(100, false, 75, 0), "old shield hit is not replayed");

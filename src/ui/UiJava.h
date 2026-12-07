@@ -267,19 +267,30 @@ inline std::uint32_t nameBarColor(TextureImage const* texture) {
     return 0xff000000u | (average(0) << 16) | (average(1) << 8) | average(2);
 }
 
-inline void tooltip(Context& ctx, UiRect anchor, std::string const& value) {
+inline void tooltip(Context& ctx, UiRect anchor, std::vector<TooltipLine> const& content) {
     float const minX = -ctx.metrics.ox / ctx.metrics.scale + 2.f;
     float const minY = -ctx.metrics.oy / ctx.metrics.scale + 2.f;
     float const maxX = designWidth - minX, maxY = designHeight - minY;
     float const available = std::max(1.f, maxX - minX - 2 * tooltipPadding);
-    auto lines = wrapText(value, std::min(240.f, available));
-    auto limit = std::max(1, static_cast<int>((maxY - minY - 2 * tooltipPadding) / javaLineHeight));
-    if (lines.size() > static_cast<std::size_t>(limit)) lines.resize(limit);
-    if (lines.empty()) return;
+    constexpr float bottomInset = 3.f;
+    auto limit = static_cast<std::size_t>(std::max(1.f, (maxY - minY - 2 * tooltipPadding - bottomInset) / javaLineHeight));
+    std::vector<TooltipLine> lines;
     float width = 0;
-    for (auto const& line : lines) width = std::max(width, glyphRunWidth(line));
+    for (auto const& item : content) {
+        if (lines.size() == limit) break;
+        auto value = item.label + item.text;
+        std::erase(value, '\r');
+        auto wrapped = split(value, std::min(240.f, available), limit - lines.size());
+        if (wrapped.empty()) wrapped.emplace_back();
+        for (auto& row : wrapped) {
+            width = std::max(width, glyphRunWidth(row));
+            auto label = !item.label.empty() && row.starts_with(item.label) ? item.label : std::string{};
+            lines.push_back({row.substr(label.size()), item.color, std::move(label)});
+        }
+    }
+    if (lines.empty()) return;
     width += 2 * tooltipPadding;
-    float const height = lines.size() * javaLineHeight + 2 * tooltipPadding;
+    float const height = lines.size() * javaLineHeight + 2 * tooltipPadding + bottomInset;
     float y = anchor.y + anchor.h + 2.f;
     if (y + height > maxY) y = anchor.y - height - 2.f;
     UiRect const box{std::clamp(anchor.x, minX, std::max(minX, maxX-width)),
@@ -304,9 +315,18 @@ inline void tooltip(Context& ctx, UiRect anchor, std::string const& value) {
     }
     float lineY = box.y + tooltipPadding;
     for (auto const& line : lines) {
-        text(ctx, {box.x + tooltipPadding, lineY, width - 2 * tooltipPadding, javaLineHeight}, line, textColor);
+        auto x = box.x + tooltipPadding;
+        if (!line.label.empty()) {
+            text(ctx, {x, lineY, width - 2 * tooltipPadding, javaLineHeight}, line.label, textColor);
+            x += glyphRunWidth(line.label);
+        }
+        text(ctx, {x, lineY, box.x + width - tooltipPadding - x, javaLineHeight}, line.text, line.color);
         lineY += javaLineHeight;
     }
+}
+
+inline void tooltip(Context& ctx, UiRect anchor, std::string const& value) {
+    if (!value.empty()) tooltip(ctx, anchor, std::vector<TooltipLine>{{value, textColor}});
 }
 
 }

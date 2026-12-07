@@ -71,7 +71,14 @@ struct PreviewDepthRenderer::Impl {
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11DepthStencilView> depth;
     ComPtr<ID3D11ShaderResourceView> atlas;
-    std::weak_ptr<TextureImage const> lastSkin;
+    struct CachedSkin {
+        std::weak_ptr<TextureImage const> owner;
+        ComPtr<ID3D11ShaderResourceView> view;
+        bool translucent;
+    };
+    // Front is least recently bound. Weak owners let us reclaim SRVs when a card leaves the page.
+    std::vector<CachedSkin> skins;
+    std::uint64_t skinUploads = 0;
     unsigned width = 0, height = 0;
     bool skinTranslucent = false;
 
@@ -146,7 +153,15 @@ struct PreviewDepthRenderer::Impl {
         if (!skin || skin->width == 0 || skin->height == 0 ||
             skin->rgba.size() != size_t(skin->width) * skin->height * 4)
             throw std::runtime_error("Invalid preview skin");
-        if (lastSkin.lock() == skin) return;
+        std::erase_if(skins, [](auto const& entry) { return entry.owner.expired(); });
+        auto hit = std::find_if(skins.begin(), skins.end(), [&](auto const& entry) { return entry.owner.lock() == skin; });
+        if (hit != skins.end()) {
+            atlas = hit->view;
+            skinTranslucent = hit->translucent;
+            ctx->PSSetShaderResources(0, 1, atlas.GetAddressOf());
+            std::rotate(hit, hit + 1, skins.end());
+            return;
+        }
         skinTranslucent=false;
         for(std::size_t i=3;i<skin->rgba.size();i+=4) if(skin->rgba[i]>0 && skin->rgba[i]<255){skinTranslucent=true;break;}
         auto desc = textureDesc(skin->width, skin->height, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
@@ -156,7 +171,9 @@ struct PreviewDepthRenderer::Impl {
         check(device->CreateTexture2D(&desc, &source, &texture), "skin texture");
         check(device->CreateShaderResourceView(texture.Get(), nullptr, atlas.ReleaseAndGetAddressOf()), "skin view");
         ctx->PSSetShaderResources(0, 1, atlas.GetAddressOf());
-        lastSkin = skin;
+        if (skins.size() == 16) skins.erase(skins.begin());
+        skins.push_back({skin, atlas, skinTranslucent});
+        ++skinUploads;
     }
 
     void draw(std::span<PreviewMeshVertex const> data) {
@@ -191,6 +208,7 @@ struct PreviewDepthRenderer::Impl {
 
 PreviewDepthRenderer::PreviewDepthRenderer() : impl(std::make_unique<Impl>()) {}
 PreviewDepthRenderer::~PreviewDepthRenderer() = default;
+std::uint64_t PreviewDepthRenderer::skinUploadCount() const { return impl->skinUploads; }
 void PreviewDepthRenderer::clearFrame() {
     auto& g = *impl;
     if (!g.width && !g.height && !g.atlas && !g.vertices && !g.color) return;
@@ -201,7 +219,7 @@ void PreviewDepthRenderer::clearFrame() {
     g.ctx->IASetVertexBuffers(0, 1, &emptyBuffer, &zero, &zero);
     g.ctx->OMSetRenderTargets(0, nullptr, nullptr);
     g.atlas.Reset();
-    g.lastSkin.reset();
+    g.skins.clear();
     g.vertices.Reset();
     g.capacity = 0;
     g.target.Reset();

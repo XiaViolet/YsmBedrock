@@ -337,6 +337,7 @@ class Source {
     std::map<std::string, std::shared_ptr<TextureImage const>> images;
     std::map<std::string, std::string> resourceHashes;
     std::map<std::string, mz_uint> zipFiles;
+    std::string archiveHash;
     bool roomInput = false;
     std::size_t roomJsonNodes{}, roomBones{}, roomPrimitives{};
     int zipIndex(std::string const& name) {
@@ -363,6 +364,10 @@ class Source {
             }
         }
         if (candidates.empty()) candidates = std::move(rawRoots);
+        if (candidates.size() > 1 || (candidates.empty() && std::any_of(paths.begin(), paths.end(), [](auto path) {
+            for (auto& c : path) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return path.ends_with(".ysm") || path.ends_with(".zip");
+        }))) throw std::runtime_error("检测到模型合集压缩包，请先解压到 models 目录下的文件夹。 Collection ZIP detected; extract it into a folder inside models/.");
         if (candidates.size() != 1) throw std::runtime_error("Expected exactly one source model in archive (ysm.json or main.json and arm.json)");
         safeRelative(candidates.front());
         auto slash = candidates.front().find_last_of('/');
@@ -386,7 +391,7 @@ public:
         } else if (_wcsicmp(path.extension().c_str(), L".ysm") == 0) {
             if (isLegacyV3(path)) {
 
-                std::string hash;
+                auto& hash = archiveHash;
                 std::filesystem::path cacheDirectory, cacheFile;
                 std::uint64_t expectedBytes = 0;
                 try {
@@ -543,6 +548,7 @@ public:
         }
         return std::filesystem::is_regular_file(directoryPath(name));
     }
+    std::string const& fileHash() const { return archiveHash; }
     bool packedV3() const { return static_cast<bool>(decodedV3); }
 
     std::vector<unsigned char> document(std::string const& name) { return read(name); }
@@ -1128,9 +1134,25 @@ Json ModelPack::uiInfo(std::filesystem::path const& source) {
         return path;
     };
     auto const textures = manifest.value("files", Json::object()).value("player", Json::object()).value("texture", Json::array());
-    return {{"texture_count", textures.is_array() || textures.is_object() ? textures.size() : 1},
+    Json info = {{"texture_count", textures.is_array() || textures.is_object() ? textures.size() : 1},
         {"metadata", manifest.at("metadata")}, {"languages", catalogTranslations(readModelLanguages(input, manifest))},
         {"thumbnail", reference("thumbnail")}, {"icon", reference("icon")}};
+    auto path = source.generic_u8string();
+    info["source"] = std::string(path.begin(), path.end());
+    info["source_spec"] = manifest.at("spec");
+    for (auto key : {"export", "version", "hash"}) if (manifest.contains(key)) info[key] = manifest.at(key);
+    if (!input.fileHash().empty()) info["hash"] = input.fileHash();
+    auto const& player = manifest.at("files").at("player");
+    auto main = player.at("model").at("main").get<std::string>();
+    if (input.contains(main)) {
+        auto geometry = input.json(main);
+        auto const& bones = geometry.at("minecraft:geometry").at(0).at("bones");
+        std::size_t cubes = 0;
+        for (auto const& bone : bones)
+            if (auto it = bone.find("cubes"); it != bone.end() && it->is_array()) cubes += it->size();
+        info["stats"] = {{"bones", bones.size()}, {"cubes", cubes}, {"faces", geometryFaceCount(geometry)}};
+    }
+    return info;
 }
 
 Json ModelPack::catalogLanguages() const { return catalogTranslations(languages); }

@@ -13,6 +13,7 @@ namespace ysm {
 using namespace ui::actions;
 
 bool YsmUi::key(int key,bool down,bool control,std::string text,bool shift,bool alt) {
+    setShiftDown(key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT ? down : shift);
     sceneDirty = true;
     if (hud.active && down) {
         if (key == VK_ESCAPE) { hud.active = false; hud.drag = 0; return true; }

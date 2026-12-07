@@ -14,6 +14,7 @@ struct CachedModelMetadata {
     ModelFileStamp stamp;
     std::string name, author;
     Json languages;
+    Json details = Json::object();
 };
 struct ModelCardRequest {
     std::string source;

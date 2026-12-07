@@ -61,6 +61,40 @@ class ModelLibraryTests(unittest.TestCase):
             return json.loads(result.stdout)['source']
         return result
 
+    def test_collection_archives_explain_extraction(self):
+        for index, members in enumerate([['a/ysm.json', 'b/ysm.json'], ['nested.ZIP', 'other.ysm']]):
+            path = self.root / f'collection-{index}.zip'
+            with zipfile.ZipFile(path, 'w') as archive:
+                for name in members:
+                    archive.writestr(name, b'{}')
+            result = self.import_model(path, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('解压', result.stderr)
+            self.assertIn('models/', result.stderr)
+
+    def test_unloaded_catalog_stats_and_metadata_survive_cache_hit(self):
+        model = self.source('metadata', folder=True)
+        manifest = json.loads((model / 'ysm.json').read_text())
+        manifest['metadata'].update(tips='Tip', authors=[{'name':'A','role':'Rig'}, {'name':'B','role':'Art'}],
+                                    version='v2', license='CC0')
+        (model / 'ysm.json').write_text(json.dumps(manifest))
+        geo = json.loads((model / 'main.json').read_text())
+        geo['minecraft:geometry'][0]['bones'][0]['cubes'] = [dict(origin=[0,0,0], size=[1,1,1], uv=[0,0])]
+        (model / 'main.json').write_text(json.dumps(geo))
+        archive_path = self.models / 'metadata.zip'
+        with zipfile.ZipFile(archive_path, 'w') as archive:
+            for file in model.rglob('*'):
+                if file.is_file():
+                    archive.write(file, file.relative_to(model))
+        refresh = {'action':'browse', 'source':''}
+        for frame in self.run_library([refresh, refresh]):
+            row = next(r for r in frame['library']['catalog'] if r['source'] == archive_path.name)
+            self.assertEqual(row['status'], 'unloaded')
+            self.assertEqual(row['stats'], {'bones':1, 'cubes':1, 'faces':6})
+            self.assertEqual(row['texture_count'], 2)
+            for key in ('authors','version','license','tips'):
+                self.assertEqual(row[key], manifest['metadata'][key])
+
     def test_refresh_from_empty_selection_discovers_models_without_wearing_them(self):
         refresh = {'action': 'browse', 'source': ''}
         self.assertEqual(self.run_library([refresh])[0]['library']['catalog'], [])

@@ -83,10 +83,15 @@ SourceCardInfo cardInfo(Json const& info) {
     if (metadata != info.end() && metadata->is_object()) {
         card.name = text(*metadata, "name");
         card.author = authorName(*metadata);
-        for (auto key : {"version", "license"}) if (auto item = metadata->find(key); item != metadata->end())
+        if (auto authors = metadata->find("authors"); authors != metadata->end() && authors->is_array()) {
+            for (auto const& author : *authors)
+                card.details["authors"].push_back({{"name", text(author, "name")}, {"role", text(author, "role")}});
+        }
+        for (auto key : {"tips", "version", "license", "export"}) if (auto item = metadata->find(key); item != metadata->end())
             card.details[key] = *item;
     }
-    if (info.contains("texture_count")) card.details["texture_count"] = info.at("texture_count");
+    for (auto key : {"stats", "texture_count", "hash", "export", "version", "source_spec"})
+        if (info.contains(key)) card.details[key] = info.at(key);
     auto const languages = info.find("languages");
     if (languages != info.end() && languages->is_object()) card.languages = *languages;
     for (auto key : {"thumbnail", "icon"}) {
@@ -304,29 +309,22 @@ ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack
                         if (cached != archiveMetadata.end() && cached->second.stamp == *stamp) {
                             displayMetadata(row, cached->second.name, cached->second.author);
                             row["languages"] = cached->second.languages;
+                            row.update(cached->second.details);
                             target.archive.emplace(entry.source, cached->second);
                         } else target.pending.emplace(entry.source, *stamp);
                     }
                 } else {
                     SourceCardInfo card;
-                    if (stamp && cachedCard(entry.path, *stamp, card)) {
-                        displayMetadata(row, card.name, card.author);
-                        row.update(card.details);
-                        row["languages"] = card.languages;
-                        if (!card.thumbnail.empty()) row["thumbnail"] = card.thumbnail;
-                        if (!card.icon.empty()) row["icon"] = card.icon;
-                    } else {
+                    if (!stamp || !cachedCard(entry.path, *stamp, card)) {
                         auto info = ModelPack::uiInfo(entry.path);
                         if (stamp) rememberCard(entry.path, *stamp, info);
-                        auto const& metadata = info.at("metadata");
-                        displayMetadata(row, text(metadata, "name"), authorName(metadata));
-                        for (auto key : {"version", "license"}) if (metadata.contains(key)) row[key] = metadata.at(key);
-                        row["texture_count"] = info.at("texture_count");
-                        row["languages"] = std::move(info.at("languages"));
-
-                        for (auto key : {"thumbnail", "icon"})
-                            if (auto found = info.find(key); found != info.end() && found->is_string()) row[key] = *found;
+                        card = cardInfo(info);
                     }
+                    displayMetadata(row, card.name, card.author);
+                    row.update(card.details);
+                    row["languages"] = std::move(card.languages);
+                    if (!card.thumbnail.empty()) row["thumbnail"] = std::move(card.thumbnail);
+                    if (!card.icon.empty()) row["icon"] = std::move(card.icon);
                 }
             } catch (std::exception const&) {   }
             target.row = std::move(row);
@@ -425,13 +423,17 @@ ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack
                 row["status"] = "ready";
                 row["name"] = entry.id;
                 displayMetadata(row, name, author);
-                for (auto key : {"version", "license"}) if (metadata.contains(key)) row[key] = metadata.at(key);
-                row["texture_count"] = pack.textures.size();
+                Json info{{"metadata", metadata}, {"texture_count", pack.textures.size()}, {"hash", pack.localContentKey},
+                          {"source_spec", pack.descriptor.at("spec")},
+                          {"stats", {{"bones", pack.boneCount}, {"cubes", pack.cubeCount}, {"faces", pack.faceCount}}}};
+                for (auto key : {"version", "export"}) if (pack.descriptor.contains(key)) info[key] = pack.descriptor.at(key);
+                auto details = cardInfo(info).details;
+                row.update(details);
                 auto languages = pack.catalogLanguages();
                 row["languages"] = languages;
 
                 if (auto stamp = legacyV3Stamps.find(entry.source); stamp != legacyV3Stamps.end())
-                    result.archiveMetadata.insert_or_assign(entry.source, CachedModelMetadata{stamp->second, name, author, std::move(languages)});
+                    result.archiveMetadata.insert_or_assign(entry.source, CachedModelMetadata{stamp->second, name, author, std::move(languages), std::move(details)});
                 result.source = entry.source;
                 result.pendingCards.erase(entry.source);
                 pack.librarySource = entry.source;
@@ -599,7 +601,7 @@ std::optional<CachedModelMetadata> ModelLibrary::readCard(ModelCardRequest const
         rememberCard(request.path, request.stamp, info);
         card = cardInfo(info);
     }
-    return CachedModelMetadata{request.stamp, std::move(card.name), std::move(card.author), std::move(card.languages)};
+    return CachedModelMetadata{request.stamp, std::move(card.name), std::move(card.author), std::move(card.languages), std::move(card.details)};
 }
 void ModelLibrary::applyCard(ModelCardRequest const& request, CachedModelMetadata metadata) {
     if (fileStamp(request.path) != metadata.stamp) return;
@@ -607,6 +609,7 @@ void ModelLibrary::applyCard(ModelCardRequest const& request, CachedModelMetadat
         if (row.value("source", "") != request.source || row.value("status", "") != "unloaded") continue;
         displayMetadata(row, metadata.name, metadata.author);
         row["languages"] = metadata.languages;
+        row.update(metadata.details);
         archiveMetadata.insert_or_assign(request.source, std::move(metadata));
         pendingCards.erase(request.source);
         break;

@@ -52,6 +52,7 @@ class ModelPreview {
     mutable AnimationEvaluation evaluation;
     mutable EntityQueries queries;
     mutable Pose lastPose;
+    mutable std::optional<std::set<std::string>> catalogBones;
 
     mutable std::uint64_t lastPoseDigest = 0;
     GeometryFaces collect(std::string const& clip, double time, PreviewCamera const& view,
@@ -71,10 +72,12 @@ public:
     std::shared_ptr<TextureImage const> backdrop() const { return background; }
     std::shared_ptr<TextureImage const> frontLayer() const { return foreground; }
     double catalogFadeSeconds() const;
+    PreviewPose catalogPose(std::size_t texture, double time, bool tile, double hoverStart,
+                            double fadeStart, double focusStart) const;
     PreviewMesh catalogFrame(std::size_t texture, double time, bool tile, double hoverStart,
                              double fadeStart, double focusStart) const;
     PreviewPoseView samplePose(std::string const& clip, double time, std::size_t texture,
-        PreviewCamera const* inventoryView = nullptr) const;
+        PreviewCamera const* inventoryView = nullptr, bool computeDigest = true) const;
     PreviewMesh meshInLibrary(std::string const& clip, double time, PreviewCamera const& view, std::size_t texture) const;
     TextureImage renderInLibrary(std::string const& clip, double time, PreviewCamera const& view,
         std::size_t texture, unsigned width, unsigned height) const;

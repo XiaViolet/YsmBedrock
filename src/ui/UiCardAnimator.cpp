@@ -19,6 +19,7 @@ void UiCardAnimator::run() {
     std::map<std::uint64_t, Actor> actors;
     std::uint64_t seen = 0;
     std::unique_lock lock(mutex);
+    auto burstStart = Clock::now();
     while (!stop) {
         if (seen != revision) {
             std::vector<std::uint64_t> visible;
@@ -32,22 +33,28 @@ void UiCardAnimator::run() {
         }
         auto now = seconds();
         Slot* chosen = nullptr;
-        double best = 1.;
+        double nextDue = std::numeric_limits<double>::infinity();
         for (auto& slot : slots) {
-            if (slot.failed || now < slot.retry) continue;
-            int fps = (slot.card.hover || slot.card.focus ? 8 : 2) * (level + 1);
-            double debt = slot.last < 0 ? 1000. + fps : (now - slot.last) * fps;
-            if (debt > best) { best = debt; chosen = &slot; }
+            if (slot.failed) continue;
+            auto due = std::max(slot.nextDue, slot.retry);
+            if (due < nextDue) { nextDue = due; chosen = &slot; }
         }
         if (!chosen) {
-            if (slots.empty()) cv.wait(lock);
-            else cv.wait_for(lock, std::chrono::milliseconds(20));
+            cv.wait(lock);
+            burstStart = Clock::now();
             continue;
         }
+        if (nextDue > now) {
+            cv.wait_until(lock, std::chrono::time_point<Clock, std::chrono::duration<double>>(
+                                    std::chrono::duration<double>(nextDue)));
+            burstStart = Clock::now();
+            continue;
+        }
+        constexpr int normal[] = {12, 20, 30}, active[] = {24, 30, 45};
         Slot job = *chosen;
-        chosen->last = now;
+        auto fps = (job.card.hover || job.card.focus) ? active[level] : normal[level];
+        chosen->nextDue = now + 1. / std::min(fps, fpsLimit);
         auto root = library;
-        auto const interval = std::chrono::milliseconds(1000 / (15 * (level + 1)));
         lock.unlock();
         std::shared_ptr<TextureImage const> frame;
         bool failed = false;
@@ -93,7 +100,7 @@ void UiCardAnimator::run() {
             actor.used = now;
             if (!renderer) renderer = std::make_unique<PreviewDepthRenderer>();
             frame = cardart::render(*actor.player, *renderer, actor.texture, now - job.start,
-                                    bool(job.card.tiles), job.state, job.card.source);
+                                    bool(job.card.tiles), job.state, job.card.source, &actor.previous);
         } catch (std::exception const&) { failed = true; }
         if (failed) actors.erase(job.serial);
         if (frame && job.image && frame->rgba == job.image->rgba) frame.reset();
@@ -104,7 +111,11 @@ void UiCardAnimator::run() {
             if (frame) { slot.image = std::move(frame); ++generation; }
             break;
         }
-        cv.wait_for(lock, interval, [&] { return stop || revision != seen; });
+        // Bound a saturated batch while letting all cards already due run back to back.
+        if (Clock::now() - burstStart >= std::chrono::milliseconds(16)) {
+            cv.wait_until(lock, Clock::now() + std::chrono::milliseconds(1), [&] { return stop || revision != seen; });
+            burstStart = Clock::now();
+        }
     }
 }
 }

@@ -11,6 +11,7 @@ public:
     PreviewDepthRenderer();
     ~PreviewDepthRenderer();
     void clearFrame();
+    std::uint64_t skinUploadCount() const;
 
     TextureImage render(PreviewMesh const& mesh, unsigned side);
 

@@ -10,7 +10,7 @@
 namespace ysm::ui {
 
 inline constexpr float javaPreviewBoxX = 5.f;
-inline constexpr float javaPreviewBoxY = 45.f;
+inline constexpr float javaPreviewBoxY = 29.f;
 inline constexpr float javaPreviewBoxWidth = 125.f;
 inline constexpr float javaPreviewBoxHeight = 171.f;
 

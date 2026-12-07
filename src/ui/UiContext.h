@@ -89,6 +89,11 @@ inline void clippedTextLine(Painter& painter, UiRect box, std::string const& tex
     painter.push({box, color, std::move(line), scale, centered});
 }
 
+struct TooltipLine {
+    std::string text;
+    std::uint32_t color = 0xfff3efe0;
+    std::string label;
+};
 struct Context {
 
     UiScene& scene;
@@ -140,11 +145,16 @@ struct Context {
     float& wheelConfigMaxScroll;
     int& wheelConfigHovered;
 
-    std::string tooltipText;
+    bool shiftDown = false;
+    std::vector<TooltipLine> tooltipLines;
     UiRect tooltipAnchor{};
 
     void tooltip(UiRect anchor, std::string text) {
-        if (!text.empty()) { tooltipAnchor = anchor; tooltipText = std::move(text); }
+        if (!text.empty()) tooltip(anchor, std::vector<TooltipLine>{{std::move(text)}});
+    }
+    void tooltip(UiRect anchor, std::vector<TooltipLine> lines) {
+        tooltipAnchor = anchor;
+        tooltipLines = std::move(lines);
     }
 
     char const* tr(char const* zh, char const* en) const { return uiText(data.locale, zh, en); }

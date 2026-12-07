@@ -313,7 +313,7 @@ class UiTests(unittest.TestCase):
         opened = self.click([dict(op='open')], '候选', **data)
         frame = self.session(opened, **data)[-1]
         self.assertTrue(frame['candidate_preview'] and frame['animate_preview'])
-        self.assertEqual(frame['preview_clip'], 'greet')
+        self.assertEqual(frame['preview_clip'], 'idle')
         self.assertEqual(frame['source'], 'model.zip')
         worn = self.session(self.click(opened, '使用此模型', **data), **data)[-1]
         self.assertEqual([(c['kind'], c['key']) for c in worn['commands']], [('wear', '候选.zip')])
@@ -326,9 +326,9 @@ class UiTests(unittest.TestCase):
         frame = self.session(selected, **data)[-1]
         self.assertEqual(frame['preview_clip'], 'dance')
         self.assertEqual(frame['commands'], [])
-        # Returning to the catalog must restore the candidate's authored default.
+        # The large catalog portrait follows the pointer in idle, even after an action audition.
         auto = self.session(self.click(selected, '返回', **data), **data)[-1]
-        self.assertEqual((auto['commands'], auto['preview_clip']), ([], 'greet'))
+        self.assertEqual((auto['commands'], auto['preview_clip']), ([], 'idle'))
         unrelated = self.session(self.icon(self.click(selected, '返回', **data), 'info', **data), **data)[-1]
         self.assertFalse(unrelated['candidate_preview'])
         self.assertEqual(unrelated['preview_clip'], '')
@@ -562,9 +562,9 @@ class UiTests(unittest.TestCase):
     def test_catalog_frames_hide_alternate_parts_in_real_pixels(self):
         events = [dict(time=0), dict(time=.25), dict(time=.5, hover=True),
                   dict(time=.75, hover=True, focus=True), dict(time=1), dict(time=1.15), dict(time=1.4)]
-        def measure(path, tile=False):
+        def measure(path, tile=False, skip_static=False):
             result = subprocess.check_output([EXE, '--catalog-frames', path,
-                json.dumps(dict(tile=tile, events=events))], encoding='utf-8', timeout=30)
+                json.dumps(dict(tile=tile, events=events, skip_static=skip_static))], encoding='utf-8', timeout=30)
             return json.loads(result)
         def cube(name, x):
             return dict(name=name, cubes=[dict(origin=[x, 4, -2], size=[5, 9, 4], uv=[0, 0])])
@@ -604,6 +604,11 @@ class UiTests(unittest.TestCase):
                     self.assertTrue(all(f['pixels'] > 0 for f in frames))
                     self.assertGreater(measure(exposed, tile)['frames'][0]['pixels'], frames[0]['pixels'])
                     hashes = [f['rgba'] for f in frames]
+                    cached = measure(mixed, tile, True)['frames']
+                    self.assertEqual([f['rgba'] for f in cached], hashes)
+                    self.assertFalse(cached[0]['reused'])
+                    self.assertTrue(cached[1]['reused'])
+                    self.assertFalse(cached[2]['reused'])  # Hover transition invalidates even a static pose.
                     if tile:
                         self.assertEqual(len(set(hashes)), 1)
                     else:
@@ -624,7 +629,19 @@ class UiTests(unittest.TestCase):
         idle = dict(loop=True,animation_length=1,bones=dict(root=dict(position={'0':[0,0,0],'.5':[8,0,0],'1':[0,0,0]})))
         (folder/'animation.json').write_text(json.dumps(dict(animations=dict(idle=idle))), encoding='utf-8')
         result = json.loads(subprocess.check_output([EXE,'--catalog-frames',folder,
-            json.dumps(dict(events=[],live_tiles=True))], encoding='utf-8', timeout=10))
+            json.dumps(dict(events=[],live_tiles=True,skin_cache=True,card_rates=[60,8]))], encoding='utf-8', timeout=20))
+        self.assertEqual(result['skin_uploads'], [16, 16, 18])
+        regular, capped = result['card_rates']
+        # Five active slots must make progress within the same second, including the non-hovered four.
+        self.assertGreaterEqual(min(regular), 8, regular)
+        self.assertGreater(regular[0], 10, regular)
+        self.assertTrue(all(2 <= n <= 8 for n in capped), capped)
+        data = dict(pack=str(folder), enabled=True, width=920, height=540, live_cards=True)
+        events = self.icon([dict(op='open')], 'textures', **data)
+        a, b = self.session(events + [dict(op='wait_card_frame')] * 2, **data)[-2:]
+        self.assertGreater(a['card_frame_revision'], 0)
+        self.assertGreater(b['card_frame_revision'], a['card_frame_revision'])
+        self.assertEqual(a['scene_revision'], b['scene_revision'])
         self.assertEqual(result['live_hashes'], 2)
         self.assertTrue(result['paused'])
 
@@ -638,7 +655,11 @@ class UiTests(unittest.TestCase):
                                press(466,215,2),dict(op='update',browsing=dict(source='b.zip',textures=['Target']))], **data)
         labels = lambda f: {item['text'] for item in f['text']}
         self.assertIn('Equipped', labels(frames[0]))
-        self.assertGreater(frames[0]['preview']['w'], 0)
+        preview = frames[0]['preview']
+        self.assertEqual((preview['y'], preview['h']), (152.5 + 29, 171))
+        name = next(p for p in frames[0]['text'] if p['text'] == 'Equipped' and p['x'] == 250)
+        self.assertEqual(name['y'], 152.5 + 205)
+        self.assertLess(preview['y'] + preview['h'], name['y'])
         self.assertNotIn('使用此模型', labels(frames[0]))
         reopened, = self.session([dict(op='open')], browse_loading='old-selection.zip', **data)
         self.assertIn('Equipped', labels(reopened))
@@ -707,7 +728,11 @@ class UiTests(unittest.TestCase):
             frame, = json.loads(subprocess.check_output(
                 [str(EXE), '--preview-mesh', str(path), json.dumps({'times': [0]})], encoding='utf-8'))
             self.assertTrue(frame['background'] and frame['foreground'])
-            data = dict(pack=str(path), width=920, height=540, paint=True)
+            data = dict(pack=str(path), enabled=True, width=920, height=540, paint=True)
+            home, = self.session([dict(op='open')], **data)
+            self.assertEqual(home['preview_clip'], 'idle')
+            self.assertNotIn('preview_foreground', home)
+            self.assertFalse(any(p.get('image','').endswith('background.png') for p in home['paint']))
             info = self.icon([dict(op='open')], 'info', **data)
             frame = self.session(info + [dict(op='mouse',x=305,y=201)], **data)[-1]
             images = [p.get('image','') for p in frame['paint'] if p['w']==64 and p['h']==64]
@@ -730,6 +755,54 @@ class UiTests(unittest.TestCase):
             self.assertGreaterEqual(min(item['x'],item['y']),0)
             self.assertLessEqual(item['x']+item['w'],data['width']+.1)
             self.assertLessEqual(item['y']+item['h'],data['height']+.1)
+
+    def test_catalog_tooltip_localized_lines_and_shift_without_mouse_motion(self):
+        row = dict(name='Fox', source='fox.zip', id='fox-id', version='1.2', tips='Fallback',
+                   authors=[dict(name='Ada', role='Art'), dict(name='Bob', role='Rig')],
+                   license=dict(type='CC0'), stats=dict(bones=2, cubes=3, faces=18), texture_count=4,
+                   languages=dict(en_us={'metadata.name':'Fox model', 'metadata.tips':'First tip\nSecond tip',
+                                         'metadata.authors.1.role':'Animation', 'metadata.authors.1.name':'Bo'}))
+        events = [dict(op='open'), dict(op='mouse', x=410, y=200), dict(op='key', key=16),
+                  dict(op='key', key=16, down=False)]
+        _, before, during, after = self.session(events, catalog=[row], width=920, height=540, paint=True, locale='en_us')
+
+        def lines(frame):
+            return [(p['text'], p['color']) for p in frame['paint'][frame['overlay_start']:] if p['text']]
+        normal = lines(before)
+        self.assertEqual(normal, lines(after))
+        for text, color in [('Fox model', 0xffffaa00), ('First tip', 0xffaaaaaa), ('Second tip', 0xffaaaaaa),
+                            ('Art: Ada丨Animation: Bo', 0xff555555), ('CC0', 0xff555555),
+                            ('Main model: 2 bones, 3 cubes, 18 faces', 0xffaaaaaa), ('Textures: 4', 0xffaaaaaa)]:
+            self.assertIn((text, color), normal)
+        for value in ('fox.zip', 'fox-id', '1.2'):
+            self.assertNotIn((value, 0xff555555), normal)
+            self.assertIn((value, 0xff555555), lines(during))
+
+    def test_error_tooltip_wraps_words_and_shift_adds_root_cause(self):
+        error = 'Cannot open model in archive\nMissing animation file inside the selected directory'
+        data = dict(catalog=[dict(source='bad.zip', status='invalid', error=error)], locale='en_us',
+                    paint=True, width=920, height=540)
+        frames = self.session([dict(op='open'), dict(op='mouse', x=412, y=204), dict(op='key', key=16)], **data)
+        normal, detailed = [f['paint'][f['overlay_start']:] for f in frames[-2:]]
+        self.assertFalse(any('Missing' in p['text'] for p in normal))
+        detail = [p for p in detailed if p['color'] == 0xff555555 and p['text']]
+        self.assertIn('Missing', ' '.join(p['text'] for p in detail))
+        self.assertFalse(any(p['text'].startswith('rchive') for p in detail))
+        box = next(p for p in detailed if p['color'] == 0xf0100010)
+        self.assertGreater(box['y'] + box['h'] - max(p['y'] + p['h'] for p in detail), 4)
+
+    def test_denied_card_veil_is_above_its_portrait(self):
+        from unittest.mock import patch
+        import os
+        builder = library_tests.ModelLibraryTests()
+        builder.setUp()
+        self.addCleanup(builder.doCleanups)
+        builder.source('card.zip')
+        with patch.dict(os.environ, YSM_CARDART_OFFLINE_ROOT=str(builder.models)):
+            frame, = self.session([dict(op='open')], paint=True,
+                                  catalog=[dict(source='card.zip', selectable=False)])
+        images = [item['image'] for item in frame['paint'] if 'image' in item]
+        self.assertLess(images.index('card.zip'), images.index('card_disabled'))
 
     def test_loading_overlay_six_positions_disable_and_completion(self):
         progress = dict(phase='downloading', completed=25, total=100)

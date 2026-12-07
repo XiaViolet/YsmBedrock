@@ -25,10 +25,7 @@ void Context::preview(UiRect r) {
         auto const exists = [&](std::string const& name) {
             return !name.empty() && std::find(clips.begin(), clips.end(), name) != clips.end();
         };
-        if (!exists(scene.previewClip)) {
-            auto authored = page == PageId::Textures ? std::string{"idle"} : candidate ? candidate->animation : str(props(data.descriptor), "preview_animation");
-            scene.previewClip = exists(authored) ? std::move(authored) : std::string{};
-        }
+        if (page == PageId::Models || !exists(scene.previewClip)) scene.previewClip = "idle";
     }
     if (candidate) {
         if (candidate->source == data.source) {
@@ -110,13 +107,14 @@ UiScene const& YsmUi::draw(float width, float height, float hotbarTop) {
                 auto image = UiCardAnimator::instance().image({slot.source, slot.texture, slot.tiles});
                 if (image) cachedScene.paint[slot.paintIndex].image = std::move(image);
             }
-            cachedScene.revision = ++sceneRevision;
+            cachedScene.cardFrameRevision = version;
         }
         loadingDots = tick;
         drawnCardVersion = version;
     } else UiCardAnimator::instance().show({}, 1);
     if (sceneDirty || width != cachedWidth || height != cachedHeight || hotbarTop != cachedHotbar) {
         cachedScene = buildScene(width, height, hotbarTop);
+        cachedScene.cardFrameRevision = drawnCardVersion;
         drawLoadingOverlay(cachedScene, width, height);
         cachedScene.revision = ++sceneRevision;
         cursorX = cursorY = -2;
@@ -187,6 +185,7 @@ UiScene YsmUi::buildScene(float width, float height, float hotbarTop) {
         .wheelConfigMaxScroll = wheelConfigMaxScroll, .wheelConfigHovered = wheelConfigHovered,
     };
 
+    ctx.shiftDown = shiftDown;
     if (!isWheel()) {
         // The 8-bit alpha ramp has only 17 distinct rows of color, even on a 4K viewport.
         for (int step = 0; step <= 16; ++step) {
@@ -216,7 +215,7 @@ UiScene YsmUi::buildScene(float width, float height, float hotbarTop) {
         buildInfoPage(ctx);
     }
     scene.overlayStart = scene.paint.size();
-    ui::java::tooltip(ctx, ctx.tooltipAnchor, ctx.tooltipText);
+    ui::java::tooltip(ctx, ctx.tooltipAnchor, ctx.tooltipLines);
     for (auto i = scene.overlayStart; i < scene.paint.size(); ++i) scene.paint[i].overlay = true;
 
     auto transform = [&](UiRect& r) { r.x = ox + r.x * scale; r.y = oy + r.y * scale; r.w *= scale; r.h *= scale; };

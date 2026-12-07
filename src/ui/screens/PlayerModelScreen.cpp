@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <limits>
 #include <string>
 #include <vector>
@@ -62,36 +63,26 @@ void searchField(ui::Context& ctx) {
 void previewStage(ui::Context& ctx) {
     auto rect = ui::javaPreviewRect(panelX, panelY);
     ctx.preview(rect);
-    if (ctx.scene.preview && (ctx.candidate || ctx.data.renderer)) {
-        if (auto const& bg = (ctx.candidate ? ctx.candidate->previewBackground : ctx.data.renderer->backdrop())) j::image(ctx, rect, bg, {0, 0, 1, 1});
-        ctx.scene.previewForeground = ctx.candidate ? ctx.candidate->previewForeground : ctx.data.renderer->frontLayer();
-    }
 }
 
 void previewName(ui::Context& ctx) {
     if (ctx.awaitingBrowse || ctx.modelName.empty()) return;
     auto const lines = j::split(ctx.modelName, 125.f, 2);
 
-    bool const applyButtonRow = ctx.candidate != nullptr && ctx.data.browseLoading.empty();
-    float const nameTop = panelY + 205.f - (applyButtonRow && lines.size() > 1 ? 10.f : 0.f);
+    float const nameTop = panelY + 205.f;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         if (lines[i].empty()) continue;
         j::textClipped(ctx, {panelX, panelY, 135.f, 235.f}, panelX, nameTop + 10.f * i, lines[i],
                        j::textColor, 1.f, true);
     }
-    if (lines.size() != 1 || ctx.candidate) return;
-    std::string author;
-    auto authors = ctx.metadata.value("authors", Json::array());
-    if (!authors.empty() && authors.front().is_object()) author = ui::str(authors.front(), "name", "");
-    if (author.empty()) author = ctx.tr("未知作者", "unknown");
-    j::textClipped(ctx, {panelX, panelY, 135.f, 235.f}, panelX, panelY + 215.f, author, 0xff8f9890, 1.f, true);
 }
 
 void applyModelButton(ui::Context& ctx) {
     auto const& data = ctx.data;
     if (ctx.candidate == nullptr || !data.browseLoading.empty()) return;
     bool const inUse = data.enabled && ctx.candidate->source == data.source;
-    UiRect const row{panelX + 5.f, panelY + 215.f, 125.f, 13.f};
+    bool twoLines = j::split(ctx.modelName, 125.f, 2).size() > 1;
+    UiRect const row{panelX + 5.f, panelY + (twoLines ? 225.f : 215.f), 125.f, twoLines ? 10.f : 13.f};
     if (inUse) {
         j::fill(ctx, row, j::buttonFill);
         j::text(ctx, {row.x + 2.f, row.y + 2.f, row.w - 4.f, j::javaLineHeight},
@@ -194,6 +185,71 @@ void packCard(ui::Context& ctx, ui_catalog::PackEntry const& entry, std::size_t 
     ctx.builder.hit(r, id);
 }
 
+void modelTooltip(ui::Context& ctx, UiRect rect, ui_catalog::Card const& card, std::string const& error) {
+    auto const& row = *card.row;
+    auto const& locale = ctx.data.locale;
+    auto lang = modelLanguage(row.value("languages", Json::object()), locale);
+    auto local = [&](std::string key, std::string fallback) { return localizedModelText(lang, locale, key, std::move(fallback)); };
+    constexpr std::uint32_t gray = 0xffaaaaaa, darkGray = 0xff555555;
+    std::vector<ui::TooltipLine> lines{{card.name, 0xffffaa00}};
+    auto detail = [&](std::string label, std::string value) {
+        if (!value.empty()) lines.push_back({std::move(value), darkGray, label + ": "});
+    };
+    auto tips = local("metadata.tips", textField(row, "tips"));
+    if (!tips.empty()) lines.push_back({std::move(tips), gray});
+    std::string names;
+    auto authors = row.find("authors");
+    if (authors != row.end() && authors->is_array()) for (std::size_t i = 0; i < authors->size(); ++i) {
+        auto const& author = (*authors)[i];
+        auto key = "metadata.authors." + std::to_string(i);
+        auto name = local(key + ".name", textField(author, "name"));
+        auto role = local(key + ".role", textField(author, "role"));
+        if (name.empty()) continue;
+        if (!names.empty()) names += "丨";
+        names += role.empty() ? name : role + ": " + name;
+    }
+    if (names.empty()) names = local("metadata.authors.0.name", textField(row, "author"));
+    auto license = row.value("license", Json{});
+    auto type = license.is_string() ? license.get<std::string>() : textField(license, "type");
+    if (!names.empty() || !type.empty()) lines.push_back({});
+    detail(ctx.tr("作者", "Authors"), names);
+    detail(ctx.tr("协议", "License"), type);
+    if (ctx.shiftDown) {
+        detail(ctx.tr("文件", "File"), card.source);
+        auto hash = textField(row, "hash");
+        if (!hash.empty()) detail(ctx.tr("哈希", "Hash"), hash);
+        else detail(ctx.tr("标识", "ID"), textField(row, "id", ui_catalog::displayId(card.source)));
+        if (auto version = row.find("version"); version != row.end() && !version->is_null())
+            detail(ctx.tr("版本", "Version"), version->is_string() ? version->get<std::string>() : version->dump());
+        else if (auto spec = row.find("source_spec"); spec != row.end() && spec->is_number_integer())
+            detail(ctx.tr("格式版本", "Format version"), spec->dump());
+        if (auto ex = row.find("export"); ex != row.end() && ex->is_object()) {
+            detail(ctx.tr("导出信息", "Export"), textField(*ex, "extra"));
+            if (auto t = ex->find("timestamp"); t != ex->end() && t->is_number_integer() && *t > 0) {
+                auto stamp = t->get<std::time_t>();
+                std::tm localTime{};
+                char formatted[32]{};
+                if (localtime_s(&localTime, &stamp) == 0 &&
+                    std::strftime(formatted, sizeof(formatted), "%Y-%m-%d %H:%M:%S", &localTime))
+                    detail(ctx.tr("导出时间", "Timestamp"), formatted);
+            }
+        }
+    }
+    if (!error.empty()) {
+        lines.push_back({std::string(ctx.tr("加载失败", "Load failed")) + ": " + error.substr(0, error.find('\n')), 0xffff5555});
+        if (ctx.shiftDown) detail(ctx.tr("根因", "Root cause"), error);
+    }
+    lines.push_back({});
+    if (auto st = row.find("stats"); st != row.end() && st->is_object()) {
+        auto count = [&](char const* key) { return std::to_string(st->value(key, std::size_t{})); };
+        lines.push_back({ctx.tr("主模型: ", "Main model: ") + count("bones") + ctx.tr(" 骨骼, ", " bones, ") +
+                         count("cubes") + ctx.tr(" 方块, ", " cubes, ") + count("faces") + ctx.tr(" 面", " faces"), gray});
+    }
+    if (auto it = row.find("texture_count"); it != row.end() && it->is_number_integer())
+        lines.push_back({ctx.tr("贴图数量: ", "Textures: ") + it->dump(), gray});
+    ctx.tooltip(rect, std::move(lines));
+}
+
 void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot, bool showId) {
     auto const& data = ctx.data;
     UiRect const r = cardRect(slot);
@@ -206,7 +262,7 @@ void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot,
         j::centeredText(ctx, {r.x, r.y + 18, r.w, 12}, "!", 0xffff5555);
         cardName(ctx, r, card.name, 0xffffaaaa, false);
         ctx.builder.hit(r, "failed_card");
-        if (ctx.builder.hovered(r)) ctx.tooltip(r, card.name + "\n" + ctx.tr("加载失败 ", "Load failed ") + error);
+        if (ctx.builder.hovered(r)) modelTooltip(ctx, r, card, error);
         return;
     }
     j::fill(ctx, r, j::cardFill);
@@ -236,21 +292,15 @@ void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot,
     if (data.uiIcons && (card.starred || ctx.builder.hovered(r))) j::image(ctx, star, data.uiIcons, {card.starred ? 1.f / 16.f : 0.f, 0.f,
                                                            card.starred ? 1.f / 8.f : 1.f / 16.f, 1.f / 16.f});
     if (row.value("selectable", true)) ctx.builder.hit(r, id);
-    else j::fill(ctx, r, 0x9f222222);
+    else {
+        static auto const veil = std::make_shared<TextureImage const>(TextureImage{
+            "card_disabled", 1, 1, {}, {0x22, 0x22, 0x22, 0x9f}, "RGBA"});
+        j::image(ctx, r, veil, {0, 0, 1, 1});
+        ctx.builder.hit(r, "disabled_card");
+    }
     ctx.builder.hit(star, "favorite:" + card.source);
     if (ctx.builder.hovered(star)) ctx.tooltip(star, ctx.tr("收藏模型", "Star model"));
-    else if (ctx.builder.hovered(r)) {
-        std::string details = card.name + "\n" + card.source;
-        for (auto key : {"author", "version", "license", "texture_count"}) {
-            auto field = row.find(key);
-            if (field == row.end() || field->is_null() || *field == "") continue;
-            std::string label = key == std::string_view("author") ? ctx.tr("作者", "Author") :
-                key == std::string_view("version") ? ctx.tr("版本", "Version") :
-                key == std::string_view("license") ? ctx.tr("授权", "License") : ctx.tr("贴图", "Textures");
-            details += "\n" + label + ": " + (field->is_string() ? field->get<std::string>() : field->dump());
-        }
-        ctx.tooltip(r, std::move(details));
-    }
+    else if (ctx.builder.hovered(r)) modelTooltip(ctx, r, card, {});
 }
 
 std::string sortKey(ui_catalog::Card const& card, std::size_t mode) {
@@ -286,7 +336,9 @@ void cardGrid(ui::Context& ctx, std::vector<ui_catalog::PackEntry> const& packs,
         auto const index = base + slot;
         if (index < packs.size() || index - packs.size() >= cards.size()) continue;
         auto const& card = cards[index - packs.size()];
-        if (textField(*card.row, "status") == "invalid" || !card.row->value("selectable", true)) continue;
+        if (textField(*card.row, "status") == "invalid") continue;
+        if (!card.source.starts_with("server:")) visible.push_back(card.source);
+        if (!card.row->value("selectable", true)) continue;
         UiCardAnimator::Card request{card.source, 0, {}, ctx.builder.hovered(cardRect(slot)),
                                      ctx.builder.focus == "select:" + card.source};
         if (card.source.starts_with("server:")) {
@@ -294,12 +346,12 @@ void cardGrid(ui::Context& ctx, std::vector<ui_catalog::PackEntry> const& packs,
             if (request.roomFile.empty()) continue;
             request.spec = card.row->value("source_spec", 2u);
             request.origin = card.row->value("origin_version", -1);
-        } else visible.push_back(card.source);
+        }
         frames.push_back(std::move(request));
     }
 
     uiCatalogWorker().request(visible);
-    uiCatalogWorker().animate(frames, ctx.data.settings.value("preview_quality", 1));
+    uiCatalogWorker().animate(frames, ctx.data.settings.value("preview_quality", 1), ctx.data.settings.value("preview_fps", 60));
     for (std::size_t slot = 0; slot < static_cast<std::size_t>(pageSize); ++slot) {
         auto const index = base + slot;
         if (index < packs.size()) packCard(ctx, packs[index], slot);

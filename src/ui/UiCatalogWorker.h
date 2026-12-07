@@ -246,7 +246,7 @@ public:
         return decoration(source, false);
     }
 
-    void animate(std::vector<UiCardAnimator::Card> const& cards, int quality) {
+    void animate(std::vector<UiCardAnimator::Card> const& cards, int quality, int fps = 60) {
         std::vector<UiCardAnimator::Card> ready;
         std::filesystem::path root;
         {
@@ -264,7 +264,7 @@ public:
                 }
             }
         }
-        UiCardAnimator::instance().show(ready, quality, root);
+        UiCardAnimator::instance().show(ready, quality, root, fps);
     }
 
     std::string loadError(std::string const& source) {

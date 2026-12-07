@@ -169,7 +169,7 @@ class ImportTests(unittest.TestCase):
         self.mutated(lambda f: f.update({'Sahngshan_huiliyi/textures/default.png': b'not an image'}), 'invalid texture format')
 
     def test_rejects_ambiguous_packages(self):
-        self.mutated(lambda f: f.update({'another/ysm.json': b'{}'}), 'exactly one')
+        self.mutated(lambda f: f.update({'another/ysm.json': b'{}'}), 'Collection ZIP detected')
 
     def test_rejects_traversal_archive_root(self):
         def change(files):

@@ -82,7 +82,7 @@ struct UiScene {
     };
     std::vector<UiPaint> paint, cursor;
     std::vector<CardFrame> cardFrames;
-    std::uint64_t revision = 0;
+    std::uint64_t revision = 0, cardFrameRevision = 0;
     std::optional<UiRect> preview;
     std::shared_ptr<TextureImage const> previewForeground;
     std::optional<std::size_t> previewTexture;

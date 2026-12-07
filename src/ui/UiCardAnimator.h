@@ -19,15 +19,27 @@ struct Interaction {
         if (!focused) focus = -1;
     }
 };
+struct FrameKey {
+    std::uint64_t digest;
+    std::size_t texture;
+    bool hover, fade, focus;
+    bool operator==(FrameKey const&) const = default;
+};
 inline std::shared_ptr<TextureImage const> render(ModelPreview const& player, PreviewDepthRenderer& renderer,
-    std::size_t texture, double time, bool tile, Interaction const& state, std::string const& source = {}) {
-    auto mesh = player.catalogFrame(texture, time, tile, state.hover, state.fade, state.focus);
+    std::size_t texture, double time, bool tile, Interaction const& state, std::string const& source = {},
+    std::optional<FrameKey>* previous = nullptr) {
+    auto pose = player.catalogPose(texture, time, tile, state.hover, state.fade, state.focus);
+    FrameKey key{player.sampledPoseDigest(), texture, state.hover >= 0,
+                 state.fade >= 0 && time - state.fade < player.catalogFadeSeconds(), state.focus >= 0};
+    if (previous && *previous == key) return {};
+    auto mesh = player.meshInCatalogCard(texture, pose, tile ? 54.f : 52.f, tile ? 82.f : 70.f);
     if (!mesh.skin) return {};
     unsigned w = tile ? 108 : 104, h = tile ? 164 : 140;
     // An authored pose may hide every bone for one frame. Publish that transparent frame to clear the preceding pose.
     auto image = mesh.vertices.empty() ? TextureImage{source, w, h, {}, std::vector<unsigned char>(w * h * 4), "RGBA"}
                                        : renderer.render(mesh, w, h);
     if (!tile) { image.height = 180; image.rgba.resize(104 * 180 * 4); }
+    if (previous) *previous = key;
     image.path = source;
     return std::make_shared<TextureImage const>(std::move(image));
 }
@@ -51,10 +63,10 @@ public:
         }
     };
     static UiCardAnimator& instance() { static UiCardAnimator animator; return animator; }
-    void show(std::vector<Card> const& cards, int quality, std::filesystem::path const& root = {}) {
+    void show(std::vector<Card> const& cards, int quality, std::filesystem::path const& root = {}, int fps = 60) {
         std::scoped_lock lock(mutex);
         auto now = seconds();
-        bool changed = slots.size() != cards.size() || level != quality || library != root;
+        bool changed = slots.size() != cards.size() || fpsLimit != fps || level != quality || library != root;
         if (!changed) {
             for (std::size_t i = 0; i < cards.size(); ++i)
                 if (!slots[i].card.same(cards[i]) || slots[i].card.hover != cards[i].hover ||
@@ -69,7 +81,7 @@ public:
             else { slot.serial = ++serial; slot.start = now; }
             if (card.hover != slot.card.hover || card.focus != slot.card.focus) {
                 slot.state.update(card.hover, card.focus, now - slot.start);
-                slot.last = -1.; slot.retry = 0.;
+                slot.nextDue = 0.; slot.retry = 0.;
                 if (card.hover || card.focus) slot.failed = false;
             }
             slot.card = card;
@@ -77,6 +89,7 @@ public:
         }
         slots = std::move(next);
         library = root;
+        fpsLimit = std::max(1, fps);
         level = std::clamp(quality, 0, 2);
         if (!slots.empty() && !worker.joinable()) worker = std::thread([this] { run(); });
         ++revision;
@@ -99,7 +112,7 @@ private:
     struct Slot {
         Card card;
         std::uint64_t serial = 0;
-        double start = 0., last = -1., retry = 0.;
+        double start = 0., nextDue = 0., retry = 0.;
         cardart::Interaction state;
         bool failed = false;
         std::shared_ptr<TextureImage const> image;
@@ -107,6 +120,7 @@ private:
     struct Actor {
         std::unique_ptr<ModelPreview> player;
         std::size_t texture = 0, bytes = 0;
+        std::optional<cardart::FrameKey> previous;
         double used = 0.;
     };
     void run();
@@ -116,7 +130,7 @@ private:
     std::filesystem::path library;
     std::atomic<std::uint64_t> generation{0};
     std::uint64_t serial = 0, revision = 0;
-    int level = 1;
+    int level = 1, fpsLimit = 60;
     bool stop = false;
     std::thread worker;
 };

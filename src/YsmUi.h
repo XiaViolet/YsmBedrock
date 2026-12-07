@@ -38,6 +38,7 @@ inline int slotAt(float dx, float dy) {
 class YsmUi {
 public:
 
+    void setShiftDown(bool down) { if (shiftDown != down) { shiftDown = down; sceneDirty = true; } }
     using Page = ui::PageId;
 private:
     struct PreviewDrag { int button; float x, y, side, startX, startY; };
@@ -94,7 +95,7 @@ private:
     std::string wheelConfig;
     float wheelConfigScroll = 0, wheelConfigMaxScroll = 0;
     int wheelConfigHovered = -1;
-    bool sceneDirty = true;
+    bool sceneDirty = true, shiftDown = false;
     std::uint64_t sceneRevision = 0;
     float cursorX = -2, cursorY = -2;
     float cachedWidth = 0, cachedHeight = 0, cachedHotbar = 0;

@@ -144,9 +144,9 @@ double ModelPreview::catalogFadeSeconds() const {
     auto clip = sampler->clipInfo("hover_fadeout");
     return clip ? clip->length : 0.;
 }
-PreviewMesh ModelPreview::catalogFrame(std::size_t texture, double time, bool tile, double hoverStart,
+PreviewPose ModelPreview::catalogPose(std::size_t texture, double time, bool tile, double hoverStart,
                                        double fadeStart, double focusStart) const {
-    auto base = samplePose(tile || catalogClip.empty() ? "idle" : catalogClip, time, texture);
+    auto base = samplePose(tile || catalogClip.empty() ? "idle" : catalogClip, time, texture, nullptr, false);
     PreviewPose pose{base.bones, base.visuals};
     std::vector<AnimationLayer> layers;
     auto layer = [&](char const* clip, double start, AnimationLoop loop) {
@@ -165,11 +165,25 @@ PreviewMesh ModelPreview::catalogFrame(std::size_t texture, double time, bool ti
         sampler->applyLayers(pose.bones, layers, time, evaluation);
         pose.visuals = evaluation.expressions.boneVisuals;
     }
+    // Default controllers also drive vanilla bones absent from the author's geometry. They cannot move this card.
+    if (!catalogBones) {
+        catalogBones.emplace();
+        for (auto const& bone : geometry->at("minecraft:geometry").at(0).at("bones"))
+            catalogBones->insert(bone.at("name").get<std::string>());
+    }
+    std::erase_if(pose.bones, [&](auto const& item) { return !catalogBones->contains(item.first); });
+    std::erase_if(pose.visuals, [&](auto const& item) { return !catalogBones->contains(item.first); });
+    lastPoseDigest = poseDigest(pose.bones, pose.visuals);
+    return pose;
+}
+PreviewMesh ModelPreview::catalogFrame(std::size_t texture, double time, bool tile, double hoverStart,
+                                       double fadeStart, double focusStart) const {
+    auto pose = catalogPose(texture, time, tile, hoverStart, fadeStart, focusStart);
     return meshInCatalogCard(texture, pose, tile ? 54.f : 52.f, tile ? 82.f : 70.f);
 }
 Json ModelPreview::report() const {return {{"expression_failures",evaluation.expressions.failures},{"diagnostics",evaluation.expressions.diagnostics},{"pose",AnimationSampler::report(lastPose)}};}
 PreviewPoseView ModelPreview::samplePose(std::string const& clip, double time, std::size_t texture,
-    PreviewCamera const* inventoryView) const {
+    PreviewCamera const* inventoryView, bool computeDigest) const {
     auto& context = evaluation.expressions;
     context.queries["query.life_time"] = time;
     context.queries["query.anim_time"] = time;
@@ -191,7 +205,7 @@ PreviewPoseView ModelPreview::samplePose(std::string const& clip, double time, s
     lastPose = controllers.samplePlayer(*sampler, "", 0, time, evaluation, input, {}, clip.empty() ? "idle" : clip, time, true);
     context.soundCues.clear();
     context.particleCues.clear();
-    lastPoseDigest = poseDigest(lastPose, context.boneVisuals);
+    if (computeDigest) lastPoseDigest = poseDigest(lastPose, context.boneVisuals);
     return {lastPose, context.boneVisuals};
 }
 using ShoulderMounts = std::array<std::optional<glm::dmat4>, 2>;
