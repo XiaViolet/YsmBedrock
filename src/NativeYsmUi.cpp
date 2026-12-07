@@ -430,7 +430,7 @@ std::optional<std::uint64_t> NativeYsmUi::updateHud(bool enabled, bool debugOver
     std::scoped_lock lock(impl->mutex);
     impl->textureIndex = textureIndex;
     if(impl->preview!=preview){impl->retireTexture=true;impl->previewKeyValid=false;impl->opened=std::chrono::steady_clock::now();}
-    bool portrait = enabled && settings.value("show_hud_avatar", false);
+    bool portrait = enabled && settings.value("show_hud_avatar", false) && !settings.value("disable_player_render", false);
     if (portrait != impl->portrait) {
         impl->retireTexture = true;
         if (!portrait) impl->portraitParrots = {};
@@ -522,7 +522,7 @@ bool NativeYsmUi::showsModels() const {
 }
 bool NativeYsmUi::showsForms() const {
     std::scoped_lock lock(impl->mutex);
-    return impl->ui.currentPage() == YsmUi::Page::Forms;
+    return impl->ui.showsWheelConfig();
 }
 bool NativeYsmUi::ownsMenuPointer(IClientInstance const& client) const { return impl->mouseCapture.owns(&client); }
 bool NativeYsmUi::suppressMouseCapture(IClientInstance const& client){return impl->mouseCapture.suppress(&client);}
@@ -698,7 +698,8 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
         if (!impl->mouseDiagnostics.empty() && now >= trace.nextWrite) {
             trace.nextWrite = now + std::chrono::seconds(1);
             std::ofstream(impl->mouseDiagnostics) << Json{{"session",impl->menuSession},{"foreground",window!=nullptr},
-                {"game_mouse_grabbed",client.getMouseGrabbed()},{"forced_compatibility",impl->forceRelative},
+                {"game_mouse_grabbed",client.getMouseGrabbed()},{"blocked_recaptures",impl->mouseCapture.blockedCount()},
+                {"owns_pointer",impl->mouseCapture.owns(&client)},{"system_cursor_visible",desktopCursorVisible()},{"forced_compatibility",impl->forceRelative},
                 {"pointer_source",impl->pointer.source()},{"game_motion_events",trace.moves},{"game_nonzero_deltas",trace.deltas},
                 {"game_position_changes",trace.gameChanges},{"desktop_position_changes",trace.desktopChanges},
                 {"game_button_events",trace.buttons}}.dump(2);
@@ -766,7 +767,8 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     auto const& mainMesh=impl->cachedMainMesh;
 
     impl->cursorMesh.clear();
-    if (!hudOnly && foregroundClientWindow() && impl->pointer.needsSoftwareCursor(desktopCursorVisible())) {
+    bool const showCursor = !hudOnly && foregroundClientWindow() && impl->pointer.needsSoftwareCursor(desktopCursorVisible());
+    if (showCursor) {
         appendUiMesh(scene.cursor,impl->cursorMesh);
         ++impl->frameStats.cursorBuilds;
     }
@@ -815,7 +817,8 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                 if (!paint.isImage()) continue;
                 auto& resolved = impl->imageResolved[slot];
 
-                if (catalogPage && (!resolved.texture || resolved.image != paint.image)) flushBatch();
+                // Bedrock binds one texture per flush; uploading a new image can also change that binding.
+                if (!resolved.texture || resolved.image != paint.image) flushBatch();
                 if (resolved.image != paint.image) resolved = Impl::ResolvedImage{paint.image, {}};
                 if (!resolved.texture) resolved.texture = impl->resolveImageTexture(paint.image, group);
                 else ++impl->frameStats.imageCacheHits;
@@ -830,7 +833,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                     resolved.texture.reset();
                     continue;
                 }
-                if (catalogPage && pendingTexture != resolved.texture.get()) flushBatch();
+                if (pendingTexture != resolved.texture.get()) flushBatch();
 
                 auto const& uv = paint.uv;
                 context.drawImage(*resolved.texture->mClientTexture, {paint.rect.x, paint.rect.y},
@@ -850,7 +853,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     bool const modelsPage = !hudOnly && impl->ui.currentPage() == YsmUi::Page::Models;
     auto const renderer = scene.libraryPreview ? impl->candidate
         : modelsPage ? decltype(impl->preview){} : impl->preview;
-    auto textureIndex = scene.libraryPreview ? impl->candidateTexture : impl->textureIndex;
+    auto textureIndex = scene.previewTexture.value_or(scene.libraryPreview ? impl->candidateTexture : impl->textureIndex);
     std::string_view previewBackend = "none";
     bool previewDrewThisFrame = false;
 
@@ -1203,7 +1206,18 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
         impl->previewModelPixels = 0;
         impl->previewModelBBox = {};
     }
-    auto textPaint=std::span<UiPaint const>(scene.paint).first(split);
+    auto drawUiImage = [&](std::shared_ptr<TextureImage const> const& image, UiRect const& rect) {
+        auto group = client.getTextureGroup();
+        if (!image || !group) return;
+        auto texture = impl->resolveImageTexture(image, group);
+        if (!texture || texture->mTextureDescription->mWidth != image->width ||
+            texture->mTextureDescription->mHeight != image->height) return;
+        context.drawImage(*texture->mClientTexture, {rect.x, rect.y}, {rect.w, rect.h}, {0, 0}, {1, 1}, false);
+        context.flushImages(mce::Color(255,255,255), 1.f, HashedString("ui_textured_and_glcolor"));
+        ++impl->frameStats.imageFlushes;
+    };
+    if (scene.previewForeground && scene.preview) drawUiImage(scene.previewForeground, *scene.preview);
+    auto textPaint=std::span<UiPaint const>(scene.paint);
     auto textKey=(sceneChanged || impl->lastTextDensity!=impl->textDensity || !impl->textTexture) ? uiTextKey(textPaint,impl->textDensity) : impl->textKey;
     impl->lastTextDensity=impl->textDensity;
 
@@ -1235,12 +1249,21 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
         }
     }
     if(hasText && impl->textTexture && impl->textKey==textKey && impl->textGroup.lock()==client.getTextureGroup()) {
-        for(auto const& q:impl->textAtlas.quads)context.drawImage(*impl->textTexture->mClientTexture,{q.rect.x,q.rect.y},{q.rect.w,q.rect.h},{q.uv[0],q.uv[1]},{q.uv[2],q.uv[3]},false);
+        auto drawTextLayer = [&](bool overlay) {
+        for(auto const& q:impl->textAtlas.quads) if(q.overlay == overlay) context.drawImage(*impl->textTexture->mClientTexture,{q.rect.x,q.rect.y},{q.rect.w,q.rect.h},{q.uv[0],q.uv[1]},{q.uv[2],q.uv[3]},false);
         context.flushImages(mce::Color(255,255,255),1.f,HashedString("ui_textured_and_glcolor"));
         ++impl->frameStats.imageFlushes;
+        };
+        drawTextLayer(false);
+        if (split < scene.paint.size()) {
+            auto mesh = buildUiMesh(textPaint.subspan(split));
+            nativeDraws += drawMesh(screen, mesh, impl->frameStats);
+            drawTextLayer(true);
+        }
         impl->frameStats.textQuads+=impl->textAtlas.quads.size();
         if(!atlasRebuilt)++impl->frameStats.atlasCacheHits;
     }
+    if (showCursor && !scene.cursor.empty()) drawUiImage(scene.cursor.front().image, scene.cursor.front().rect);
     nativeDraws+=drawMesh(screen,impl->cursorMesh,impl->frameStats);++impl->renderedFrames;++impl->frameStats.frames;
 
     frameTimer.reset();

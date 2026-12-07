@@ -151,8 +151,8 @@ bool YsmUi::mouse(int button,int value,float x,float y) {
     }
     if(isWheel()) refreshWheelHover(x,y);
 
-    if (value != 0) {
-        if (page != Page::OtherSettings || button == kMouseLeft) {
+    if (value != 0 && button != kMouseWheel) {
+        if (button == kMouseLeft) {
             for (auto const& range : ranges)
                 if (range.rect.contains(x,y) && range.max > range.min) {
                     dragging = range; focusId = range.id;
@@ -204,6 +204,11 @@ bool YsmUi::mouse(int button,int value,float x,float y) {
             float const delta = value > 0 ? -roulette::configWheelStep : roulette::configWheelStep;
             wheelConfigScroll = std::clamp(wheelConfigScroll + delta, 0.f, wheelConfigMaxScroll);
             sceneDirty = true;
+        } else if (page == Page::Textures && metrics.valid) {
+            if (UiRect{552, 152, 118, 235}.contains(metrics.mouseX, metrics.mouseY))
+                activate(value > 0 ? "texture_cards_prev" : "texture_cards_next");
+            else if (UiRect{250, 174, 90, 213}.contains(metrics.mouseX, metrics.mouseY))
+                activate(value > 0 ? "prev" : "next");
         } else if (!isWheel() || page == Page::Forms) {
             activate(value > 0 ? "prev" : "next");
         }

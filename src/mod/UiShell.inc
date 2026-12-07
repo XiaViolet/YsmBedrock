@@ -56,6 +56,8 @@ void Mod::refreshUi(IClientInstance& client) {
     }
     if (pack) {
         snapshot.descriptor = pack->descriptor;
+        snapshot.authorAvatars = pack->authorAvatars;
+        snapshot.renderer = uiPreview;
         snapshot.language = modelLanguage(pack->languages, snapshot.locale);
         snapshot.texture = pack->currentTexture().name;
         for (auto const& texture : pack->textures) snapshot.textures.push_back(texture.name);
@@ -116,7 +118,7 @@ bool Mod::uiCommandLibrary(IClientInstance& client, UiCommand const& c) {
         requestBrowse(c.kind == "import_file" ? BrowseKind::ImportFile : BrowseKind::ImportFolder);
     }
     else if (c.kind == "wear" && browseInfo && c.key == browseInfo->source && browseLoading.empty()) {
-        uiMessage.clear(); requestModelLoad(client, c.key, true);
+        uiMessage.clear(); requestModelLoad(client, c.key, true, c.texture);
     }
     else if (c.kind == "reload") {
         if (library) requestBrowse(BrowseKind::Catalog, browseInfo ? browseInfo->source : library->source());
@@ -132,6 +134,16 @@ bool Mod::uiCommandModel(IClientInstance& client, Player& player, UiCommand cons
     else if (c.kind == "extra") {
         if (!runtime.isActive()) uiMessage = gameText("请先启用模型", "Enable a model first");
         else if (!animation.playExtra(c.key)) uiMessage = gameText("模型没有提供这个动作片段", "This model does not provide that animation");
+        else if (uiSettings.value("print_animation_roulette_msg", true)) {
+            auto name = c.key;
+            if (pack) {
+                auto locale = modelLocale(client.getOptions().getLanguage());
+                auto const& language = modelLanguage(pack->languages, locale);
+                auto label = textField(language, "properties.extra_animation." + c.key, declaredEmoteName(pack->descriptor, c.key));
+                if (!label.empty()) name = displayEmote(locale, std::move(label), c.key);
+            }
+            player.displayClientMessage(gameText("播放轮盘动作 ", "Playing roulette animation ") + name, std::nullopt);
+        }
 
     }
     else if (c.kind == "stop") animation.stopExtra();
@@ -186,14 +198,9 @@ bool Mod::uiCommandSettings(IClientInstance& client, Player& player, UiCommand c
             saveUiSettings();
             return false;
         }
-        if (c.key == "sound_volume") uiSettings[c.key] = std::clamp(static_cast<int>(c.value), 0, 100);
-        else if (c.key == "ui_scale")
-            uiSettings[c.key] = std::clamp(static_cast<int>(c.value), ui::uiScaleMin, ui::uiScaleMax);
-        else if (c.key=="menu_theme" || c.key=="preview_quality" || c.key=="preview_fps")
-            uiSettings[c.key]=std::clamp(static_cast<int>(c.value),c.key=="preview_fps"?15:0,c.key=="menu_theme"?3:c.key=="preview_quality"?2:60);
-        else if (c.key=="hud_fps") uiSettings[c.key]=std::clamp(static_cast<int>(c.value),5,60);
-        else if (c.key.starts_with("hud_")) uiSettings[c.key] = std::clamp(static_cast<int>(c.value), 0, 100);
-        else uiSettings[c.key] = c.value != 0;
+        auto& slot = uiSettings.at(c.key);
+        Json value = slot.is_boolean() ? Json(c.value != 0) : Json(static_cast<int>(c.value));
+        if (!settings::details::accept(slot, value, slot, c.key)) return true;
         if (c.key == "arke_extra_emissive_layer") {
             nextArkeCheck = {};
             refreshArkeShader();

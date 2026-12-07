@@ -114,6 +114,9 @@ void Mod::pollBrowse() {
                 for (auto const& [name, clip] : doc.at("animations").items())
                     if (unique.insert(name).second) info->clips.push_back(name);
             result.renderer = std::make_shared<ModelPreview>(model);
+            info->renderer = result.renderer;
+            info->authorAvatars = model.authorAvatars;
+            for (auto const& texture : model.textures) info->textures.push_back(texture.name);
             info->previewBackground = model.previewBackground;
             info->previewForeground = model.previewForeground;
             result.info = std::move(info);

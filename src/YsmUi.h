@@ -95,12 +95,14 @@ private:
     LibraryPreview const* clickedModelCandidate() const;
 
     std::size_t catalogSort = 1;
-    std::size_t listPage = 0, texturePage = 0, formPage = 0, infoPage = 0, previewPage = 0, radioPage = 0;
+    std::size_t listPage = 0, texturePage = 0, textureCardPage = 0, lastTextureCardPage = 0, formPage = 0, infoPage = 0, previewPage = 0, radioPage = 0;
     std::size_t lastListPage = 0, lastTexturePage = 0;
     static constexpr std::size_t wheelSlots = ui::wheelSlots, maxWheelDepth = ui::maxWheelDepth;
     std::size_t playerPage = 0;
     bool observersOpen = false;
     float mouseX = -1, mouseY = -1;
+    std::optional<std::size_t> candidateTexture;
+    bool previewGround = true;
     PreviewCamera previewCamera;
     UiRect wheelBounds;
     int wheelHovered = -1;
@@ -127,7 +129,7 @@ private:
     void buildFormsPage(ui::Context& ctx);
     std::vector<ui::WheelEntry> wheelEntries() const;
     std::string local(std::string const& key, std::string fallback) const;
-    void command(std::string kind, std::string key = {}, double value = 0, int label = -1);
+    void command(std::string kind, std::string key = {}, double value = 0, int label = -1, std::string texture = {});
     void activate(std::string const& id);
     void editWheel(std::size_t slot);
     void chooseWheel(std::size_t slot);
@@ -140,6 +142,7 @@ public:
     void update(UiSnapshot value);
     void open(bool wheel = false);
     void close();
+    bool showsWheelConfig() const { return page == Page::Forms || (page == Page::Roulette && !wheelConfig.empty()); }
     bool isOpen() const { return page != Page::Closed; }
     bool isWheel() const { return page == Page::Roulette || page == Page::Forms; }
     bool blocksMovement() const;

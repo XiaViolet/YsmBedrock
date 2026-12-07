@@ -47,7 +47,7 @@ class ModelLibrary {
     SharedModelCatalog sharedModels;
     static std::vector<Entry> scan(std::filesystem::path const& directory, std::vector<std::string>& messages);
 
-    ModelChoice prepare(Preparation mode, std::function<void(ModelPack const&)> const& validate, std::stop_token stop, std::string const& target = {}, std::optional<ModelPack> imported = {}, bool allowWorkers = true) const;
+    ModelChoice prepare(Preparation mode, std::function<void(ModelPack const&)> const& validate, std::stop_token stop, std::string const& target = {}, std::optional<ModelPack> imported = {}, bool allowWorkers = true, std::string const& texture = {}) const;
 public:
 
     static std::vector<std::filesystem::path> localArchiveFiles(std::filesystem::path const& library);
@@ -56,7 +56,7 @@ public:
     void shared(SharedModelCatalog sources) { sharedModels = std::move(sources); }
     ModelChoice initial(std::function<void(ModelPack const&)> validate = {}, std::stop_token stop = {}) const;
     ModelChoice next(std::function<void(ModelPack const&)> validate = {}, std::stop_token stop = {}) const;
-    ModelChoice select(std::string const& source, std::function<void(ModelPack const&)> validate = {}, std::stop_token stop = {}) const;
+    ModelChoice select(std::string const& source, std::function<void(ModelPack const&)> validate = {}, std::stop_token stop = {}, std::string const& texture = {}) const;
 
     ModelChoice browse(std::string const& source, std::stop_token stop = {}) const;
 

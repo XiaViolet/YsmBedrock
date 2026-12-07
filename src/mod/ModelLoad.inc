@@ -66,10 +66,10 @@ void Mod::invalidateModelLoad() {
     queuedModel.reset();
 }
 
-void Mod::requestModelLoad([[maybe_unused]] IClientInstance& client, std::string target, bool wear) {
+void Mod::requestModelLoad([[maybe_unused]] IClientInstance& client, std::string target, bool wear, std::string texture) {
     if (!library) return;
     if (modelJob || pendingModel) {
-        if (!target.empty()) { invalidateModelLoad(); queuedModel = LoadRequest{std::move(target), wear}; }
+        if (!target.empty()) { invalidateModelLoad(); queuedModel = LoadRequest{std::move(target), wear, std::move(texture)}; }
         return;
     }
     std::stop_source cancellation;
@@ -79,7 +79,7 @@ void Mod::requestModelLoad([[maybe_unused]] IClientInstance& client, std::string
     snapshot.shared(relay.modelChoices());
     auto diagnostics = animationDiagnostics();
     try {
-        auto task = std::async(std::launch::async, [snapshot = std::move(snapshot), token, diagnostics, wear, target = std::move(target)]() mutable {
+        auto task = std::async(std::launch::async, [snapshot = std::move(snapshot), token, diagnostics, wear, texture = std::move(texture), target = std::move(target)]() mutable {
             PreparedSelection result;
             result.wear = wear;
             auto validate = [&](ModelPack const& model) {
@@ -87,7 +87,7 @@ void Mod::requestModelLoad([[maybe_unused]] IClientInstance& client, std::string
                 [[maybe_unused]] auto previewScope = loadprofile::Scope("preview", "build_ms");
                 result.preview = std::make_shared<ModelPreview>(model, AnimationRuntime::preparedBodySampler(result.animations));
             };
-            result.choice = !target.empty() ? snapshot.select(target, validate, token)
+            result.choice = !target.empty() ? snapshot.select(target, validate, token, texture)
                 : snapshot.source().empty() ? snapshot.initial(validate, token) : snapshot.next(validate, token);
             if (result.choice.pack) {
                 if (token.stop_requested()) { result.choice.cancelled = true; return result; }

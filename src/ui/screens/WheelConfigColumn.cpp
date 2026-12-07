@@ -64,7 +64,7 @@ std::vector<std::string> radioNames(Json const& form) {
 int radioColumns(ui::Context& ctx, std::string const& button, std::size_t index, std::vector<std::string> const& names) {
     int widest = 0;
     for (std::size_t i = 0; i < names.size(); ++i) {
-        auto label = ctx.local(configKey(button, index, ".title") + ".labels." + std::to_string(i),
+        auto label = ctx.local(configKey(button, index, ".labels.") + std::to_string(i),
                                names[i]);
         widest = std::max(widest, static_cast<int>(std::lround(javaWidth(label))) + 16);
     }
@@ -124,6 +124,7 @@ void drawRadioGroup(ui::Context& ctx, std::string const& button, Json const& for
     float const height = radioGroupHeight(names.size(), columns);
 
     rawBox(painter, {ox + wheelConfigLeft, oy + y, configRowWidth, height}, groupFill);
+    ctx.builder.hit({ox + wheelConfigLeft, oy + y, configRowWidth, 14}, "form_title");
     auto const title = ctx.local(configKey(button, index, ".title"), ui::str(form, "title"));
     javaCentered(painter, ox + wheelConfigLeft + configRowWidth / 2, oy + y + 4, configRowWidth - 4, title,
                      textWhite);
@@ -139,7 +140,7 @@ void drawRadioGroup(ui::Context& ctx, std::string const& button, Json const& for
         blit(painter, rouletteTexture(), {cellX, cellY, static_cast<float>(cellWidth), checkRowHeight},
                  sheetUv(256.f, checked ? 128.f : 0.f, hovered ? 12.f : 0.f,
                              static_cast<float>(cellWidth), checkRowHeight));
-        auto const label = ctx.local(configKey(button, index, ".title") + ".labels." + std::to_string(i), names[i]);
+        auto const label = ctx.local(configKey(button, index, ".labels.") + std::to_string(i), names[i]);
         javaText(painter, cellX + 14, cellY + 2, static_cast<float>(cellWidth) - 15, label, textWhite);
         ctx.builder.hit({cellX, cellY, static_cast<float>(cellWidth), checkRowHeight},
                         "value:" + route + ":label" + std::to_string(i));
@@ -180,10 +181,36 @@ void drawConfigColumnImpl(ui::Context& ctx) {
         y += configRowAdvance(ctx, ctx.wheelConfig, forms[i], i);
 
         if (rowY + rowHeight <= wheelConfigTop || rowY >= wheelConfigBottom) continue;
+        UiRect row{ox + wheelConfigLeft, oy + rowY, configRowWidth, rowHeight};
+        auto const firstPaint = ctx.scene.paint.size(), firstHit = ctx.builder.hits.size(), firstRange = ctx.builder.ranges.size();
+        auto clip = [](UiRect& rect) {
+            auto const bottom = std::min(rect.y + rect.h, oy + wheelConfigBottom);
+            rect.y = std::max(rect.y, oy + wheelConfigTop);
+            rect.h = std::max(0.f, bottom - rect.y);
+        };
+        clip(row);
+        if (ctx.builder.hovered(row))
+            ctx.tooltip(row, ctx.local(configKey(ctx.wheelConfig, i, ".description"), ui::str(forms[i], "description")));
         auto const type = ui::str(forms[i], "type");
         if (type == "checkbox") drawCheckRow(ctx, ctx.wheelConfig, forms[i], i, rowY);
         else if (type == "range") drawRangeRow(ctx, ctx.wheelConfig, forms[i], i, rowY);
         else if (type == "radio") drawRadioGroup(ctx, ctx.wheelConfig, forms[i], i, rowY);
+        if (rowY >= wheelConfigTop && rowY + rowHeight <= wheelConfigBottom) continue;
+        // Clip hits along with pixels, so partially scrolled controls cannot accept clicks outside the column.
+        for (auto j = firstHit; j < ctx.builder.hits.size(); ++j) clip(ctx.builder.hits[j].rect);
+        for (auto j = firstRange; j < ctx.builder.ranges.size(); ++j) clip(ctx.builder.ranges[j].rect);
+        for (auto j = firstPaint; j < ctx.scene.paint.size(); ++j) {
+            auto& item = ctx.scene.paint[j];
+            auto original = item.rect;
+            clip(item.rect);
+            if (original.h <= 0 || item.rect.h == original.h) continue;
+            if (!item.text.empty()) { item.text.clear(); item.color = 0; }
+            if (item.image) {
+                float v = item.uv[1], span = item.uv[3] - v;
+                item.uv[1] = v + span * (item.rect.y - original.y) / original.h;
+                item.uv[3] = item.uv[1] + span * item.rect.h / original.h;
+            }
+        }
     }
 }
 

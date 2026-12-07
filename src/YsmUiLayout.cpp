@@ -1,5 +1,7 @@
 #include "ModelLocalization.h"
 #include "YsmUi.h"
+#include "ui/UiJava.h"
+#include "ui/rewrite/ScreenKit.h"
 #include "ui/UiContext.h"
 #include "ui/UiJson.h"
 #include "ui/UiPreviewFrame.h"
@@ -23,9 +25,15 @@ void Context::preview(UiRect r) {
             return !name.empty() && std::find(clips.begin(), clips.end(), name) != clips.end();
         };
         if (!exists(scene.previewClip)) {
-            auto authored = candidate ? candidate->animation : str(props(data.descriptor), "preview_animation");
+            auto authored = page == PageId::Textures ? std::string{"idle"} : candidate ? candidate->animation : str(props(data.descriptor), "preview_animation");
             scene.previewClip = exists(authored) ? std::move(authored) : std::string{};
         }
+    }
+    if (candidate) {
+        if (candidate->source == data.source) {
+            auto it = std::find(candidate->textures.begin(), candidate->textures.end(), data.texture);
+            if (it != candidate->textures.end()) scene.previewTexture = static_cast<std::size_t>(it - candidate->textures.begin());
+        } else scene.previewTexture = candidateTexture.value_or(candidate->texture);
     }
     if (libraryPage) scene.animatePreview = true;
 }
@@ -109,13 +117,11 @@ UiScene const& YsmUi::draw(float width, float height, float hotbarTop) {
         cursorX = mouseX; cursorY = mouseY; cachedScene.cursor.clear();
         if (isOpen() && mouseX >= 0 && mouseY >= 0) {
             auto scale = ui::designScale(width, height);
-            auto line = [&](float x, float y, float ex, float ey, std::uint32_t color, float weight) {
-                cachedScene.cursor.push_back({{mouseX + x * scale, mouseY + y * scale, weight * scale, weight * scale},
-                    color, {}, 1, false, 0, -1, true, mouseX + ex * scale, mouseY + ey * scale});
-            };
-            line(1, 2, 1, 17, 0x90000000, 3); line(1, 2, 12, 12, 0x90000000, 3);
-            line(0, 0, 0, 15, 0xffffffff, 2.4f); line(0, 0, 10, 10, 0xffffffff, 2.4f);
-            line(0, 0, 0, 12, 0xff142033, 1); line(0, 0, 8, 8, 0xff142033, 1);
+            static auto const arrow = ui::rewrite::uiTexture("assets/ui/pointer.png");
+            UiPaint pointer{{mouseX, mouseY, 14 * scale, 20 * scale}, 0xffffffff, {}};
+            pointer.image = arrow;
+            pointer.uv = {0, 0, 1, 1};
+            cachedScene.cursor.push_back(std::move(pointer));
         }
     }
     return cachedScene;
@@ -135,11 +141,10 @@ UiScene YsmUi::buildScene(float width, float height, float hotbarTop) {
     ui::Builder builder{painter, scene, hits, ranges, data, focusId, mx, my};
 
     bool libraryPage = page == Page::Models || page == Page::Textures;
-    auto const* candidate = page == Page::Models ? clickedModelCandidate()
-        : page == Page::Textures ? data.browsing.get() : nullptr;
+    auto const* candidate = libraryPage || page == Page::Info ? clickedModelCandidate() : nullptr;
     auto const& clips = candidate ? candidate->clips : data.clips;
     Json language = candidate ? modelLanguage(candidate->languages, data.locale) : data.language;
-    auto metadata = data.descriptor.value("metadata", Json::object());
+    auto metadata = (candidate ? candidate->descriptor : data.descriptor).value("metadata", Json::object());
     auto modelName = candidate ? localizedModelText(language, data.locale, "metadata.name", candidate->name)
         : page == Page::Models ? std::string{} : local("metadata.name", ui::str(metadata, "name", data.source));
     ui::Context ctx{
@@ -151,8 +156,9 @@ UiScene YsmUi::buildScene(float width, float height, float hotbarTop) {
         .search = search, .previewClip = previewClip, .bindingRoute = bindingRoute,
         .searchFocused = searchFocused, .favoritesOnly = favoritesOnly, .observersOpen = observersOpen,
         .listPage = listPage, .lastListPage = lastListPage, .texturePage = texturePage, .lastTexturePage = lastTexturePage,
+        .textureCardPage = textureCardPage, .lastTextureCardPage = lastTextureCardPage,
         .previewPage = previewPage, .infoPage = infoPage, .playerPage = playerPage, .formPage = formPage, .radioPage = radioPage,
-        .wheelBounds = wheelBounds, .wheelHovered = wheelHovered, .previewCamera = previewCamera,
+        .wheelBounds = wheelBounds, .wheelHovered = wheelHovered, .previewCamera = previewCamera, .candidateTexture = candidateTexture, .previewGround = previewGround,
         .wheelConfig = wheelConfig, .wheelConfigScroll = wheelConfigScroll,
         .wheelConfigMaxScroll = wheelConfigMaxScroll, .wheelConfigHovered = wheelConfigHovered,
     };
@@ -171,6 +177,8 @@ UiScene YsmUi::buildScene(float width, float height, float hotbarTop) {
         buildInfoPage(ctx);
     }
     scene.overlayStart = scene.paint.size();
+    ui::java::tooltip(ctx, ctx.tooltipAnchor, ctx.tooltipText);
+    for (auto i = scene.overlayStart; i < scene.paint.size(); ++i) scene.paint[i].overlay = true;
 
     auto transform = [&](UiRect& r) { r.x = ox + r.x * scale; r.y = oy + r.y * scale; r.w *= scale; r.h *= scale; };
     for (auto& paint : scene.paint) {

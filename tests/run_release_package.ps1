@@ -49,7 +49,7 @@ foreach($file in @('manifest.json','YsmBedrock.dll','YsmLegacyV3.dll','THIRD_PAR
 }
 Check (@($mod -cmatch '^models/').Count -eq 2) 'Runtime must have exactly two bundled models'
 Check (!(($mod -cne "models/$modelName" -cne "models/$($magical.filename)") -match '\.(ysm|zip)$|^source/|^build/|^logs/|^room-(share|cache)/')) 'Unexpected private or development content in mcmod'
-$uiImages = @('assets/ui/icon.png', 'assets/ui/roulette.png', 'assets/ui/default_avatar.png', 'assets/ui/default_pack_icon.png')
+$uiImages = @('assets/ui/icon.png', 'assets/ui/roulette.png', 'assets/ui/pointer.png', 'assets/ui/default_avatar.png', 'assets/ui/default_pack_icon.png')
 foreach ($image in $uiImages) {
     Check ($image -cin $mod -and $image -cin $src) "Missing UI image $image"
 }

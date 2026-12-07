@@ -84,7 +84,8 @@ public:
     PreviewMesh meshInFrame(std::string const& clip, double time, PreviewCamera const& view, std::size_t texture,
         float frameAspect, PreviewPose const* live = nullptr) const;
 
-    PreviewMesh meshInCatalogCard(std::size_t texture, PreviewPose const& pose = {}) const;
+    PreviewMesh meshInCatalogCard(std::size_t texture, PreviewPose const& pose = {},
+                                  float width = 52.f, float height = 70.f) const;
     TextureImage render(std::string clip, double time, PreviewCamera const& view, std::size_t texture,
         bool decorations = true, PreviewPose const* live = nullptr, PreviewShoulders shoulders = {},
         PreviewHandGrips* grips = nullptr) const;

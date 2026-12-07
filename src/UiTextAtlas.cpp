@@ -30,7 +30,7 @@ struct FontContext {
         if(!i->second)throw std::runtime_error("Cannot create smooth UI font");SelectObject(dc,i->second);
     }
 };
-struct Label {UiRect source;std::vector<unsigned char> rgba;int width,height,x=0,y=0;};
+struct Label {UiRect source;bool overlay=false;std::vector<unsigned char> rgba;int width,height,x=0,y=0;};
 
 struct LabelSpec {
     UiTextMaskCache::Key key;
@@ -100,7 +100,7 @@ std::uint64_t uiTextKey(std::span<UiPaint const> paint,float density) {
     std::uint64_t hash=1469598103934665603ull;auto byte=[&](unsigned char v){hash^=v;hash*=1099511628211ull;};
     auto word=[&](std::uint32_t v){for(int i=0;i<4;++i)byte(static_cast<unsigned char>(v>>(i*8)));};word(std::bit_cast<std::uint32_t>(density));
     for(auto const& p:paint)if(p.isAtlasItem()) {byte(static_cast<unsigned char>(p.icon));for(auto c:p.text)byte(static_cast<unsigned char>(c));byte(0);word(p.color);
-        for(float f:{p.rect.x,p.rect.y,p.rect.w,p.rect.h,p.scale})word(std::bit_cast<std::uint32_t>(f));byte(p.centered);}
+        for(float f:{p.rect.x,p.rect.y,p.rect.w,p.rect.h,p.scale})word(std::bit_cast<std::uint32_t>(f));byte(p.centered);byte(p.overlay);}
     return hash;
 }
 UiTextAtlas rasterizeUiText(std::span<UiPaint const> paint,float density,UiTextMaskCache* cache) {
@@ -130,7 +130,7 @@ UiTextAtlas rasterizeUiText(std::span<UiPaint const> paint,float density,UiTextM
             if(cache && insertMask(*cache,key,local)) mask=&cache->masks.find(key)->second;
             else mask=&local;
         }
-        Label label;label.width=mask->width;label.height=mask->height;
+        Label label;label.overlay=p.overlay;label.width=mask->width;label.height=mask->height;
         label.source={p.rect.x,p.rect.y,mask->width/density,mask->height/density};
         if(p.centered||spec.isIcon)label.source.x+=(p.rect.w-label.source.w)/2;
         if(spec.isIcon)label.source.y+=(p.rect.h-label.source.h)/2;
@@ -149,7 +149,7 @@ UiTextAtlas rasterizeUiText(std::span<UiPaint const> paint,float density,UiTextM
     result.image.width=atlasWidth;result.image.height=height;result.image.format="rgba";result.image.rgba.resize(static_cast<std::size_t>(atlasWidth)*height*4);
     for(auto const& label:labels){for(int row=0;row<label.height;++row)std::copy_n(label.rgba.data()+static_cast<std::size_t>(row)*label.width*4,label.width*4,
         result.image.rgba.data()+(static_cast<std::size_t>(label.y+row)*atlasWidth+label.x)*4);
-        result.quads.push_back({label.source,{static_cast<float>(label.x)/atlasWidth,static_cast<float>(label.y)/height,static_cast<float>(label.width)/atlasWidth,static_cast<float>(label.height)/height}});}
+        result.quads.push_back({label.source,{static_cast<float>(label.x)/atlasWidth,static_cast<float>(label.y)/height,static_cast<float>(label.width)/atlasWidth,static_cast<float>(label.height)/height},label.overlay});}
     return result;
 }
 std::size_t prewarmUiTextMasks(std::span<UiPaint const> paint,float density) {

@@ -57,6 +57,7 @@ void displayMetadata(Json& row, std::string const& name, std::string const& auth
 
 struct SourceCardInfo {
     std::string name, author, thumbnail, icon;
+    Json details = Json::object();
     Json languages = Json::object();
 };
 struct SourceCacheEntry {
@@ -82,7 +83,10 @@ SourceCardInfo cardInfo(Json const& info) {
     if (metadata != info.end() && metadata->is_object()) {
         card.name = text(*metadata, "name");
         card.author = authorName(*metadata);
+        for (auto key : {"version", "license"}) if (auto item = metadata->find(key); item != metadata->end())
+            card.details[key] = *item;
     }
+    if (info.contains("texture_count")) card.details["texture_count"] = info.at("texture_count");
     auto const languages = info.find("languages");
     if (languages != info.end() && languages->is_object()) card.languages = *languages;
     for (auto key : {"thumbnail", "icon"}) {
@@ -94,7 +98,7 @@ SourceCardInfo cardInfo(Json const& info) {
 }
 std::size_t cardBytes(SourceCardInfo const& card) {
     return sizeof(SourceCardInfo) + card.name.size() + card.author.size() + card.thumbnail.size()
-        + card.icon.size() + card.languages.dump().size();
+        + card.icon.size() + card.languages.dump().size() + card.details.dump().size();
 }
 SourceCacheEntry* touchSourceLocked(std::filesystem::path const& path, ModelFileStamp const& stamp) {
     auto const found = sourceCache.find(sourceCacheKey(path));
@@ -252,7 +256,7 @@ std::vector<ModelLibrary::Entry> ModelLibrary::scan(std::filesystem::path const&
     });
     return result;
 }
-ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack const&)> const& validate, std::stop_token stop, std::string const& target, std::optional<ModelPack> imported, bool allowWorkers) const {
+ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack const&)> const& validate, std::stop_token stop, std::string const& target, std::optional<ModelPack> imported, bool allowWorkers, std::string const& texture) const {
     ModelChoice result;
     result.diagnostics = preferenceDiagnostics;
     if (stop.stop_requested()) { result.cancelled = true; return result; }
@@ -307,6 +311,7 @@ ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack
                     SourceCardInfo card;
                     if (stamp && cachedCard(entry.path, *stamp, card)) {
                         displayMetadata(row, card.name, card.author);
+                        row.update(card.details);
                         row["languages"] = card.languages;
                         if (!card.thumbnail.empty()) row["thumbnail"] = card.thumbnail;
                         if (!card.icon.empty()) row["icon"] = card.icon;
@@ -315,6 +320,8 @@ ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack
                         if (stamp) rememberCard(entry.path, *stamp, info);
                         auto const& metadata = info.at("metadata");
                         displayMetadata(row, text(metadata, "name"), authorName(metadata));
+                        for (auto key : {"version", "license"}) if (metadata.contains(key)) row[key] = metadata.at(key);
+                        row["texture_count"] = info.at("texture_count");
                         row["languages"] = std::move(info.at("languages"));
 
                         for (auto key : {"thumbnail", "icon"})
@@ -408,6 +415,7 @@ ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack
                     auto value = map->find(entry.source);
                     if (value != map->end() && value->is_string()) wanted = value->get<std::string>();
                 }
+                if (target == entry.source && !texture.empty()) wanted = texture;
                 if (!wanted.empty() && !pack.selectTexture(wanted)) note(result.diagnostics, "Saved texture unavailable for " + entry.source + ": " + wanted);
                 if (validate) validate(pack);
                 if (stop.stop_requested()) { result.cancelled = true; return result; }
@@ -417,6 +425,8 @@ ModelChoice ModelLibrary::prepare(Preparation mode, std::function<void(ModelPack
                 row["status"] = "ready";
                 row["name"] = entry.id;
                 displayMetadata(row, name, author);
+                for (auto key : {"version", "license"}) if (metadata.contains(key)) row[key] = metadata.at(key);
+                row["texture_count"] = pack.textures.size();
                 auto languages = pack.catalogLanguages();
                 row["languages"] = languages;
 
@@ -458,9 +468,9 @@ ModelChoice ModelLibrary::initial(std::function<void(ModelPack const&)> validate
 ModelChoice ModelLibrary::next(std::function<void(ModelPack const&)> validate, std::stop_token stop) const {
     return prepare(Preparation::Next, validate, stop);
 }
-ModelChoice ModelLibrary::select(std::string const& source, std::function<void(ModelPack const&)> validate, std::stop_token stop) const {
+ModelChoice ModelLibrary::select(std::string const& source, std::function<void(ModelPack const&)> validate, std::stop_token stop, std::string const& texture) const {
     if (source.empty()) throw std::runtime_error("Empty model selection");
-    return prepare(Preparation::Select, validate, stop, source);
+    return prepare(Preparation::Select, validate, stop, source, {}, true, texture);
 }
 ModelChoice ModelLibrary::browse(std::string const& source, std::stop_token stop) const {
     if (source.empty()) return prepare(Preparation::Catalog, {}, stop);

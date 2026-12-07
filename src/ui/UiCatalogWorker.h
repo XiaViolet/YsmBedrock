@@ -248,6 +248,36 @@ public:
         return decoration(source, false);
     }
 
+    std::shared_ptr<TextureImage const> textureArt(std::shared_ptr<ModelPreview const> const& model, std::size_t index) {
+        if (!model) return {};
+        std::unique_lock lock(mutex);
+        if (textureModel.lock() != model) {
+            textureModel = model;
+            tiles.clear();
+            tileQueue.clear();
+        }
+        if (auto found = tiles.find(index); found != tiles.end()) return found->second;
+        // Bound obsolete work when the player holds a page key. Only visible tiles will be requested again.
+        if (tileQueue.size() >= 8) { tiles.erase(tileQueue.front()); tileQueue.pop_front(); }
+        if (tiles.size() >= 64) {
+            auto oldest = std::find_if(tiles.begin(), tiles.end(), [&](auto const& tile) {
+                return std::find(tileQueue.begin(), tileQueue.end(), tile.first) == tileQueue.end() && tile.first != activeTile;
+            });
+            if (oldest != tiles.end()) tiles.erase(oldest);
+        }
+        tiles.emplace(index, nullptr);
+        tileQueue.push_back(index);
+        if (!started) { started = true; thread = std::thread([this] { run(); }); }
+        wake.notify_one();
+        return {};
+    }
+
+    std::string loadError(std::string const& source) {
+        std::scoped_lock lock(mutex);
+        auto found = entries.find(source);
+        return found != entries.end() && found->second.loadFailed ? found->second.error : std::string{};
+    }
+
     PackInfo packInfo(std::string const& path) {
         configureOfflineIfRequested();
         {
@@ -295,6 +325,7 @@ private:
         std::shared_ptr<TextureImage const> cover;
         std::shared_ptr<TextureImage const> foreground;
         std::string error;
+        bool loadFailed = false;
         std::size_t bytes = 0;
         std::uint64_t lastUse = 0;
     };
@@ -451,6 +482,7 @@ private:
             entry.cover = std::move(cover);
             entry.foreground = std::move(foreground);
             entry.error = error;
+            entry.loadFailed = loadFailed;
             entry.lastUse = ++clock;
             usedBytes += entry.bytes;
             ++generation;
@@ -465,6 +497,10 @@ private:
     std::filesystem::path library, cacheRoot;
     std::vector<std::string> requested;
     std::deque<std::string> queue;
+    std::weak_ptr<ModelPreview const> textureModel;
+    std::deque<std::size_t> tileQueue;
+    std::optional<std::size_t> activeTile;
+    std::map<std::size_t, std::shared_ptr<TextureImage const>> tiles;
 
     std::vector<std::string> loading;
     std::map<std::string, Entry> entries;
@@ -488,8 +524,27 @@ inline void UiCatalogWorker::run() {
     for (;;) {
         {
             std::unique_lock lock(mutex);
-            wake.wait(lock, [this, &inflight] { return stopping || !queue.empty() || !inflight.empty(); });
+            wake.wait(lock, [this, &inflight] { return stopping || !tileQueue.empty() || !queue.empty() || !inflight.empty(); });
             if (stopping) return;
+            if (!tileQueue.empty()) {
+                auto index = tileQueue.front();
+                tileQueue.pop_front();
+                auto model = textureModel.lock();
+                if (!model) continue;
+                activeTile = index;
+                lock.unlock();
+                std::shared_ptr<TextureImage const> image;
+                try {
+                    // Catalog meshes read immutable geometry and skins, never the live animation sampler.
+                    auto mesh = model->meshInCatalogCard(index, {}, 54, 82);
+                    if (!mesh.vertices.empty())
+                        image = std::make_shared<TextureImage>(renderer.render(mesh, 108, 164));
+                } catch (std::exception const&) { /* Leave the label usable when a texture cannot be drawn. */ }
+                lock.lock();
+                activeTile.reset();
+                if (textureModel.lock() == model) { tiles[index] = std::move(image); ++generation; }
+                continue;
+            }
             while (inflight.size() < cardart::loadSlots && !queue.empty()) {
                 auto source = std::move(queue.front());
                 queue.pop_front();
@@ -591,6 +646,7 @@ inline void UiCatalogWorker::run() {
         entry.cover = std::move(cover);
         entry.foreground = std::move(foreground);
         entry.error = error;
+        entry.loadFailed = loadFailed;
         entry.lastUse = ++clock;
         usedBytes += entry.bytes;
         if (!entry.error.empty() && failures.size() < 64)

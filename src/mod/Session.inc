@@ -185,7 +185,7 @@ void Mod::tickModelTick(IClientInstance& client, Player* player) {
         saveUiSettings();
     }
     pollModelLoad(client, player);
-    if (queuedModel && !modelJob && client.getTopScreenName() == "hud_screen") { auto target = std::move(*queuedModel); queuedModel.reset(); requestModelLoad(client, std::move(target.source), target.wear); }
+    if (queuedModel && !modelJob && client.getTopScreenName() == "hud_screen") { auto target = std::move(*queuedModel); queuedModel.reset(); requestModelLoad(client, std::move(target.source), target.wear, std::move(target.texture)); }
     if (targetRenderingEnabled) {
         if (library) targetResources.resolveSavedModels(*library);
         targetResources.collectRetired();

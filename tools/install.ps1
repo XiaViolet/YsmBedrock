@@ -17,7 +17,7 @@ if (Get-Process -Name 'Minecraft.Windows' -ErrorAction SilentlyContinue | Where-
 $destination = [IO.Path]::GetFullPath((Join-Path $instanceRoot 'mods/YsmBedrock'))
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('ysm-install-' + [Guid]::NewGuid().ToString('N'))
 $required = @('manifest.json','YsmBedrock.dll','YsmLegacyV3.dll','THIRD_PARTY_NOTICES.md')
-$uiImages = @('assets/ui/icon.png', 'assets/ui/roulette.png', 'assets/ui/default_avatar.png', 'assets/ui/default_pack_icon.png')
+$uiImages = @('assets/ui/icon.png', 'assets/ui/roulette.png', 'assets/ui/pointer.png', 'assets/ui/default_avatar.png', 'assets/ui/default_pack_icon.png')
 function Test-ManagedFile([string]$name) {
     $name -cin $required -or $name -cin $uiImages -or $name -cin @('target-render-probe.enable','mouse-diagnostics.enable') -or $name -cmatch '^models/ysm-(?:magical-)?wine-fox\.(zip|ysm)$' -or
         $name.StartsWith('resource_packs/',[StringComparison]::Ordinal) -or $name.StartsWith('licenses/',[StringComparison]::Ordinal)

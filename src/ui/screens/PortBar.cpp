@@ -85,7 +85,12 @@ void YsmUi::buildOtherSettingsPage(ui::Context& ctx) {
                 ctx.favoritesOnly, columnWidth);
     j::checkbox(ctx, x0, y0 + rowPitch * 2.f, ctx.tr("显示 HUD 纸娃娃", "Show HUD avatar"), "setting:show_hud_avatar",
                 avatar, columnWidth);
-    adjustHudButton(ctx, x1, y0 + rowPitch * 2.f, avatar && ctx.data.enabled);
+    adjustHudButton(ctx, x1, y0 + rowPitch * 2.f, avatar && ctx.data.enabled && !ctx.data.settings.value("disable_player_render", false));
+    auto const fps = ctx.data.settings.value("hud_fps", 60);
+    j::slider(ctx, {x0, y0 + rowPitch * 5.f, columnWidth, buttonHeight}, "hud_fps", 5, 60, 1, true,
+              std::string(ctx.tr("纸娃娃帧率  ", "HUD FPS  ")) + std::to_string(fps));
+    j::flatButton(ctx, {x1, y0 + rowPitch * 5.f, columnWidth, buttonHeight},
+                  ctx.tr("选择源文件夹", "Select source folder"), "import_folder");
     bindingRow(ctx, x0, y0 + rowPitch * 3.f, "key_model_menu", "模型库按键:", "Model menu:");
     bindingRow(ctx, x1, y0 + rowPitch * 3.f, "key_roulette", "转盘按键:", "Roulette:");
     j::flatButton(ctx, {x0, y0 + rowPitch * 4.f, columnWidth, buttonHeight},

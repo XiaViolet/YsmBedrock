@@ -34,6 +34,7 @@ struct UiPaint {
 
     std::shared_ptr<TextureImage const> image;
     std::array<float, 4> uv{};
+    bool overlay = false;
     bool isAtlasItem() const { return !text.empty() || icon != UiIcon::None; }
     bool isImage() const { return image != nullptr; }
 };
@@ -43,6 +44,7 @@ struct UiCommand {
     double value = 0;
     int label = -1;
     std::uint64_t generation = 0;
+    std::string texture;
 };
 
 struct LibraryPreview {
@@ -51,6 +53,9 @@ struct LibraryPreview {
     std::vector<std::string> clips;
 
     std::shared_ptr<TextureImage const> previewBackground, previewForeground;
+    std::vector<std::string> textures;
+    std::vector<std::shared_ptr<TextureImage const>> authorAvatars;
+    std::shared_ptr<ModelPreview const> renderer;
     std::size_t texture = 0;
     bool fixedRotation = false;
 };
@@ -63,6 +68,8 @@ struct UiSnapshot {
     Json players = Json::array(), room = Json::object();
     std::vector<std::string> textures, clips;
     std::shared_ptr<LibraryPreview const> browsing;
+    std::shared_ptr<ModelPreview const> renderer;
+    std::vector<std::shared_ptr<TextureImage const>> authorAvatars;
 
     std::shared_ptr<TextureImage const> uiIcons, uiDefaultCard;
 
@@ -76,6 +83,8 @@ struct UiScene {
     std::vector<UiPaint> paint, cursor;
     std::uint64_t revision = 0;
     std::optional<UiRect> preview;
+    std::shared_ptr<TextureImage const> previewForeground;
+    std::optional<std::size_t> previewTexture;
     PreviewCamera previewCamera;
     std::string previewClip;
     bool animatePreview = false, libraryPreview = false, livePlayerPreview = false;

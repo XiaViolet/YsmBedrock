@@ -23,6 +23,7 @@
 #include "HandSlotBinding.h"
 #include <glm/gtc/type_ptr.hpp>
 #include "YsmUi.h"
+#include "mod/ModSettings.h"
 #include "ModelPreview.h"
 #include "PreviewDepthRenderer.h"
 #include "ContentHash.h"
@@ -1076,6 +1077,16 @@ int wmain(int argc, wchar_t** argv) {
             auto choice = library.importSource(argv[2]);
             if (!choice.pack) throw std::runtime_error(choice.diagnostics.empty() ? "Cannot import model" : choice.diagnostics.back());
             std::cout << ysm::Json{{"source", choice.source}}.dump() << '\n';
+        } else if (argc == 3 && std::wstring(argv[1]) == L"--ui-settings") {
+            auto input = ysm::Json::parse(utf8(argv[2]));
+            auto root = std::filesystem::u8path(input.at("directory").get<std::string>());
+            auto defaults = ysm::YsmUi::defaultSettings();
+            auto values = ysm::settings::load(root, defaults);
+            if (input.contains("values")) {
+                values.update(input.at("values"));
+                if (!ysm::settings::save(root, values)) throw std::runtime_error("Could not save UI settings");
+            }
+            std::cout << ysm::settings::load(root, defaults).dump() << '\n';
         } else if (argc == 3 && std::wstring(argv[1]) == L"--ui-session") {
             auto input=ysm::Json::parse(utf8(argv[2])); ysm::YsmUi ui; ysm::UiSnapshot snapshot;ysm::UiPointer pointer;
             std::optional<ysm::ModelPack> pack;
@@ -1083,6 +1094,8 @@ int wmain(int argc, wchar_t** argv) {
                 auto const& path = source->get_ref<std::string const&>();
                 pack = ysm::ModelPack::load(std::filesystem::path(std::u8string(reinterpret_cast<char8_t const*>(path.data()), path.size())));
                 snapshot.descriptor = pack->descriptor;
+        snapshot.authorAvatars = pack->authorAvatars;
+        snapshot.renderer = std::make_shared<ysm::ModelPreview>(*pack);
                 for(auto const& [group,doc]:pack->animations.items()) if(group!="fp_arm")
                     for(auto const& [name,clip]:doc.at("animations").items()) snapshot.clips.push_back(name);
                 snapshot.texture = pack->currentTexture().name;
@@ -1103,6 +1116,7 @@ int wmain(int argc, wchar_t** argv) {
                         candidate->languages=selected.value("languages",candidate->languages);
                         candidate->animation=selected.value("animation",std::string{});
                         candidate->clips=selected.value("clips",candidate->clips);
+                        candidate->textures=selected.value("textures",candidate->textures);
                         snapshot.browsing=std::move(candidate);
                     }
                 }
@@ -1137,9 +1151,12 @@ int wmain(int argc, wchar_t** argv) {
                 }
                 else if(op!="draw")throw std::runtime_error("Unknown UI event");
                 auto const& scene=ui.draw(input.value("width",640.f),input.value("height",360.f),input.value("hotbar_top",-1.f));auto commands=ysm::Json::array();
-                for(auto const& c:ui.takeCommands())commands.push_back({{"kind",c.kind},{"key",c.key},{"value",c.value},{"label",c.label},{"generation",c.generation}});
+                for(auto const& c:ui.takeCommands()){commands.push_back({{"kind",c.kind},{"key",c.key},{"value",c.value},{"label",c.label},{"generation",c.generation}});
+                    if (!c.texture.empty()) commands.back()["texture"] = c.texture;
+                }
                 auto frame=ui.report();
                 frame["pointer_source"]=pointer.source();
+                if (scene.previewTexture) frame["preview_texture"] = *scene.previewTexture;
                 frame["candidate_preview"]=scene.libraryPreview;
                 frame["live_player_preview"]=scene.livePlayerPreview;
                 frame["preview_clip"]=scene.previewClip;
@@ -1153,6 +1170,7 @@ int wmain(int argc, wchar_t** argv) {
                 if(input.value("paint",false)) {
                     frame["paint"]=ysm::Json::array();
                     for(auto const& p:scene.paint){frame["paint"].push_back({{"x",p.rect.x},{"y",p.rect.y},{"w",p.rect.w},{"h",p.rect.h},{"color",p.color},{"text",p.text},{"scale",p.scale},{"centered",p.centered},{"radius",p.radius}});
+                        if (p.image) frame["paint"].back()["image"] = p.image->path;
                         if(p.wheelSector>=0) {
                             // Match the renderer's inner radius and Java slot orientation in pointer replays.
                             auto sector=ysm::wheelSector(p);

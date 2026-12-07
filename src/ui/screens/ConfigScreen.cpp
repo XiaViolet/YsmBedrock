@@ -43,7 +43,7 @@ constexpr char const* kPositions[] = {"TOP_LEFT", "TOP_CENTER", "TOP_RIGHT", "BO
 bool checked(Json const& settings, char const* key) {
     if (std::string_view{key} == "disable_other_model")
         return settings.value(key, settings.value("disable_other_models", false));
-    return settings.value(key, false);
+    return settings.value(key, std::string_view{key} == "print_animation_roulette_msg");
 }
 
 int loadingPosition(Json const& settings) {
@@ -77,7 +77,18 @@ void YsmUi::buildSettingsPage(ui::Context& ctx) {
     for (std::size_t i = 0; i < std::size(kChecks); ++i) {
         auto const& spec = kChecks[i];
 
-        j::checkbox(ctx, left + 5.f, top + firstCheck + static_cast<float>(i) * checkPitch, ctx.tr(spec.zh, spec.en),
+        float const y = top + firstCheck + static_cast<float>(i) * checkPitch;
+        auto const key = std::string_view(spec.key);
+        if (key == "use_compatibility_renderer" || key == "disable_external_first_person_anim") {
+            UiRect rect{left + 5.f, y, 400.f, j::checkboxSize};
+            j::fill(ctx, {rect.x, y, j::checkboxSize, j::checkboxSize}, j::darkGray);
+            j::text(ctx, {rect.x + j::checkboxTextX, y + 6, rect.w - j::checkboxTextX, j::javaLineHeight},
+                    ctx.tr(spec.zh, spec.en), j::muted);
+            ctx.builder.hit(rect, "unavailable");
+            if (ctx.builder.hovered(rect)) ctx.tooltip(rect, ctx.tr("基岩版暂不适用", "Unavailable on Bedrock"));
+            continue;
+        }
+        j::checkbox(ctx, left + 5.f, y, ctx.tr(spec.zh, spec.en),
                     "setting:" + std::string(spec.key), checked(ctx.data.settings, spec.key));
     }
     loadingPositionRow(ctx);

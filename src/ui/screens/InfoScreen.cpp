@@ -36,7 +36,9 @@ void authorTile(ui::Context& ctx, UiRect card, std::size_t index, Json const& au
     bool const hovered = ctx.builder.hovered(card);
     rw::rawBox(painter, card, hovered ? cardHover : cardFill);
 
-    rw::blit(painter, rw::defaultAvatarTexture(), {card.x + 3, card.y + 3, 64, 64}, {0, 0, 1, 1});
+    auto const& avatars = ctx.candidate ? ctx.candidate->authorAvatars : ctx.data.authorAvatars;
+    auto const avatar = index < avatars.size() && avatars[index] ? avatars[index] : rw::defaultAvatarTexture();
+    rw::blit(painter, avatar, {card.x + 3, card.y + 3, 64, 64}, {0, 0, 1, 1});
 
     auto const name = authorText(ctx, index, "name", ui::str(author, "name"));
     if (!name.empty()) rw::javaCentered(painter, card.x + 35, card.y + 73, card.w - 4, name, goldText);
@@ -46,15 +48,22 @@ void authorTile(ui::Context& ctx, UiRect card, std::size_t index, Json const& au
 
     auto const contact = author.value("contact", Json::object());
     std::string target = "author:" + std::to_string(index);
-    if (contact.is_object())
-        for (auto it = contact.begin(); it != contact.end(); ++it)
-            if (it->is_string() && !it->get_ref<std::string const&>().empty()) {
-                target = "link:" + it->get_ref<std::string const&>();
-                break;
-            }
+    std::string details;
+    if (contact.is_object()) {
+        for (auto const& [kind, value] : contact.items()) {
+            if (!value.is_string()) continue;
+            auto const& address = value.get_ref<std::string const&>();
+            if (address.empty()) continue;
+            if (!details.empty()) details += "\n";
+            details += kind + ": " + address;
+            if (target.starts_with("author:") && (address.starts_with("https://") || address.starts_with("http://")))
+                target = "link:" + address;
+        }
+    }
     ctx.builder.hit(card, target);
 
     auto const comment = authorText(ctx, index, "comment", ui::str(author, "comment"));
+    if (hovered) ctx.tooltip(card, details.empty() ? comment : details);
     auto const lines = ui::splitJavaLines(comment, 64, 4);
     float y = card.y + 95;
     for (auto const& line : lines) {

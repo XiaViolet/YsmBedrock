@@ -16,14 +16,15 @@ inline constexpr std::size_t MaxSettingsBytes = 65536;
 inline constexpr std::size_t MaxFavorites = 512;
 inline constexpr std::size_t MaxFavoriteBytes = 128;
 
-inline bool acceptFavorites(Json const& saved, Json& slot) {
+inline bool acceptList(Json const& saved, Json& slot, bool players) {
     if (!saved.is_array()) return false;
     Json list = Json::array();
     for (auto const& item : saved) {
-        if (list.size() >= MaxFavorites) break;
+        if (list.size() >= (players ? 1024 : MaxFavorites)) break;
         if (!item.is_string()) continue;
         auto const& text = item.get_ref<std::string const&>();
-        if (text.empty() || text.size() > MaxFavoriteBytes) continue;
+        if (text.empty() || text.size() > (players ? 64 : MaxFavoriteBytes)) continue;
+        if (players && !text.starts_with("uuid:") && text.find_first_not_of("0123456789") != text.npos) continue;
         if (std::find(list.begin(), list.end(), text) != list.end()) continue;
         list.push_back(text);
     }
@@ -37,7 +38,13 @@ inline bool accept(Json const& current, Json const& saved, Json& slot, std::stri
         slot = saved;
         return true;
     }
-    if (key == "favorites") return acceptFavorites(saved, slot);
+    if (key == "favorites" || key == "hidden_players") return acceptList(saved, slot, key == "hidden_players");
+    if (key == "loading_state_position" || key == "hud_loading_state_position" ||
+        key == "catalog_sort" || key == "hud_catalog_sort") {
+        if (!saved.is_number_integer()) return false;
+        slot = static_cast<int>(std::clamp(saved.get<double>(), 0., key.ends_with("position") ? 5. : 2.));
+        return true;
+    }
     if (key == "key_model_menu" || key == "key_roulette") {
         if (!saved.is_string()) return false;
 
@@ -98,6 +105,16 @@ inline Json load(std::filesystem::path const& modDir, Json defaults) {
     try {
         std::ifstream stream(path);
         auto input = Json::parse(stream);
+        // Existing installs can contain either spelling. Prefer the key the runtime previously consumed.
+        for (auto const& [canonical, alias] : {std::pair{"disable_other_models", "disable_other_model"},
+                 std::pair{"hud_loading_state_position", "loading_state_position"}, std::pair{"hud_catalog_sort", "catalog_sort"}}) {
+            if (!defaults.contains(canonical)) continue;
+            Json normalized = defaults.at(canonical);
+            for (auto key : {alias, canonical}) if (input.contains(key))
+                details::accept(defaults.at(canonical), input.at(key), normalized, canonical);
+            input[alias] = normalized;
+            input[canonical] = normalized;
+        }
         for (auto const& [key, value] : defaults.items()) {
             auto saved = input.find(key);
             if (saved == input.end()) continue;

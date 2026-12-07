@@ -268,11 +268,22 @@ inline std::uint32_t nameBarColor(TextureImage const* texture) {
 }
 
 inline void tooltip(Context& ctx, UiRect anchor, std::string const& value) {
-    auto line = plainText(value);
-    if (line.empty()) return;
-    float const width = glyphRunWidth(line) + tooltipPadding * 2;
-    float const height = javaLineHeight + tooltipPadding * 2;
-    UiRect const box{anchor.x, anchor.y + anchor.h + 2.f, width, height};
+    float const minX = -ctx.metrics.ox / ctx.metrics.scale + 2.f;
+    float const minY = -ctx.metrics.oy / ctx.metrics.scale + 2.f;
+    float const maxX = designWidth - minX, maxY = designHeight - minY;
+    float const available = std::max(1.f, maxX - minX - 2 * tooltipPadding);
+    auto lines = wrapText(value, std::min(240.f, available));
+    auto limit = std::max(1, static_cast<int>((maxY - minY - 2 * tooltipPadding) / javaLineHeight));
+    if (lines.size() > static_cast<std::size_t>(limit)) lines.resize(limit);
+    if (lines.empty()) return;
+    float width = 0;
+    for (auto const& line : lines) width = std::max(width, glyphRunWidth(line));
+    width += 2 * tooltipPadding;
+    float const height = lines.size() * javaLineHeight + 2 * tooltipPadding;
+    float y = anchor.y + anchor.h + 2.f;
+    if (y + height > maxY) y = anchor.y - height - 2.f;
+    UiRect const box{std::clamp(anchor.x, minX, std::max(minX, maxX-width)),
+                     std::clamp(y, minY, std::max(minY, maxY-height)), width, height};
     fill(ctx, box, tooltipBackground);
     fill(ctx, {box.x, box.y, box.w, 1}, tooltipBorder);
     fill(ctx, {box.x, box.y + box.h - 1, box.w, 1}, tooltipBorderFade);
@@ -291,8 +302,11 @@ inline void tooltip(Context& ctx, UiRect anchor, std::string const& value) {
         fill(ctx, {box.x, box.y + 1.f + static_cast<float>(row), 1.f, 1.f}, color);
         fill(ctx, {box.x + box.w - 1.f, box.y + 1.f + static_cast<float>(row), 1.f, 1.f}, color);
     }
-    text(ctx, {box.x + tooltipPadding, box.y + tooltipPadding, box.w - tooltipPadding * 2, javaLineHeight}, line,
-         textColor, 1.f, false, false);
+    float lineY = box.y + tooltipPadding;
+    for (auto const& line : lines) {
+        text(ctx, {box.x + tooltipPadding, lineY, width - 2 * tooltipPadding, javaLineHeight}, line, textColor);
+        lineY += javaLineHeight;
+    }
 }
 
 }

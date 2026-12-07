@@ -1,6 +1,7 @@
 
 #include "YsmUi.h"
 #include "ui/UiContext.h"
+#include "ui/UiCatalogWorker.h"
 #include "ui/UiText.h"
 #include "ui/rewrite/ScreenKit.h"
 #include <algorithm>
@@ -30,24 +31,24 @@ std::string textureCardLabel(ui::Context& ctx, std::string const& name) {
 }
 
 std::vector<std::string> textureNames(ui::Context const& ctx) {
-    auto textures = ctx.data.textures;
+    auto textures = ctx.candidate ? ctx.candidate->textures : ctx.data.textures;
     static std::string const placeholder = "\xE2\x80\x94\xE2\x80\x94";
     std::erase_if(textures, [](std::string const& name) { return name.starts_with(placeholder); });
     std::sort(textures.begin(), textures.end());
     return textures;
 }
 
-void textureList(ui::Context& ctx, std::vector<std::string> const& textures) {
+void animationList(ui::Context& ctx, std::vector<std::string> const& animations) {
 
-    ctx.lastTexturePage = textures.empty() ? 0 : (textures.size() - 1) / listRows;
+    ctx.lastTexturePage = animations.empty() ? 0 : (animations.size() - 1) / listRows;
     ctx.texturePage = std::min(ctx.texturePage, ctx.lastTexturePage);
     for (std::size_t n = 0; n < listRows; ++n) {
         auto index = ctx.texturePage * listRows + n;
-        if (index >= textures.size()) break;
-        auto const& name = textures[index];
+        if (index >= animations.size()) break;
+        auto const& name = animations[index];
 
         UiRect const row{ox + 5, oy + 27 + 17.f * static_cast<float>(n), 80, 16};
-        rw::flatButton(ctx, row, textureButtonLabel(ctx, name), "texture:" + name);
+        rw::flatButton(ctx, row, textureButtonLabel(ctx, name), "clip:" + name);
     }
 
     rw::javaCentered(ctx.painter, ox + 5 + 40, oy + 218, 80,
@@ -62,10 +63,8 @@ void textureTiles(ui::Context& ctx, std::vector<std::string> const& textures) {
     auto& painter = ctx.painter;
     auto const pages = textures.empty() ? std::size_t{1} : (textures.size() - 1) / tilesPerPage + 1;
 
-    std::size_t page = 0;
-    if (auto found = std::find(textures.begin(), textures.end(), ctx.data.texture); found != textures.end())
-        page = static_cast<std::size_t>(found - textures.begin()) / tilesPerPage;
-    page = std::min(page, pages - 1);
+    ctx.lastTextureCardPage = pages - 1;
+    auto const page = ctx.textureCardPage = std::min(ctx.textureCardPage, ctx.lastTextureCardPage);
     for (std::size_t n = 0; n < tilesPerPage; ++n) {
         auto index = page * tilesPerPage + n;
         if (index >= textures.size()) break;
@@ -74,6 +73,13 @@ void textureTiles(ui::Context& ctx, std::vector<std::string> const& textures) {
         UiRect const card{ox + 306 + 56.f * static_cast<float>(n % tileColumns),
                           oy + 5 + 104.f * static_cast<float>(n / tileColumns), 54, 102};
         rw::rawBox(painter, card, rw::flatFill);
+        auto const& names = ctx.candidate ? ctx.candidate->textures : ctx.data.textures;
+        auto const indexInModel = static_cast<std::size_t>(std::find(names.begin(), names.end(), name) - names.begin());
+        auto image = uiCatalogWorker().textureArt(ctx.candidate ? ctx.candidate->renderer : ctx.data.renderer, indexInModel);
+        if (image) rw::blit(painter, image, {card.x, card.y, card.w, card.h - 20}, {0, 0, 1, 1});
+        auto selected = ctx.candidate && ctx.candidate->source != ctx.data.source
+            ? indexInModel == ctx.candidateTexture.value_or(ctx.candidate->texture) : name == ctx.data.texture;
+        if (selected) rw::hoverBorder(painter, card);
 
         auto const lines = ui::splitJavaLines(textureCardLabel(ctx, name), 50, 2);
         if (lines.size() > 1) {
@@ -92,14 +98,8 @@ void textureTiles(ui::Context& ctx, std::vector<std::string> const& textures) {
     rw::javaCentered(painter, ox + 302 + 59, oy + 219, 118,
                      std::to_string(page + 1) + "/" + std::to_string(pages), rw::textCream);
 
-    auto const cardPageTarget = [&](long target) -> std::string {
-        if (target < 0 || static_cast<std::size_t>(target) >= textures.size()) return "texture_card_noop";
-        return "texture:" + textures[static_cast<std::size_t>(target)];
-    };
-    rw::flatButton(ctx, {ox + 321, oy + 213, 18, 18}, "<",
-                   cardPageTarget(static_cast<long>(page) * 4 - 4));
-    rw::flatButton(ctx, {ox + 383, oy + 213, 18, 18}, ">",
-                   cardPageTarget(static_cast<long>(page) * 4 + 4));
+    rw::flatButton(ctx, {ox + 321, oy + 213, 18, 18}, "<", "texture_cards_prev");
+    rw::flatButton(ctx, {ox + 383, oy + 213, 18, 18}, ">", "texture_cards_next");
 }
 
 void previewButtons(ui::Context& ctx) {
@@ -116,18 +116,26 @@ void YsmUi::buildTexturesPage(ui::Context& ctx) {
     rw::rawBox(painter, {ox + 93, oy, 206, 235}, rw::panelFill);
     rw::rawBox(painter, {ox + 302, oy, 118, 235}, rw::panelFill);
 
-    ctx.scene.preview = UiRect{ox + 93, oy, 206, 235};
-    ctx.scene.previewCamera = ctx.previewCamera;
-    ctx.scene.previewClip.clear();
-    ctx.scene.libraryPreview = false;
-    ctx.scene.animatePreview = true;
+    ctx.preview({ox + 93, oy, 206, 235});
 
+    if (ctx.previewGround) {
+        // A checkerboard below the model gives a stationary ground reference while orbiting the preview.
+        for (int row = 0; row < 3; ++row) for (int column = 0; column < 10; ++column)
+            rw::rawBox(painter, {ox + 116 + column * 16.f, oy + 200 + row * 4.f, 16, 4},
+                       (row + column) % 2 ? 0xff494949 : 0xff3b3b3b);
+    }
     auto const textures = textureNames(ctx);
 
-    textureList(ctx, textures);
+    animationList(ctx, ctx.clips);
     textureTiles(ctx, textures);
 
     rw::flatButton(ctx, {ox + 5, oy, 80, 18}, ctx.tr("返回", "Return"), "back");
     previewButtons(ctx);
+    char const* zh[] = {"显示/隐藏地面", "重置相机", "停止动作"};
+    char const* en[] = {"Toggle ground", "Reset camera", "Stop animation"};
+    for (int i = 0; i < 3; ++i) {
+        UiRect rect{ox + 245 + 18.f * i, oy + 2, 16, 16};
+        if (ctx.builder.hovered(rect)) ctx.tooltip(rect, ctx.tr(zh[i], en[i]));
+    }
 }
 }

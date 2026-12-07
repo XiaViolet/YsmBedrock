@@ -481,7 +481,7 @@ PreviewMesh ModelPreview::meshInLibrary(std::string const& clip, double time, Pr
     return mesh;
 }
 
-PreviewMesh ModelPreview::meshInCatalogCard(std::size_t texture, PreviewPose const& pose) const {
+PreviewMesh ModelPreview::meshInCatalogCard(std::size_t texture, PreviewPose const& pose, float width, float height) const {
     if (textures.empty()) return {};
     auto skin = textures[std::min(texture, textures.size() - 1)].uv;
     if (!skin) return {};
@@ -500,8 +500,8 @@ PreviewMesh ModelPreview::meshInCatalogCard(std::size_t texture, PreviewPose con
     constexpr double pixelsPerUnit = card::pixelsPerBlock / card::modelUnitsPerBlock;
 
     auto result = projectFaces(geometryFrame.faces, [&](glm::dvec3 const& p) {
-        return glm::dvec2((card::anchorX + p.x * pixelsPerUnit) / card::cardWidth,
-                         (card::anchorY + card::yOffset(fixed) + p.y * pixelsPerUnit) / card::clipHeight);
+        return glm::dvec2((width / 2.0 + p.x * pixelsPerUnit) / width,
+                         ((height + card::nameSpace) / 2.0 + 20 + card::yOffset(fixed) + p.y * pixelsPerUnit) / height);
     }, noLighting);
     result.skin = std::move(skin);
     return result;

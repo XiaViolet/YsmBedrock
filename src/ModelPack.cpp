@@ -1127,7 +1127,9 @@ Json ModelPack::uiInfo(std::filesystem::path const& source) {
         if (path.find_first_not_of(" \t\r\n\f\v") == path.npos || !input.contains(path)) return nullptr;
         return path;
     };
-    return {{"metadata", manifest.at("metadata")}, {"languages", catalogTranslations(readModelLanguages(input, manifest))},
+    auto const textures = manifest.value("files", Json::object()).value("player", Json::object()).value("texture", Json::array());
+    return {{"texture_count", textures.is_array() || textures.is_object() ? textures.size() : 1},
+        {"metadata", manifest.at("metadata")}, {"languages", catalogTranslations(readModelLanguages(input, manifest))},
         {"thumbnail", reference("thumbnail")}, {"icon", reference("icon")}};
 }
 
@@ -1596,16 +1598,36 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     mark("sounds_ms", sectionStarted);
     sectionStarted = std::chrono::steady_clock::now();
 
-    auto readDecoration = [&](char const* key) -> std::shared_ptr<TextureImage const> {
+    auto readDecoration = [&](char const* key, std::string fallback = {}) -> std::shared_ptr<TextureImage const> {
         auto found = properties.find(key);
-        if (found == properties.end() || !found->is_string() || blank(found->get_ref<std::string const&>())) return {};
-        try { return input.image(found->get_ref<std::string const&>()); }
+        try {
+            if (found != properties.end() && found->is_string() && !blank(found->get_ref<std::string const&>()))
+                fallback = found->get<std::string>();
+            else if (!fallback.empty() && input.contains("textures/" + fallback))
+                fallback = "textures/" + fallback;
+            if (blank(fallback) || !input.contains(fallback)) return {};
+            return input.image(fallback);
+        }
         catch (std::exception const& error) { result.warnings.push_back(std::string(key) + ": " + error.what()); }
         return {};
     };
-    result.previewBackground = readDecoration("gui_background");
-    result.previewForeground = readDecoration("gui_foreground");
+    result.previewBackground = readDecoration("gui_background", "gui/background.png");
+    result.previewForeground = readDecoration("gui_foreground", "gui/foreground.png");
 
+    for (auto const& author : result.descriptor.at("metadata").value("authors", Json::array())) {
+        std::shared_ptr<TextureImage const> avatar;
+        if (author.is_object()) {
+            auto path = author.find("avatar");
+            if (path != author.end() && path->is_string() && !blank(path->get_ref<std::string const&>())) {
+                try {
+                    auto const& name = path->get_ref<std::string const&>();
+                    if (input.contains(name)) avatar = input.image(name);
+                }
+                catch (std::exception const& error) { result.warnings.push_back(std::string("author avatar: ") + error.what()); }
+            }
+        }
+        result.authorAvatars.push_back(std::move(avatar));
+    }
     result.thumbnail = readDecoration("thumbnail");
     result.icon = readDecoration("icon");
     mark("decorations_ms", sectionStarted);

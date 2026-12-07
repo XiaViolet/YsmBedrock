@@ -105,7 +105,7 @@ try {
     }
     foreach ($root in @($mod, $source)) {
         $ui = [IO.Directory]::CreateDirectory((Join-Path $root 'assets/ui')).FullName
-        foreach ($file in @('icon.png', 'roulette.png', 'default_avatar.png', 'default_pack_icon.png')) {
+        foreach ($file in @('icon.png', 'roulette.png', 'pointer.png', 'default_avatar.png', 'default_pack_icon.png')) {
             Copy-Item -LiteralPath (Join-Path $projectRoot "assets/ui/$file") -Destination $ui
         }
     }

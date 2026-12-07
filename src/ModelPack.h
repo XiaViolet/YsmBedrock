@@ -55,6 +55,7 @@ struct ModelPack {
     std::vector<ModelTexture> textures;
     std::shared_ptr<TextureImage const> previewBackground, previewForeground;
 
+    std::vector<std::shared_ptr<TextureImage const>> authorAvatars;
     std::shared_ptr<TextureImage const> thumbnail, icon;
     std::vector<ReplacedModelTarget> targets;
     std::map<std::string, std::shared_ptr<ModelAudio const>> sounds;

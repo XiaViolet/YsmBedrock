@@ -62,14 +62,14 @@ void YsmUi::update(UiSnapshot value) {
         value.generation==data.generation && value.source==data.source && value.texture==data.texture &&
         value.message==data.message && value.locale==data.locale && value.descriptor==data.descriptor &&
         value.language==data.language && value.catalog==data.catalog && value.settings==data.settings &&
-        value.textures==data.textures && value.clips==data.clips && value.browsing==data.browsing &&
+        value.renderer==data.renderer && value.authorAvatars==data.authorAvatars && value.textures==data.textures && value.clips==data.clips && value.browsing==data.browsing &&
         value.browseLoading==data.browseLoading && value.enabled==data.enabled && value.loading==data.loading &&
         value.debugOverlay==data.debugOverlay && value.tacz==data.tacz && value.taczState==data.taczState) {
         data.players=std::move(value.players);data.room=std::move(value.room);data.values=std::move(value.values);return;
     }
     sceneDirty = true;
     if(value.generation!=data.generation || value.source!=data.source) {
-        categories={{"",0}};formButton.clear();formPage=texturePage=previewPage=infoPage=0;previewClip.clear();
+        categories={{"",0}};formButton.clear();formPage=textureCardPage=texturePage=previewPage=infoPage=0;candidateTexture.reset();previewClip.clear();
         restorePreviewCamera(); previewArea.reset(); previewDrag.reset();
         wheelConfig.clear(); wheelConfigScroll=wheelConfigMaxScroll=0; wheelConfigHovered=-1;
         if(page==Page::Forms)page=Page::Roulette;
@@ -78,7 +78,7 @@ void YsmUi::update(UiSnapshot value) {
         bindingRoute.clear();
     }
     if (data.browsing != value.browsing || data.browseLoading != value.browseLoading) {
-        previewClip.clear(); previewPage = 0; restorePreviewCamera(); previewDrag.reset(); hits.clear();
+        candidateTexture.reset(); textureCardPage = texturePage = 0; previewClip.clear(); previewPage = 0; restorePreviewCamera(); previewDrag.reset(); hits.clear();
     }
     data=std::move(value);
 }
@@ -105,16 +105,17 @@ void YsmUi::persistPreviewCamera() {
 void YsmUi::open(bool wheel) {
     sceneDirty = true;
     clickedModelSource.clear();
+    candidateTexture.reset();
 
     ui::ImeTextCapture::instance().open();
     if(!wheel) currentPack.clear(); page=wheel?Page::Roulette:Page::Models;wheelHovered=-1;wheelConfigHovered=-1;wheelConfig.clear();wheelConfigScroll=wheelConfigMaxScroll=0;previewClip.clear();restorePreviewCamera();searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); previewHovered=false; focusId.clear(); }
 void YsmUi::close() {ui::ImeTextCapture::instance().close();sceneDirty=true;clickedModelSource.clear();page=Page::Closed;searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); focusId.clear();bindingRoute.clear();wheelConfig.clear();wheelConfigScroll=wheelConfigMaxScroll=0;wheelConfigHovered=-1;}
 bool YsmUi::blocksMovement() const { return isOpen() && !isWheel(); }
 std::string YsmUi::local(std::string const& key,std::string fallback) const {return localizedModelText(data.language,data.locale,key,std::move(fallback));}
-void YsmUi::command(std::string kind,std::string key,double value,int label) {
+void YsmUi::command(std::string kind,std::string key,double value,int label,std::string texture) {
     if(!commands.empty() && label<0 && (kind=="form"||kind=="setting") && commands.back().kind==kind && commands.back().key==key && commands.back().label<0)
         commands.back().value=value;
-    else if(commands.size()<256)commands.push_back({std::move(kind),std::move(key),value,label,data.generation});
+    else if(commands.size()<256)commands.push_back({std::move(kind),std::move(key),value,label,data.generation,std::move(texture)});
 }
 
 std::vector<UiCommand> YsmUi::takeCommands() {std::vector<UiCommand> out(commands.begin(),commands.end());commands.clear();return out;}
@@ -126,7 +127,7 @@ Json YsmUi::report() const {
         auto const r=hudRect(hud.viewW,hud.viewH);
         hudReport["rect"]={r.x,r.y,r.w,r.h};
     }
-    return {{"open",isOpen()},{"page",static_cast<int>(page)},{"source",data.source},{"generation",data.generation},{"category",categories.back().first},{"wheel_page",categories.back().second},{"search",search},{"form_button",formButton},{"blocks_movement",blocksMovement()},
+    return {{"open",isOpen()},{"page",static_cast<int>(page)},{"source",data.source},{"generation",data.generation},{"category",categories.back().first},{"wheel_page",categories.back().second},{"search",search},{"texture_card_page",textureCardPage},{"animation_page",texturePage},{"form_button",formButton},{"blocks_movement",blocksMovement()},
 
         {"ui_scale",ui::uiScale()},{"debug_overlay",data.settings.value("debug_overlay",false)},
         {"favorites",data.settings.value("favorites",Json::array())},{"favorites_only",favoritesOnly},

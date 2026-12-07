@@ -154,11 +154,19 @@ std::string pathText(ui::Context const& ctx) {
     return ctx.tr("路径：根目录", "Path: root") + joined;
 }
 
+void wheelButton(ui::Context& ctx, UiRect rect, std::string const& text, std::string const& action, bool active = false) {
+    auto const hover = active || ctx.builder.hovered(rect);
+    rw::nineSlice(ctx.painter, rw::rouletteTexture(), rect, 0, hover ? 64.f : 24.f, 200, 15, 256, 2, 3, 2, 2);
+    rw::javaCentered(ctx.painter, rect.x + rect.w / 2, rw::scrollingTextY(rect.y, rect.h), rect.w - 2, text, textCream);
+    ctx.builder.hit(rect, action);
+}
+
 void drawLockButton(ui::Context& ctx) {
     bool const locked = ctx.data.settings.value("movement_lock", false);
-    rw::flatButton(ctx, {ox - 20, oy - 10, 40, 20},
-                   locked ? ctx.tr("锁定：开", "Lock: ON") : ctx.tr("锁定：关", "Lock: OFF"),
-                   "setting:movement_lock", locked);
+    auto const on = ctx.tr("锁定：开", "Lock: On");
+    auto const off = ctx.tr("锁定：关", "Lock: Off");
+    float const width = std::max(48.f, std::max(rw::javaWidth(on), rw::javaWidth(off)) + 4.f);
+    wheelButton(ctx, {ox - width / 2, oy - 10, width, 20}, locked ? on : off, "setting:movement_lock", locked);
 }
 
 }
@@ -196,11 +204,13 @@ void YsmUi::buildWheelPage(ui::Context& ctx) {
     rw::verticalGradient(ctx.painter, {ox + 157, oy - 87, 81, 15}, plateTop, plateBottom);
     rw::javaCentered(ctx.painter, ox + 197, oy - 83, 81,
                      std::to_string(page + 1) + "/" + std::to_string(pages), pageAqua);
-    rw::flatButton(ctx, {ox + 125, oy - 102, 30, 30}, "<", "wheel_prev");
-    rw::flatButton(ctx, {ox + 240, oy - 102, 30, 30}, ">", "wheel_next");
+    wheelButton(ctx, {ox + 125, oy - 102, 30, 30}, "<", "wheel_prev");
+    wheelButton(ctx, {ox + 240, oy - 102, 30, 30}, ">", "wheel_next");
     rw::flatButton(ctx, {ox + 125, oy - 70, 145, 22}, ctx.tr("返回", "Return"), "back");
     drawLockButton(ctx);
 
+    if (outerHover >= 0 || innerHover >= 0)
+        ctx.tooltip({ctx.metrics.mouseX, ctx.metrics.mouseY, 0, 8}, entries[index].description);
     if (!ctx.wheelConfig.empty()) rw::drawWheelConfigColumn(ctx);
 }
 }

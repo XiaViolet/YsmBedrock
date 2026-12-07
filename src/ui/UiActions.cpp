@@ -14,26 +14,16 @@ namespace ysm {
 using namespace ui::actions;
 
 std::vector<ui::WheelEntry> YsmUi::wheelEntries() const {
-    auto const& p=properties(data.descriptor);auto list=p.value("extra_animation",Json::object());
-    if(!categories.back().first.empty()) for(auto const& c:p.value("extra_animation_classify",Json::array()))
-        if(str(c,"id")==categories.back().first){list=c.value("extra_animation",Json::object());break;}
-    std::vector<ui::WheelEntry> result;
-    if(list.is_object())for(auto const& [key,label]:list.items())if(label.is_string()) {
-        std::string text=label.get<std::string>();
-        std::string form;
-        if(text.starts_with('#'))for(auto const& b:buttons(data.descriptor))if(str(b,"id")==text.substr(1)){form=str(b,"id");text=str(b,"name",key);break;}
-        auto translationKey = "properties.extra_animation." + key;
-        result.push_back({key,localizedEmote(data.descriptor,data.language,data.locale,key,std::move(text)),local(translationKey+".desc",{}),form});
-    }return result;
+    return ui::wheelEntries(data, categories.back().first);
 }
 void YsmUi::editWheel(std::size_t slot) {
     auto entries = wheelEntries();
     auto index = categories.back().second * wheelSlots + slot;
     if (index >= entries.size() || entries[index].form.empty()) return;
     auto const& entry = entries[index];
-    activate("form:" + entry.form);
-    if (!entry.key.starts_with('#') && std::find(data.clips.begin(), data.clips.end(), entry.key) != data.clips.end())
-        formAction = entry.key;
+    wheelConfig = entry.form;
+    wheelConfigScroll = wheelConfigMaxScroll = 0;
+    sceneDirty = true;
 }
 void YsmUi::chooseWheel(std::size_t slot) {
 
@@ -48,7 +38,7 @@ void YsmUi::chooseWheel(std::size_t slot) {
         return;
     }
     if (!e.form.empty() && std::find(data.clips.begin(),data.clips.end(),e.key)==data.clips.end()) {
-        activate("form:"+e.form); return;
+        wheelConfig = e.form; sceneDirty = true; return;
     }
     command("extra",e.key);close();
 }
@@ -65,6 +55,7 @@ void YsmUi::back() {
     if (page == Page::OtherSettings) { page = Page::Settings; sceneDirty = true; return; }
     if(page==Page::Forms){page=Page::Roulette;return;}
     if(page==Page::Roulette && categories.size()>1){categories.pop_back();return;}
+    if(page==Page::Textures) previewClip.clear();
     if(page!=Page::Models && page!=Page::Roulette){page=Page::Models;return;}
     close();
 }
@@ -94,7 +85,12 @@ void YsmUi::activate(std::string const& id) {
         auto separator=currentPack.find_last_of('/');
         currentPack=separator==std::string::npos?std::string{}:currentPack.substr(0,separator);
         listPage=0;focusId.clear();sceneDirty=true;return;
-    }if(id=="textures"){page=Page::Textures;return;}
+    }if (id == "textures") {
+        textureCardPage = texturePage = 0;
+        previewClip = "idle";
+        page = Page::Textures;
+        return;
+    }
     if(id=="info"){page=Page::Info;return;}if(id=="settings"){page=Page::Settings;return;}
     if (id == "other_settings" && page == Page::Settings) {
 
@@ -111,8 +107,9 @@ void YsmUi::activate(std::string const& id) {
         auto value=(std::clamp(static_cast<int>(data.settings.value("menu_theme",0)),0,3)+1)%4;
         data.settings["menu_theme"]=value;command("setting","menu_theme",value);sceneDirty=true;return;
     }
-    if(id=="import_file"){command("import_file");return;}
-    if (id == "hud_edit" && data.enabled && data.settings.value("show_hud_avatar", false)) {
+    if(id=="import_file" || id=="import_folder"){command(id);return;}
+    if (id == "hud_edit" && data.enabled && data.settings.value("show_hud_avatar", false)
+        && !data.settings.value("disable_player_render", false)) {
 
         close();
         hud = {};
@@ -183,8 +180,14 @@ void YsmUi::activate(std::string const& id) {
         }
         return;
     }
+    if (id == "texture_cards_prev" || id == "texture_cards_next") {
+        if (id == "texture_cards_next") textureCardPage = std::min(textureCardPage + 1, lastTextureCardPage);
+        else if (textureCardPage) --textureCardPage;
+        return;
+    }
     if(id=="toggle"){command("toggle");return;}
-    if(id=="stop"){command("stop");return;}
+    if(id=="stop"){if (page == Page::Textures) previewClip = "idle"; else command("stop");return;}
+    if (id == "preview_ground") { previewGround = !previewGround; return; }
     if(id=="automatic"){previewClip.clear();return;}
     if(id=="reset_preview"){previewCamera=PreviewCamera{};persistPreviewCamera();return;}
     if(id=="rotate_left"){previewCamera.yaw-=15;persistPreviewCamera();return;}if(id=="rotate_right"){previewCamera.yaw+=15;persistPreviewCamera();return;}
@@ -216,6 +219,7 @@ void YsmUi::activate(std::string const& id) {
         auto source = id.substr(7);
         if (source.empty()) return;
         if (source == clickedModelSource && (clickedModelCandidate() || data.browseLoading == source)) return;
+        candidateTexture.reset();
         clickedModelSource = std::move(source);
         sceneDirty = true;
 
@@ -225,11 +229,14 @@ void YsmUi::activate(std::string const& id) {
 
     if(id=="import"){command("open_models_folder");return;}
     if(id=="open_models_folder"){command(id);return;}
-    if(id=="import_file" || id=="import_folder"){page=Page::Models;command(id);return;}
     if (id == "wear") {
         if (page == Page::Models) {
             auto const* candidate = clickedModelCandidate();
-            if (candidate && (!data.enabled || candidate->source != data.source)) command("wear", candidate->source);
+            if (candidate && (!data.enabled || candidate->source != data.source)) {
+                std::string skin;
+                if (candidateTexture && *candidateTexture < candidate->textures.size()) skin = candidate->textures[*candidateTexture];
+                command("wear", candidate->source, 0, -1, std::move(skin));
+            }
         } else if (data.browsing && data.browseLoading.empty()) {
             command("wear", data.browsing->source);
         }
@@ -238,6 +245,12 @@ void YsmUi::activate(std::string const& id) {
     if(id.starts_with("texture:")){
 
         auto name=id.substr(8);
+        if (auto candidate = clickedModelCandidate(); candidate && candidate->source != data.source) {
+            auto const& names = candidate->textures;
+            auto found = std::find(names.begin(), names.end(), name);
+            if (found != names.end()) candidateTexture = static_cast<std::size_t>(found - names.begin());
+            return;
+        }
         if(data.texture!=name){data.texture=name;sceneDirty=true;}
         command("texture",name);return;
     }
@@ -271,7 +284,7 @@ void YsmUi::activate(std::string const& id) {
 
         bool const alias=key=="disable_other_model";
         bool const current=alias?data.settings.value(key,data.settings.value("disable_other_models",false))
-                                 :data.settings.value(key,false);
+                                 :data.settings.value(key,key=="print_animation_roulette_msg");
         bool const value=!current;
         data.settings[key]=value;command("setting",key,value);
         if(alias){data.settings["disable_other_models"]=value;command("setting","disable_other_models",value);}
@@ -298,7 +311,10 @@ void YsmUi::activate(std::string const& id) {
         auto const& defs=buttons(data.descriptor);auto slash=route.rfind('/');
         for(auto const& b:defs)if(str(b,"id")==route.substr(0,slash)) {
             auto const& f=b.at("config_forms").at(std::stoul(route.substr(slash+1)));auto value=data.values.value(route,0.0);
-            if(direction=="toggle")command("form",route,value==0?1:0);
+            if (direction == "toggle") {
+                data.values[route] = value == 0 ? 1 : 0;
+                command("form", route, data.values.at(route).get<double>());
+            }
             else if(direction.starts_with("label"))command("form",route,0,std::stoi(direction.substr(5)));
             else {auto step=f.value("step",1.0);if(step==0)step=(f.value("max",100.0)-f.value("min",0.0))/100;command("form",route,value+(direction=="up"?1:-1)*step);}
         }return;

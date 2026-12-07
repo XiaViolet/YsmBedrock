@@ -78,6 +78,7 @@ struct Card {
 
 struct PackEntry {
     std::string path, label;
+    std::size_t count = 1;
 };
 
 inline std::vector<PackEntry> childPacks(std::vector<Card> const& cards, std::string const& current) {
@@ -90,8 +91,8 @@ inline std::vector<PackEntry> childPacks(std::vector<Card> const& cards, std::st
         auto separator = rest.find_first_of("/\\");
         if (separator == std::string_view::npos) continue;
         auto path = prefix + std::string(rest.substr(0, separator));
-        if (std::find_if(result.begin(), result.end(), [&](PackEntry const& e) { return e.path == path; }) != result.end())
-            continue;
+        auto existing = std::find_if(result.begin(), result.end(), [&](PackEntry const& e) { return e.path == path; });
+        if (existing != result.end()) { ++existing->count; continue; }
         result.push_back({path, std::string(rest.substr(0, separator))});
     }
     std::sort(result.begin(), result.end(), [](PackEntry const& a, PackEntry const& b) { return a.path < b.path; });

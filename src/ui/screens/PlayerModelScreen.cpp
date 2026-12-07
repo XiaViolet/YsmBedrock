@@ -60,7 +60,12 @@ void searchField(ui::Context& ctx) {
 }
 
 void previewStage(ui::Context& ctx) {
-    ctx.preview(ui::javaPreviewRect(panelX, panelY));
+    auto rect = ui::javaPreviewRect(panelX, panelY);
+    ctx.preview(rect);
+    if (ctx.scene.preview && ctx.candidate) {
+        if (auto const& bg = ctx.candidate->previewBackground) j::image(ctx, rect, bg, {0, 0, 1, 1});
+        ctx.scene.previewForeground = ctx.candidate->previewForeground;
+    }
 }
 
 void previewName(ui::Context& ctx) {
@@ -137,6 +142,7 @@ void toolbar(ui::Context& ctx, std::vector<TooltipSpec>& tips) {
     if (stored >= 0) sortMode = static_cast<std::size_t>(std::clamp(stored, 0, 2));
     float const sortIconU = sortMode == 0 ? uvPerson : sortMode == 1 ? uvKey : uvGrid;
     float const sortIconV = sortMode == 0 ? uvPersonRow : sortMode == 1 ? uvKeyRow : uvGridRow;
+    tip({panelX + 288.f, panelY + 5.f, 18.f, 18.f}, "切换排序", "Change sort order");
     j::iconButton(ctx, {panelX + 288.f, panelY + 5.f, 18.f, 18.f}, "cycle:catalog_sort", sortIconU, sortIconV);
     UiRect const starFilterRect{panelX + 328.f, panelY + 5.f, 18.f, 18.f};
     j::iconButton(ctx, starFilterRect, "favorite_filter", ctx.favoritesOnly ? uvStar : uvPerson,
@@ -190,6 +196,7 @@ void packCard(ui::Context& ctx, ui_catalog::PackEntry const& entry, std::size_t 
     auto const& preferred = chineseLocale(ctx.data.locale) ? info.nameZh : info.nameEn;
     std::string const label = preferred.empty() ? entry.label : preferred;
     cardName(ctx, r, label, j::packNameText, false);
+    if (ctx.builder.hovered(r)) ctx.tooltip(r, label + "\n" + ctx.tr("模型数 ", "Models ") + std::to_string(entry.count));
     cardHover(ctx, r, id, true);
     ctx.builder.hit(r, id);
 }
@@ -198,6 +205,17 @@ void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot,
     auto const& data = ctx.data;
     UiRect const r = cardRect(slot);
     std::string const id = "select:" + card.source;
+    auto const& row = *card.row;
+    auto error = textField(row, "error");
+    if (error.empty()) error = uiCatalogWorker().loadError(card.source);
+    if (textField(row, "status") == "invalid" || !error.empty()) {
+        j::fill(ctx, r, 0xff5c3131);
+        j::centeredText(ctx, {r.x, r.y + 18, r.w, 12}, "!", 0xffff5555);
+        cardName(ctx, r, card.name, 0xffffaaaa, false);
+        ctx.builder.hit(r, "failed_card");
+        if (ctx.builder.hovered(r)) ctx.tooltip(r, card.name + "\n" + ctx.tr("加载失败 ", "Load failed ") + error);
+        return;
+    }
     j::fill(ctx, r, j::cardFill);
     UiRect const content{r.x, r.y, r.w, contentH};
 
@@ -219,6 +237,19 @@ void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot,
                                                            card.starred ? 1.f / 8.f : 1.f / 16.f, 1.f / 16.f});
     ctx.builder.hit(r, id);
     ctx.builder.hit(star, "favorite:" + card.source);
+    if (ctx.builder.hovered(star)) ctx.tooltip(star, ctx.tr("收藏模型", "Star model"));
+    else if (ctx.builder.hovered(r)) {
+        std::string details = card.name + "\n" + card.source;
+        for (auto key : {"author", "version", "license", "texture_count"}) {
+            auto field = row.find(key);
+            if (field == row.end() || field->is_null() || *field == "") continue;
+            std::string label = key == std::string_view("author") ? ctx.tr("作者", "Author") :
+                key == std::string_view("version") ? ctx.tr("版本", "Version") :
+                key == std::string_view("license") ? ctx.tr("授权", "License") : ctx.tr("贴图", "Textures");
+            details += "\n" + label + ": " + (field->is_string() ? field->get<std::string>() : field->dump());
+        }
+        ctx.tooltip(r, std::move(details));
+    }
 }
 
 std::string sortKey(ui_catalog::Card const& card, std::size_t mode) {
@@ -292,6 +323,12 @@ void YsmUi::buildModelsPage(ui::Context& ctx) {
     ctx.lastListPage = total ? (total - 1) / static_cast<std::size_t>(pageSize) : 0;
     ctx.listPage = std::min(ctx.listPage, ctx.lastListPage);
     cardGrid(ctx, packs, entries);
+    if ((ctx.data.loading || !ctx.data.browseLoading.empty()) && !ctx.data.settings.value("disable_loading_state_screen", false)) {
+        int position = std::clamp(ctx.data.settings.value("hud_loading_state_position", 0), 0, 5);
+        float const x = panelX + static_cast<float>(position % 3) * 145.f;
+        float const y = panelY + (position < 3 ? -14.f : 240.f);
+        j::centeredText(ctx, {x, y, 130, 10}, ctx.tr("正在加载模型…", "Loading model..."), j::textColor);
+    }
     std::vector<TooltipSpec> tooltips;
     toolbar(ctx, tooltips);
     j::flatButton(ctx, {panelX + 198.f, panelY + 215.f, 52.f, 14.f}, ctx.tr("前一页", "Pre Page"), "page:-1");
@@ -299,6 +336,6 @@ void YsmUi::buildModelsPage(ui::Context& ctx) {
     footer(ctx, ctx.lastListPage + 1);
 
     for (auto const& tooltip : tooltips)
-        if (ctx.builder.hovered(tooltip.anchor)) j::tooltip(ctx, tooltip.anchor, tooltip.text);
+        if (ctx.builder.hovered(tooltip.anchor)) ctx.tooltip(tooltip.anchor, tooltip.text);
 }
 }

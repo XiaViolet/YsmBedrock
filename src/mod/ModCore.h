@@ -224,7 +224,7 @@ struct Mod {
     }
     std::shared_ptr<ModelPreview const> uiPreview;
     std::uint64_t uiGeneration = 1;
-    struct LoadRequest { std::string source; bool wear; };
+    struct LoadRequest { std::string source; bool wear; std::string texture; };
     std::optional<LoadRequest> queuedModel;
     std::string uiMessage;
     struct PreparedSelection {
@@ -340,7 +340,7 @@ struct Mod {
     void cycleTexture(IClientInstance& client, Player& player, std::string const& selected = {});
     void apply(IClientInstance& client, Player& player);
     void invalidateModelLoad();
-    void requestModelLoad(IClientInstance& client, std::string target = {}, bool wear = false);
+    void requestModelLoad(IClientInstance& client, std::string target = {}, bool wear = false, std::string texture = {});
     void pollModelLoad(IClientInstance& client, Player* player);
     void publishModel(IClientInstance& client, Player& player, std::shared_ptr<ModelPack> const& source, AnimationRuntime::Prepared prepared, bool wear = false, SkinRuntime::Prepared skin = {});
     bool disable();

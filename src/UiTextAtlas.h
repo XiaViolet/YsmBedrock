@@ -4,7 +4,7 @@
 #include <map>
 #include <tuple>
 namespace ysm {
-struct UiTextQuad {UiRect rect;std::array<float,4> uv;};
+struct UiTextQuad {UiRect rect;std::array<float,4> uv;bool overlay = false;};
 struct UiTextAtlas {
     TextureImage image;
     std::vector<UiTextQuad> quads;

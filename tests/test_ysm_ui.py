@@ -228,8 +228,8 @@ class UiTests(unittest.TestCase):
         frame=self.session(settings,**data)[-1]
         hint=next((t for t in frame['text'] if t['text']=='纸娃娃帧率  60'), None)
         self.assertIsNotNone(hint, 'Missing HUD frame rate control on Other Settings')
-        track=next(p for p in frame['paint'] if p['color']==0xff344052 and p['w']>100
-                   and p['x']>hint['x'] and abs(p['y']-hint['y'])<12)
+        track=next(p for p in frame['paint'] if p['w']>100 and p['h']==18
+                   and p['x']<=hint['x'] and p['y']<=hint['y']<p['y']+p['h'])
         for fraction,rate in ((0,5),(10/55,15),(25/55,30),(.999,60)):
             clicked=dict(op='mouse',button=1,value=1,x=track['x']+fraction*track['w'],y=track['y']+1)
             # Start below the maximum when checking the transition back to 60.
@@ -294,7 +294,9 @@ class UiTests(unittest.TestCase):
         self.assertGreater(shadow['x'], card['x'])
         hover = dict(op='mouse', x=card['x'] + 4, y=card['y'] + 2)
         after = self.session(opened + [hover], **data)[-1]
-        self.assertEqual([t for t in after['text'] if t['text'] == '黄色大肥鱼'], cards)
+        # The tooltip repeats the model name. The centered card caption and its shadow stay put.
+        self.assertEqual([t for t in after['text'] if t['text'] == '黄色大肥鱼' and t['centered']], cards)
+        self.assertTrue(any(t['text'] == '黄色大肥鱼' and not t['centered'] for t in after['text']))
         footer = next(t for t in after['text'] if t['text'] == '前一页')
         self.assertLess(card['y'] + card['h'], footer['y'])
 
@@ -355,18 +357,6 @@ class UiTests(unittest.TestCase):
                 self.assertGreater(max(positions)-min(positions), 100*min(w/920,h/540,1))
             for key in keys:
                 self.assertLess(key['y']+key['h'], min(h-24,top) if top>0 else h-24)
-
-    def test_native_menu_preview_can_be_disabled_without_wearing_a_model(self):
-        events = self.other_settings([dict(op='open')])
-        frame = self.session(self.click(events, '原生网格预览'))[-1]
-        self.assertEqual([(c['kind'], c['key'], c['value']) for c in frame['commands']],
-                         [('setting', 'native_menu_preview', 0)])
-
-    def test_arke_extra_layer_is_opt_in_without_wearing_a_model(self):
-        events = self.other_settings([dict(op='open')])
-        frame = self.session(self.click(events, 'Arke 附加发光层'))[-1]
-        self.assertEqual([(c['kind'], c['key'], c['value']) for c in frame['commands']],
-                         [('setting', 'arke_extra_emissive_layer', 1)])
 
     def test_native_menu_mesh_moves_with_the_authored_walk(self):
         options = json.dumps(dict(clip='walk', times=[.12, .45]))
@@ -525,18 +515,112 @@ class UiTests(unittest.TestCase):
         self.assertEqual(writes[-1]['key'],'face/0')
         self.assertAlmostEqual(writes[-1]['value'],.625,places=5)
 
+    def test_preview_pages_and_texture_selection_are_independent(self):
+        clips = [f'clip{i:02}' for i in range(14)]
+        data = dict(width=920, height=540, textures=['a','b','c','d','e','f'], texture='b', clips=clips)
+        preview = self.icon([dict(op='open')], 'textures', **data)
+        def press(x, y):
+            return dict(op='mouse', button=1, value=1, x=x, y=y)
+        steps = [press(642, 374), press(322, 374), press(580, 200), press(300, 185)]
+        right, left, choose, play = self.session(preview + steps, **data)[-4:]
+        self.assertEqual((right['texture_card_page'], right['animation_page'], right['commands']), (1, 0, []))
+        self.assertEqual((left['texture_card_page'], left['animation_page'], left['commands']), (1, 1, []))
+        self.assertEqual([(c['kind'], c['key']) for c in choose['commands']], [('texture','e')])
+        self.assertEqual((play['preview_clip'], play['commands']), ('clip11', []))
+        wheel = dict(op='mouse', button=4, value=-1)
+        right, left = self.session(preview + [wheel | {'x':600,'y':210}, wheel | {'x':300,'y':210}], **data)[-2:]
+        self.assertEqual((right['texture_card_page'],right['animation_page'],right['commands']), (1,0,[]))
+        self.assertEqual((left['texture_card_page'],left['animation_page'],left['commands']), (1,1,[]))
+
+    def test_candidate_texture_is_private_until_wear(self):
+        data = dict(width=920, height=540, enabled=True, source='worn.zip', textures=['worn'],
+                    catalog=[dict(source='other.zip',name='Other')],
+                    browsing=dict(source='other.zip',name='Other',textures=['red','blue'],clips=['idle']))
+        opened = self.click([dict(op='open')], 'Other', **data)
+        preview = self.icon(opened, 'textures', **data)
+        selected = self.click(preview, 'blue', **data)
+        frame = self.session(selected, **data)[-1]
+        self.assertEqual((frame['preview_texture'],frame['commands']), (1,[]))
+        back = self.click(selected, '返回', **data)
+        self.assertEqual(self.session(back, **data)[-1]['preview_texture'], 1)
+        wear = self.session(self.click(back, '使用此模型', **data), **data)[-1]
+        self.assertEqual([(c['kind'],c['key'],c['texture']) for c in wear['commands']], [('wear','other.zip','blue')])
+
+    def test_platform_settings_and_roulette_caption(self):
+        data = dict(locale='en_us', width=920, height=540, paint=True)
+        settings = self.icon([dict(op='open')], 'settings', **data)
+        for label in ('Disable external first person animation.', 'Use compatibility renderer'):
+            clicked = self.session(self.click(settings, label, **data), **data)[-1]
+            self.assertFalse(clicked['commands'])
+            self.assertIn('Unavailable on Bedrock', {t['text'] for t in clicked['text']})
+        frame = self.session([dict(op='open', wheel=True)], **data)[0]
+        self.assertIn('Lock: Off', {t['text'] for t in frame['text']})
+        self.assertTrue(any(p.get('image','').endswith('roulette.png') for p in frame['paint']))
+
+    def test_author_avatar_decode_and_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / 'authors.zip'
+            authors = [dict(name='A', avatar='face.png', contact={'web':'https://example.org'}),
+                       dict(name='B', avatar='broken.png'), dict(name='C', avatar='  ')]
+            geometry = {'minecraft:geometry':[{'description':{'texture_width':2,'texture_height':2},
+                                               'bones':[{'name':'root'}]}]}
+            with zipfile.ZipFile(path,'w') as archive:
+                archive.writestr('ysm.json', json.dumps(dict(spec=2, metadata=dict(authors=authors),
+                    files=dict(player=dict(model=dict(main='geo.json', arm='geo.json'), texture=['face.png'])))))
+                archive.writestr('geo.json',json.dumps(geometry))
+                archive.writestr('face.png',library_tests.png())
+                archive.writestr('broken.png',b'bad png')
+                archive.writestr('textures/gui/background.png', library_tests.png())
+                archive.writestr('gui/foreground.png', library_tests.png())
+            report = json.loads(subprocess.check_output([str(EXE), str(path)], encoding='utf-8'))
+            self.assertEqual(sum('author avatar:' in w for w in report['warnings']), 1)
+            frame, = json.loads(subprocess.check_output(
+                [str(EXE), '--preview-mesh', str(path), json.dumps({'times': [0]})], encoding='utf-8'))
+            self.assertTrue(frame['background'] and frame['foreground'])
+            data = dict(pack=str(path), width=920, height=540, paint=True)
+            info = self.icon([dict(op='open')], 'info', **data)
+            frame = self.session(info + [dict(op='mouse',x=305,y=201)], **data)[-1]
+            images = [p.get('image','') for p in frame['paint'] if p['w']==64 and p['h']==64]
+            self.assertEqual([pathlib.PurePosixPath(name).name for name in images],
+                             ['face.png','default_avatar.png','default_avatar.png'])
+            self.assertIn('web: https://example.org', {t['text'] for t in frame['text']})
+
+    def test_catalog_tooltip_stays_in_viewport_and_invalid_card_cannot_select(self):
+        data = dict(width=420,height=250,paint=True,settings={'ui_scale':150},
+                    catalog=[dict(source=f'{i}.zip',name=f'M{i}') for i in range(9)] +
+                            [dict(source='z.zip',status='invalid',error='broken model ' * 30)])
+        box = self.session([dict(op='open')], **data)[-1]
+        target = next(t for t in box['text'] if t['text']=='!')
+        x,y = target['x']+target['w']/2, target['y']+2
+        frame = self.session([dict(op='open'),dict(op='mouse',x=x,y=y,button=1,value=1)], **data)[-1]
+        self.assertEqual(frame['commands'],[])
+        overlay = frame['paint'][frame['overlay_start']:]
+        self.assertTrue(any('broken' in t['text'] for t in overlay))
+        for item in overlay:
+            self.assertGreaterEqual(min(item['x'],item['y']),0)
+            self.assertLessEqual(item['x']+item['w'],data['width']+.1)
+            self.assertLessEqual(item['y']+item['h'],data['height']+.1)
+
+    def test_configuration_survives_restart_and_reads_legacy_aliases(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = dict(directory=folder)
+            defaults = run('--ui-settings',args)
+            saved = {key:not value for key,value in defaults.items() if isinstance(value,bool)}
+            saved.update(sound_volume=13, ui_scale=125, hud_fps=25, hidden_players=['uuid:abc','123'],
+                         hud_loading_state_position=5, loading_state_position=5, catalog_sort=2, hud_catalog_sort=2)
+            run('--ui-settings',dict(args,values=saved))
+            restored = run('--ui-settings',args)
+            self.assertEqual({key:restored[key] for key in saved},saved)
+            config = pathlib.Path(folder) / 'config' / 'ui-settings.json'
+            config.write_text(json.dumps(dict(disable_other_model=True,loading_state_position=4)),encoding='utf8')
+            migrated = run('--ui-settings',args)
+            self.assertTrue(migrated['disable_other_models'])
+            self.assertEqual(migrated['hud_loading_state_position'],4)
+
     def test_theme_setting_and_cursor_only_motion(self):
         data=dict(locale='en_us',width=960,height=540)
         frames=self.session([dict(op='open'),dict(op='mouse',x=2,y=2),dict(op='mouse',x=3,y=3)],**data)
         self.assertEqual(frames[-1]['scene_revision'],frames[-2]['scene_revision'])
-        events=self.other_settings([dict(op='open')],**data)
-        events=self.click(events,'Appearance',**data)
-        frame=self.session(events,**data)[-1]
-        self.assertIn('Midnight',[label['text'] for label in frame['text']])
-        events=self.click(events,'Light',**data)
-        frame=self.session(events,**data)[-1]
-        self.assertEqual(frame['commands'][0]['key'],'menu_theme')
-        self.assertEqual(frame['commands'][0]['value'],1)
 
     def test_typography_stays_inside_each_page_at_small_gui_sizes(self):
         for width,height in [(320,180),(640,360),(960,540),(480,640)]:

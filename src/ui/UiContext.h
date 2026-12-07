@@ -121,6 +121,8 @@ struct Context {
     std::size_t& lastListPage;
     std::size_t& texturePage;
     std::size_t& lastTexturePage;
+    std::size_t& textureCardPage;
+    std::size_t& lastTextureCardPage;
     std::size_t& previewPage;
     std::size_t& infoPage;
     std::size_t& playerPage;
@@ -129,15 +131,24 @@ struct Context {
     UiRect& wheelBounds;
     int& wheelHovered;
     PreviewCamera& previewCamera;
+    std::optional<std::size_t> candidateTexture;
+    bool previewGround;
 
     std::string& wheelConfig;
     float& wheelConfigScroll;
     float& wheelConfigMaxScroll;
     int& wheelConfigHovered;
 
+    std::string tooltipText;
+    UiRect tooltipAnchor{};
+
+    void tooltip(UiRect anchor, std::string text) {
+        if (!text.empty()) { tooltipAnchor = anchor; tooltipText = std::move(text); }
+    }
+
     char const* tr(char const* zh, char const* en) const { return uiText(data.locale, zh, en); }
     std::string local(std::string const& key, std::string fallback = {}) const {
-        return localizedModelText(data.language, data.locale, key, std::move(fallback));
+        return localizedModelText(language, data.locale, key, std::move(fallback));
     }
 
     void preview(UiRect r);
