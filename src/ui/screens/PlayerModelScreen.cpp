@@ -177,7 +177,7 @@ void packCard(ui::Context& ctx, ui_catalog::PackEntry const& entry, std::size_t 
     auto const cover = info.cover ? info.cover : ctx.data.uiDefaultCard;
     if (cover)
         j::imageClipped(ctx, r, r, cover, {0.f, 0.f, 1.f, 1.f});
-    auto const& preferred = chineseLocale(ctx.data.locale) ? info.nameZh : info.nameEn;
+    auto preferred = info.localized(ctx.data.locale).name;
     std::string const label = preferred.empty() ? entry.label : preferred;
     cardName(ctx, r, label, j::packNameText, false);
     if (ctx.builder.hovered(r)) ctx.tooltip(r, label + "\n" + ctx.tr("模型数 ", "Models ") + std::to_string(entry.count));
@@ -343,7 +343,9 @@ void cardGrid(ui::Context& ctx, std::vector<ui_catalog::PackEntry> const& packs,
                                      ctx.builder.focus == "select:" + card.source};
         if (card.source.starts_with("server:")) {
             request.roomFile = textField(*card.row, "card_path");
-            if (request.roomFile.empty()) continue;
+            request.roomDigest = textField(*card.row, "card_digest");
+            request.roomSize = card.row->value("card_size", std::uint64_t{});
+            if (request.roomFile.empty() || request.roomDigest.empty() || !request.roomSize) continue;
             request.spec = card.row->value("source_spec", 2u);
             request.origin = card.row->value("origin_version", -1);
         }
@@ -366,13 +368,26 @@ void YsmUi::buildModelsPage(ui::Context& ctx) {
     previewStage(ctx);
     previewName(ctx);
     applyModelButton(ctx);
-    auto entries = ui_catalog::cards(ctx.data, ctx.search, ctx.favoritesOnly);
+    ui_catalog::Query query(ctx.search);
+    auto entries = ui_catalog::cards(ctx.data, query.packOnly ? "" : ctx.search, ctx.favoritesOnly);
     if (ctx.authorizedOnly)
         std::erase_if(entries, [](auto const& card) {
             return !card.row->value("selectable", true) || textField(*card.row, "status") == "invalid";
         });
-    if (!ctx.currentPack.empty())
-        std::erase_if(entries, [&](auto const& card) { return !ui_catalog::insidePack(card.source, ctx.currentPack); });
+    std::vector<ui_catalog::PackEntry> packs;
+    if (!ctx.favoritesOnly && !ctx.authorizedOnly && (query.blank() || query.packOnly)) {
+        packs = ui_catalog::childPacks(entries, ctx.currentPack, query.packOnly);
+        if (query.packOnly) {
+            std::erase_if(packs, [&](auto const& pack) {
+                if (query.matches(pack.path)) return false;
+                auto text = uiCatalogWorker().packMetadata(pack.path).localized(ctx.data.locale);
+                return !query.matches(text.name) && !query.matches(text.description);
+            });
+        } else {
+            std::erase_if(entries, [&](auto const& card) { return !ui_catalog::directInPack(card.source, ctx.currentPack); });
+        }
+    }
+    if (query.packOnly) entries.clear();
 
     std::size_t mode = catalogSort;
     auto read = [&](char const* key) {
@@ -386,7 +401,6 @@ void YsmUi::buildModelsPage(ui::Context& ctx) {
         auto ka = sortKey(a, mode), kb = sortKey(b, mode);
         return ka != kb ? ka < kb : a.source < b.source;
     });
-    auto const packs = ui_catalog::childPacks(entries, ctx.currentPack);
     auto const total = packs.size() + entries.size();
     ctx.lastListPage = total ? (total - 1) / static_cast<std::size_t>(pageSize) : 0;
     ctx.listPage = std::min(ctx.listPage, ctx.lastListPage);

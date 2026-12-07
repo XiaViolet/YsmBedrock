@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <map>
 
 namespace ysm {
 namespace ui { struct Context; }
@@ -69,6 +70,7 @@ private:
     std::string formButton, formAction, search, previewClip;
 
     std::string currentPack, pendingLink;
+    std::map<std::string, std::size_t> parentPages;
     bool authorizedOnly = false;
     int loadingDots = -1;
     std::uint64_t drawnCardVersion = 0;

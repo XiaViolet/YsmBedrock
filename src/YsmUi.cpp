@@ -109,7 +109,7 @@ void YsmUi::open(bool wheel) {
     candidateTexture.reset();
 
     ui::ImeTextCapture::instance().open();
-    if(!wheel) currentPack.clear(); page=wheel?Page::Roulette:Page::Models;wheelHovered=-1;wheelConfigHovered=-1;wheelConfig.clear();wheelConfigScroll=wheelConfigMaxScroll=0;previewClip.clear();restorePreviewCamera();searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); previewHovered=false; focusId.clear(); }
+    if(!wheel) { currentPack.clear(); parentPages.clear(); } page=wheel?Page::Roulette:Page::Models;wheelHovered=-1;wheelConfigHovered=-1;wheelConfig.clear();wheelConfigScroll=wheelConfigMaxScroll=0;previewClip.clear();restorePreviewCamera();searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); previewHovered=false; focusId.clear(); }
 void YsmUi::close() {
     UiCardAnimator::instance().show({}, 1);
     pendingLink.clear();

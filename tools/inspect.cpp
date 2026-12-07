@@ -1242,7 +1242,9 @@ int wmain(int argc, wchar_t** argv) {
             }std::cout<<frames.dump(2)<<'\n';
         } else if (argc == 4 && std::wstring(argv[1]) == L"--catalog-frames") {
             auto options = ysm::Json::parse(utf8(argv[3]));
-            auto pack = ysm::ModelPack::load(argv[2]);
+            bool liveModel = options.value("live_model", false);
+            std::filesystem::path path(argv[2]);
+            auto pack = liveModel ? ysm::ModelPack::loadCatalogCard(path) : ysm::ModelPack::load(path);
             ysm::ModelPreview actor(pack);
             ysm::PreviewDepthRenderer renderer;
             ysm::cardart::Interaction state;
@@ -1311,17 +1313,29 @@ int wmain(int argc, wchar_t** argv) {
                     result["card_rates"].push_back(counts);
                 }
             }
-            if (options.value("live_tiles", false)) {
-                auto model = std::make_shared<ysm::ModelPreview>(pack);
+            if (liveModel || options.value("live_tiles", false)) {
                 auto& worker = ysm::UiCardAnimator::instance();
-                ysm::UiCardAnimator::Card tile{"", 0, model, true};
-                worker.show({tile}, 2);
+                ysm::UiCardAnimator::Card tile;
+                if (liveModel) {
+                    tile.source = utf8(path.filename().c_str());
+                    auto const& skin = pack.currentTexture();
+                    result["retained"] = {{"skins",pack.textures.size()}, {"name",skin.name}, {"rgba",skin.uv->rgba.size()},
+                        {"encoded",skin.uv->encoded.size()}, {"pbr",bool(skin.normal || skin.specular)},
+                        {"art",bool(pack.previewBackground || pack.previewForeground || pack.icon || pack.thumbnail)},
+                        {"avatars",pack.authorAvatars.size()}, {"audio",pack.sounds.size()}, {"animations",pack.animations.size()},
+                        {"actor_bytes",actor.cardStateBytes(true)}};
+                } else {
+                    tile.tiles = std::make_shared<ysm::ModelPreview>(pack);
+                    tile.hover = true;
+                }
+                worker.show({tile}, 2, path.parent_path());
                 std::set<std::string> hashes;
-                auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-                while (hashes.size() < 2 && std::chrono::steady_clock::now() < deadline) {
+                auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(liveModel ? 45 : 4);
+                while (hashes.size() < (liveModel ? 4 : 2) && std::chrono::steady_clock::now() < deadline) {
                     if (auto image = worker.image(tile)) hashes.insert(digest(image));
                     std::this_thread::sleep_for(std::chrono::milliseconds(12));
                 }
+                result["card_animator"] = worker.diagnostics();
                 worker.show({}, 2);
                 auto paused = worker.version();
                 std::this_thread::sleep_for(std::chrono::milliseconds(120));

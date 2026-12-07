@@ -124,9 +124,32 @@ ModelPreview::ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSam
     previewFields = std::move(fields);
     evaluation.expressions.roaming.emplace(previewFields,RoamingRole::Producer,RoamingLimit::LocalOnly);
 }
-std::size_t ModelPreview::cardStateBytes() const {
+namespace {
+// Count the backing storage of the retained ordered JSON, without serializing it or counting discarded source files.
+std::size_t documentBytes(Json const& value) {
+    if (value.is_string()) return sizeof(std::string) + value.get_ref<std::string const&>().capacity();
+    std::size_t bytes = 0;
+    if (value.is_object()) {
+        auto const& object = value.get_ref<Json::object_t const&>();
+        bytes = sizeof(object) + object.capacity() * sizeof(Json::object_t::value_type);
+        for (auto const& [key, child] : object) bytes += key.capacity() + documentBytes(child);
+    } else if (value.is_array()) {
+        auto const& array = value.get_ref<Json::array_t const&>();
+        bytes = sizeof(array) + array.capacity() * sizeof(Json);
+        for (auto const& child : array) bytes += documentBytes(child);
+    }
+    return bytes;
+}
+}
+std::size_t ModelPreview::cardStateBytes(bool ownsAssets) const {
     auto const& bones = geometry->at("minecraft:geometry").at(0).at("bones");
-    return (1u << 20) + bones.size() * 2048 + 16 * controllerDocument->dump().size();
+    // Each actor owns controller and pose state. Tile actors share the model's immutable geometry, tracks and skins.
+    auto bytes = sizeof(*this) + bones.size() * 2048 + documentBytes(*controllerDocument);
+    if (ownsAssets) {
+        bytes += documentBytes(*geometry) + documentBytes(*controllerDocument) + sampler->compiledTrackBytes();
+        for (auto const& skin : textures) if (skin.uv) bytes += skin.uv->rgba.capacity();
+    }
+    return bytes;
 }
 std::unique_ptr<ModelPreview> ModelPreview::forkForCard() const {
     return std::unique_ptr<ModelPreview>(new ModelPreview(*this, CardCopy{}));
@@ -149,17 +172,17 @@ PreviewPose ModelPreview::catalogPose(std::size_t texture, double time, bool til
     auto base = samplePose(tile || catalogClip.empty() ? "idle" : catalogClip, time, texture, nullptr, false);
     PreviewPose pose{base.bones, base.visuals};
     std::vector<AnimationLayer> layers;
-    auto layer = [&](char const* clip, double start, AnimationLoop loop) {
+    auto layer = [&](char const* clip, double start) {
         if (start < 0 || !sampler->hasClip(clip)) return;
         AnimationLayer item{clip, std::max(0., time - start), false, std::string("catalog:") + clip};
-        item.loop = loop;
+        item.loop = AnimationLoop::Authored;
         layers.push_back(std::move(item));
     };
     if (!tile) {
-        if (hoverStart >= 0) layer("hover", hoverStart, AnimationLoop::Loop);
+        if (hoverStart >= 0) layer("hover", hoverStart);
         else if (fadeStart >= 0 && time - fadeStart < catalogFadeSeconds())
-            layer("hover_fadeout", fadeStart, AnimationLoop::Once);
-        layer("focus", focusStart, AnimationLoop::Loop);
+            layer("hover_fadeout", fadeStart);
+        layer("focus", focusStart);
     }
     if (!layers.empty()) {
         sampler->applyLayers(pose.bones, layers, time, evaluation);

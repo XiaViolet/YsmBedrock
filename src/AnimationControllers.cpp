@@ -1028,12 +1028,16 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     auto passenger = mountRequest(sampler, input.passenger ? &*input.passenger : nullptr, std::string(stages::passenger), input.enabled);
     stage(stages::playerPassenger, passenger ? std::span<AnimationLayer const>(&*passenger, 1) : std::span<AnimationLayer const>{});
     AnimationLayer selected{extra, extraTime, false, {}, false};
-    if (guiPreview) selected.loop = AnimationLoop::Loop;
+    if (guiPreview) {
+        auto info = sampler.clipInfo(extra);
+        selected.loop = info && info->hold ? AnimationLoop::Hold
+            : info && info->explicitOnce && extra != "idle" ? AnimationLoop::Once : AnimationLoop::Loop;
+    }
     impl->lastStages.push_back(std::string(stages::playerCap));
     selected.restart = extraRequested && (cap.lastRequestTime < 0 || extraTime < cap.lastRequestTime
         || extraSerial != impl->lastExtraSerial);
     impl->lastExtraSerial = extraSerial;
-    selected.seekOnStart = playback != ExtraPlayback::Local;
+    selected.seekOnStart = guiPreview || playback != ExtraPlayback::Local;
     selected.skipPastEvents = playback == ExtraPlayback::Snapshot;
     cap.lastRequestTime = extraRequested ? extraTime : -1;
     impl->coded(std::string(stages::playerCap), cap, sampler, time, result, evaluation,

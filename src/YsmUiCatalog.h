@@ -2,6 +2,7 @@
 #include "ModelLocalization.h"
 #include "YsmUi.h"
 #include <algorithm>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,11 +25,6 @@ inline std::string displayId(std::string const& source) {
     return name;
 }
 
-inline std::string packOf(std::string const& source) {
-    auto separator = source.find_first_of("/\\");
-    return separator == std::string::npos ? std::string{} : source.substr(0, separator);
-}
-
 struct Query {
     std::string needle;
     bool authorOnly = false;
@@ -45,6 +41,7 @@ struct Query {
         if (authorOnly || packOnly) needle.erase(0, 1);
     }
 
+    bool blank() const { return needle.empty() && !authorOnly && !packOnly; }
     bool matches(std::string_view text) const { return foldAscii(text).find(needle) != std::string::npos; }
 };
 
@@ -81,27 +78,33 @@ struct PackEntry {
     std::size_t count = 1;
 };
 
-inline std::vector<PackEntry> childPacks(std::vector<Card> const& cards, std::string const& current) {
-    std::vector<PackEntry> result;
-    auto const prefix = current.empty() ? std::string{} : current + "/";
-    for (auto const& card : cards) {
-        auto const& source = card.source;
-        if (!source.starts_with(prefix)) continue;
-        auto rest = std::string_view(source).substr(prefix.size());
-        auto separator = rest.find_first_of("/\\");
-        if (separator == std::string_view::npos) continue;
-        auto path = prefix + std::string(rest.substr(0, separator));
-        auto existing = std::find_if(result.begin(), result.end(), [&](PackEntry const& e) { return e.path == path; });
-        if (existing != result.end()) { ++existing->count; continue; }
-        result.push_back({path, std::string(rest.substr(0, separator))});
-    }
-    std::sort(result.begin(), result.end(), [](PackEntry const& a, PackEntry const& b) { return a.path < b.path; });
-    return result;
+inline std::string catalogPath(std::string source) {
+    std::replace(source.begin(), source.end(), '\\', '/');
+    return source;
 }
 
-inline bool insidePack(std::string const& source, std::string const& current) {
-    if (current.empty()) return true;
-    return source.starts_with(current + "/");
+inline bool directInPack(std::string const& source, std::string const& current) {
+    auto path = catalogPath(source);
+    auto slash = path.rfind('/');
+    return slash == path.npos ? current.empty() : path.substr(0, slash) == current;
+}
+
+// Search includes synthetic ancestors, even when a directory only contains deeper packs.
+inline std::vector<PackEntry> childPacks(std::vector<Card> const& cards, std::string const& current, bool allLevels) {
+    std::map<std::string, std::size_t> counts;
+    auto prefix = current.empty() || allLevels ? std::string{} : current + "/";
+    for (auto const& card : cards) {
+        auto path = catalogPath(card.source);
+        if (!path.starts_with(prefix)) continue;
+        for (auto pos = path.find('/', prefix.size()); pos != path.npos; pos = path.find('/', pos + 1)) {
+            ++counts[path.substr(0, pos)];
+            if (!allLevels) break;
+        }
+    }
+    std::vector<PackEntry> result;
+    for (auto const& [path, count] : counts)
+        result.push_back({path, path.substr(path.rfind('/') + 1), count});
+    return result;
 }
 
 inline std::vector<Card> cards(UiSnapshot const& data, std::string const& search, bool favoritesOnly) {
@@ -123,11 +126,6 @@ inline std::vector<Card> cards(UiSnapshot const& data, std::string const& search
         auto const& info = metadata != descriptor.end() ? *metadata : empty;
         auto name = localizedModelText(strings, data.locale, "metadata.name", textField(row, "name", source));
         bool failed = textField(row, "status") == "invalid";
-        if (query.packOnly) {
-            if (!failed && query.matches(packOf(source)))
-                result.push_back({&row, std::move(source), std::move(name), starred});
-            continue;
-        }
         bool match = !query.authorOnly && query.matches(source);
         if (!match && !failed) {
             auto tips = localizedModelText(strings, data.locale, "metadata.tips", textField(info, "tips", textField(row, "tips")));

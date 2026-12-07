@@ -397,6 +397,8 @@ Json NativeModelRelay::catalogRows() const {
                 auto path = ready->second.u8string();
                 row["card_path"] = std::string(path.begin(), path.end());
                 row["source_spec"] = asset.sourceSpec;
+                row["card_digest"] = asset.digest;
+                row["card_size"] = asset.size;
                 if (asset.originVersion) row["origin_version"] = *asset.originVersion;
             }
         }

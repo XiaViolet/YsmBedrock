@@ -74,7 +74,7 @@ struct AnimationLayer {
     std::optional<AnimationEventPosition> eventPosition = {};
     bool seekOnStart = false, skipPastEvents = false;
 };
-struct AnimationClipInfo { double length; bool loop, hold; };
+struct AnimationClipInfo { double length; bool loop, hold; bool explicitOnce = false; };
 struct AnimationTimelineCursor {
     std::string animation;
     AnimationLoop loop = AnimationLoop::Authored;
@@ -123,7 +123,7 @@ class AnimationSampler {
     struct ScheduledEvent { double time, local; std::size_t layer; std::uint64_t cycle; Event const* event; };
     struct Clip {
         double length = 0;
-        bool loop = false, hold = false;
+        bool loop = false, hold = false, explicitOnce = false;
 
         std::vector<std::pair<std::string, Channels>> bones;
         std::vector<Event> events;
@@ -191,6 +191,7 @@ public:
     ArmorCondition const& armorCondition() const { return compiled->armorConditions; }
     void resetUndriven(Pose& pose, double time, BonePoseHistory& history, double resetSeconds = 3.0 / 20.0) const;
     std::optional<AnimationClipInfo> clipInfo(std::string const& name, AnimationLoop loop = AnimationLoop::Authored) const;
+    std::size_t compiledTrackBytes() const;
     bool hasClip(std::string const& name) const { return compiled->clips.contains(name); }
     bool hasClipPrefix(std::string_view prefix) const {
         auto found = compiled->clips.lower_bound(prefix);

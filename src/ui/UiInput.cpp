@@ -205,6 +205,10 @@ bool YsmUi::mouse(int button,int value,float x,float y) {
             return true;
         }
     }
+    if (button == kMouseRight && value && page == Page::Models && !currentPack.empty()) {
+        activate("pack_up");
+        return true;
+    }
     if (button == 2 && value && isWheel()) {
 
         auto const metrics = ui::measure(cachedWidth, cachedHeight, -1.f, x, y);

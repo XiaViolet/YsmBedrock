@@ -49,9 +49,7 @@ void YsmUi::back() {
     previewArea.reset(); previewDrag.reset(); bindingRoute.clear();
     if(isWheel()) { wheelConfig.clear(); wheelConfigScroll=wheelConfigMaxScroll=0; wheelConfigHovered=-1; }
     if(page==Page::Models && !currentPack.empty()) {
-        auto separator=currentPack.find_last_of('/');
-        currentPack=separator==std::string::npos?std::string{}:currentPack.substr(0,separator);
-        listPage=0;return;
+        activate("pack_up"); return;
     }
     if (page == Page::OtherSettings || page == Page::ExtraPlayerConfig) { page = Page::Settings; sceneDirty = true; return; }
     if(page==Page::Forms){page=Page::Roulette;return;}
@@ -81,11 +79,17 @@ void YsmUi::activate(std::string const& id) {
     if(id=="models"){page=Page::Models;currentPack.clear();return;}
 
     if(id=="library"){page=Page::Models;return;}
-    if(id.starts_with("pack:")){currentPack=id.substr(5);listPage=0;focusId.clear();sceneDirty=true;return;}
+    if(id.starts_with("pack:")){
+        parentPages[currentPack] = listPage;
+        currentPack=id.substr(5); search.clear(); listPage=0; focusId.clear(); sceneDirty=true; return;
+    }
     if(id=="pack_up"){
         auto separator=currentPack.find_last_of('/');
         currentPack=separator==std::string::npos?std::string{}:currentPack.substr(0,separator);
-        listPage=0;focusId.clear();sceneDirty=true;return;
+        auto saved = parentPages.find(currentPack);
+        listPage = saved == parentPages.end() ? 0 : saved->second;
+        if (saved != parentPages.end()) parentPages.erase(saved);
+        focusId.clear();sceneDirty=true;return;
     }if (id == "textures") {
         textureCardPage = texturePage = 0;
         previewClip = "idle";
@@ -137,7 +141,7 @@ void YsmUi::activate(std::string const& id) {
     if (id == "favorite_filter" || id == "authorized_filter" || id == "all_filter") {
         favoritesOnly = id == "favorite_filter";
         authorizedOnly = id == "authorized_filter";
-        currentPack.clear(); listPage = 0; focusId.clear(); sceneDirty = true;
+        currentPack.clear(); parentPages.clear(); listPage = 0; focusId.clear(); sceneDirty = true;
         return;
     }
 

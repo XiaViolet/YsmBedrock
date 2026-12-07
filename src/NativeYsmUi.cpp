@@ -4,6 +4,7 @@
 #include "PortraitCadence.h"
 #include "NativeMenuPreview.h"
 #include "ui/UiPreviewFrame.h"
+#include "ui/UiCardAnimator.h"
 #include "PreviewDepthRenderer.h"
 #include "PreviewWorker.h"
 #include "NativePortraitParrots.h"
@@ -1304,7 +1305,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     if(!impl->frameDiagnostics.empty()&&impl->frameWrite.due(now)) {
         auto const window=impl->frameStats.minus(impl->reportedStats);
         try {
-            Json report{{"session",impl->menuSession},
+            Json report{{"session",impl->menuSession}, {"card_animator", UiCardAnimator::instance().diagnostics()},
                 {"totals",{{"frames",impl->frameStats.frames},{"scene_changes",impl->frameStats.sceneChanges},
                     {"mesh_rebuilds",impl->frameStats.meshBuilds},{"mesh_cache_hits",impl->frameStats.meshCacheHits},
                     {"atlas_rebuilds",impl->frameStats.atlasBuilds},{"atlas_uploads",impl->frameStats.atlasUploads},

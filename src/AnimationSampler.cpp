@@ -269,6 +269,7 @@ std::shared_ptr<AnimationSampler::Compiled const> AnimationSampler::compile(Json
         if (!std::isfinite(clip.length) || clip.length < 0) throw std::runtime_error("Invalid animation length");
         clip.length=sourceAnimationTime(clip.length);
         auto loop = source.value("loop", Json(false));
+        clip.explicitOnce = source.contains("loop") && loop == false;
         clip.loop = loop.is_boolean() && loop.get<bool>();
         clip.hold = loop.is_string() && loop.get<std::string>() == "hold_on_last_frame";
         if (source.contains("blend_weight")) clip.weight = compile(source["blend_weight"], 1, name + " blend_weight");
@@ -723,7 +724,21 @@ std::optional<AnimationClipInfo> AnimationSampler::clipInfo(std::string const& n
     auto clip = findClip(name);
     if (!clip) return {};
     return AnimationClipInfo{clip->length, loop == AnimationLoop::Loop || (loop == AnimationLoop::Authored && clip->loop),
-        loop == AnimationLoop::Hold || (loop == AnimationLoop::Authored && clip->hold)};
+        loop == AnimationLoop::Hold || (loop == AnimationLoop::Authored && clip->hold), clip->explicitOnce};
+}
+std::size_t AnimationSampler::compiledTrackBytes() const {
+    std::size_t bytes = sizeof(Compiled);
+    for (auto const& [name, clip] : compiled->clips) {
+        bytes += name.capacity() + sizeof(Clip) + clip.bones.capacity() * sizeof(decltype(clip.bones)::value_type);
+        for (auto const& [bone, channels] : clip.bones) {
+            bytes += bone.capacity();
+            for (auto const& track : channels.values) if (track)
+                bytes += track->keys.capacity() * sizeof(Key) + track->times.capacity() * sizeof(double);
+        }
+        bytes += clip.events.capacity() * sizeof(Event) + clip.sounds.capacity() * sizeof(decltype(clip.sounds)::value_type);
+        for (auto const& event : clip.events) bytes += event.programs.capacity() * sizeof(MolangProgram);
+    }
+    return bytes;
 }
 bool AnimationSampler::hasNonemptyClip(std::string const& name) const {
     auto clip = findClip(name);

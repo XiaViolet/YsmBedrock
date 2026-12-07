@@ -58,8 +58,10 @@ public:
         unsigned spec = 2;
         int origin = -1;
         std::uint64_t stamp = 0;
+        std::string roomDigest;
+        std::uint64_t roomSize = 0;
         bool same(Card const& other) const {
-            return source == other.source && texture == other.texture && tiles == other.tiles && roomFile == other.roomFile && spec == other.spec && origin == other.origin && stamp == other.stamp;
+            return source == other.source && texture == other.texture && tiles == other.tiles && roomFile == other.roomFile && spec == other.spec && origin == other.origin && stamp == other.stamp && roomDigest == other.roomDigest && roomSize == other.roomSize;
         }
     };
     static UiCardAnimator& instance() { static UiCardAnimator animator; return animator; }
@@ -101,6 +103,13 @@ public:
         return {};
     }
     std::uint64_t version() const { return generation.load(std::memory_order_relaxed); }
+    Json diagnostics() {
+        std::scoped_lock lock(mutex);
+        std::size_t active = 0, failed = 0;
+        for (auto const& slot : slots) { active += slot.active; failed += slot.failed; }
+        return {{"visible", slots.size()}, {"active", active}, {"failed", failed},
+                {"evictions", evictions}, {"updates", version()}};
+    }
     static double seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
     static std::string dots() { return std::string(1 + static_cast<int>(std::fmod(seconds() * 4., 3.)), '.'); }
     ~UiCardAnimator() {
@@ -114,7 +123,7 @@ private:
         std::uint64_t serial = 0;
         double start = 0., nextDue = 0., retry = 0.;
         cardart::Interaction state;
-        bool failed = false;
+        bool active = false, failed = false;
         std::shared_ptr<TextureImage const> image;
     };
     struct Actor {
@@ -129,7 +138,7 @@ private:
     std::vector<Slot> slots;
     std::filesystem::path library;
     std::atomic<std::uint64_t> generation{0};
-    std::uint64_t serial = 0, revision = 0;
+    std::uint64_t serial = 0, revision = 0, evictions = 0;
     int level = 1, fpsLimit = 60;
     bool stop = false;
     std::thread worker;

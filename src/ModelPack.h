@@ -72,6 +72,8 @@ struct ModelPack {
     static ModelPack load(std::filesystem::path const& source);
     static ModelPack loadRoom(std::filesystem::path const& source,
         std::map<std::string, std::filesystem::path>* directoryMembers = nullptr);
+    static ModelPack loadCatalogCard(std::filesystem::path const& source, bool withArtwork = false,
+        std::string const& roomDigest = {}, std::uint64_t roomSize = 0);
     static Json uiInfo(std::filesystem::path const& source);
 
     void relocatedTo(std::filesystem::path const& source);
@@ -89,8 +91,9 @@ struct ModelPack {
     std::optional<std::uint32_t> binaryOriginVersion() const { return legacyOriginVersion; }
 private:
     std::shared_ptr<std::filesystem::path> voiceSource;
+    enum class LoadPurpose { Full, Card, CardWithArtwork };
     static ModelPack loadImpl(std::filesystem::path const& source, bool roomInput,
-        std::map<std::string, std::filesystem::path>* directoryMembers);
+        std::map<std::string, std::filesystem::path>* directoryMembers, LoadPurpose purpose = LoadPurpose::Full);
     std::optional<std::uint32_t> legacyOriginVersion;
     std::uint64_t geometryHash = 0;
     std::uint64_t hashRenderGeometry();

@@ -70,9 +70,22 @@ inline std::shared_ptr<TextureImage const> render(ModelPack const& pack, Preview
 }
 }
 
+struct PackText { std::string name, description; };
 struct PackInfo {
     std::shared_ptr<TextureImage const> cover;
-    std::string nameEn, nameZh;
+    PackText base;
+    std::shared_ptr<Json const> languages;
+    PackText localized(std::string const& locale) const {
+        if (!languages) return base;
+        auto lang = languages->find(modelLocale(locale));
+        if (lang == languages->end()) lang = languages->find("en_us");
+        if (lang == languages->end() || !lang->is_object()) return base;
+        auto text = [&](char const* key, std::string const& fallback) {
+            auto it = lang->find(key);
+            return it != lang->end() && it->is_string() ? it->get<std::string>() : fallback;
+        };
+        return {text("name", base.name), text("description", base.description)};
+    }
     std::uint64_t lastUse = 0;
 };
 
@@ -181,6 +194,8 @@ public:
         library = std::move(normalized);
         entries.clear();
         packInfos.clear();
+        packMetadataCache.clear();
+        metadataQueue.clear();
         folders.clear();
         queue.clear();
         requested.clear();
@@ -271,6 +286,22 @@ public:
         std::scoped_lock lock(mutex);
         auto found = entries.find(source);
         return found != entries.end() && found->second.loadFailed ? found->second.error : std::string{};
+    }
+
+    PackInfo packMetadata(std::string const& path) {
+        configureOfflineIfRequested();
+        std::scoped_lock lock(mutex);
+        if (library.empty()) return {};
+        auto [it, inserted] = packMetadataCache.try_emplace(path);
+        if (inserted) {
+            if (offlineSync) it->second = readPackMetadata(library / cardart::pathOf(path) / "ysm-pack.json");
+            else {
+                metadataQueue.push_back(path);
+                if (!started) { started = true; thread = std::thread([this] { run(); }); }
+                wake.notify_one();
+            }
+        }
+        return it->second;
     }
 
     PackInfo packInfo(std::string const& path) {
@@ -374,8 +405,6 @@ private:
     static PackInfo readFolder(std::filesystem::path const& root) {
         auto info = readPackMetadata(root / "ysm-pack.json");
         info.cover = cardart::decoration(loadDecorationFile(root / "ysm-pack.png"));
-        if (info.nameEn.empty()) info.nameEn = info.nameZh;
-        if (info.nameZh.empty()) info.nameZh = info.nameEn;
         return info;
     }
     static PackInfo readPackMetadata(std::filesystem::path const& file) {
@@ -390,16 +419,10 @@ private:
         if (!stream) return info;
         try {
             auto document = Json::parse(text);
-            auto name = document.find("name");
-            if (name != document.end() && name->is_string()) info.nameEn = name->get<std::string>();
-            auto languages = document.find("lang");
-            if (languages != document.end() && languages->is_object()) {
-                auto chinese = languages->find("zh_cn");
-                if (chinese != languages->end() && chinese->is_object()) {
-                    auto zhName = chinese->find("name");
-                    if (zhName != chinese->end() && zhName->is_string()) info.nameZh = zhName->get<std::string>();
-                }
-            }
+            info.base.name = document.value("name", std::string{});
+            info.base.description = document.value("description", std::string{});
+            if (auto lang = document.find("lang"); lang != document.end() && lang->is_object())
+                info.languages = std::make_shared<Json const>(std::move(*lang));
         } catch (std::exception const&) {
         }
         return info;
@@ -447,6 +470,8 @@ private:
         cacheRoot.clear();
         entries.clear();
         packInfos.clear();
+        packMetadataCache.clear();
+        metadataQueue.clear();
         folders.clear();
         queue.clear();
         requested.clear();
@@ -469,7 +494,7 @@ private:
             std::string error;
             bool loadFailed = false;
             try {
-                auto pack = ModelPack::load(path);
+                auto pack = ModelPack::loadCatalogCard(path, true);
                 pack.librarySource = source;
                 cover = pack.previewBackground;
                 foreground = pack.previewForeground;
@@ -508,7 +533,8 @@ private:
     std::vector<std::string> loading;
     std::map<std::string, Entry> entries;
 
-    std::map<std::string, PackInfo> packInfos;
+    std::map<std::string, PackInfo> packInfos, packMetadataCache;
+    std::deque<std::string> metadataQueue;
     std::vector<Failure> failures;
     std::string active;
     std::size_t usedBytes = 0;
@@ -527,8 +553,19 @@ inline void UiCatalogWorker::run() {
     for (;;) {
         {
             std::unique_lock lock(mutex);
-            wake.wait(lock, [this, &inflight] { return stopping || !folders.empty() || !queue.empty() || !inflight.empty(); });
+            wake.wait(lock, [this, &inflight] { return stopping || !metadataQueue.empty() || !folders.empty() || !queue.empty() || !inflight.empty(); });
             if (stopping) return;
+            if (!metadataQueue.empty()) {
+                auto path = std::move(metadataQueue.front());
+                metadataQueue.pop_front();
+                auto file = library / cardart::pathOf(path) / "ysm-pack.json";
+                auto current = epoch;
+                lock.unlock();
+                auto info = readPackMetadata(file);
+                lock.lock();
+                if (current == epoch) { packMetadataCache[path] = std::move(info); ++generation; }
+                continue;
+            }
             if (!folders.empty()) {
                 auto key = std::move(folders.front()); folders.pop_front();
                 auto root = library / cardart::pathOf(key);
@@ -570,7 +607,7 @@ inline void UiCatalogWorker::run() {
                                 }
                             }
                             try {
-                                result.pack = std::make_shared<ModelPack>(ModelPack::load(path));
+                                result.pack = std::make_shared<ModelPack>(ModelPack::loadCatalogCard(path, true));
                             } catch (std::exception const& failure) {
                                 result.loadFailed = true;
                                 result.error = failure.what();

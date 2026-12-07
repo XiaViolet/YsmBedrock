@@ -623,7 +623,7 @@ public:
         }
         return document;
     }
-    std::shared_ptr<TextureImage const> image(std::string const& path) {
+    std::shared_ptr<TextureImage const> image(std::string const& path, bool keepEncoded = true) {
         [[maybe_unused]] auto scope = loadprofile::Scope("pack", "texture_decode_ms");
         auto normalized = utf8Path(safeRelative(path)).lexically_normal().generic_u8string();
         std::string name(reinterpret_cast<char const*>(normalized.data()), normalized.size());
@@ -647,6 +647,7 @@ public:
             texture.rgba.assign(bytes.begin() + 8, bytes.end());
             texture.format = "RGBA";
         } else texture = decodeTexture(name, std::move(bytes), MaxLoadedModel - total);
+        if (!keepEncoded) std::vector<unsigned char>().swap(texture.encoded);
         auto image = std::make_shared<TextureImage const>(std::move(texture));
         total += image->rgba.size();
         images.emplace(name, image);
@@ -1233,8 +1234,18 @@ ModelPack ModelPack::loadRoom(std::filesystem::path const& source,
     return loadImpl(source, true, directoryMembers);
 }
 
+ModelPack ModelPack::loadCatalogCard(std::filesystem::path const& source, bool withArtwork,
+    std::string const& roomDigest, std::uint64_t roomSize) {
+    bool room = !roomDigest.empty();
+    // A partial resource set cannot reproduce localContentKey. Bind room cards to the verified transfer bytes.
+    if (room && (std::filesystem::file_size(source) != roomSize || contentFileSha256(source, roomSize) != roomDigest))
+        throw std::runtime_error("Room card archive changed");
+    return loadImpl(source, room, nullptr, withArtwork ? LoadPurpose::CardWithArtwork : LoadPurpose::Card);
+}
+
 ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInput,
-    std::map<std::string, std::filesystem::path>* directoryMembers) {
+    std::map<std::string, std::filesystem::path>* directoryMembers, LoadPurpose purpose) {
+    bool const card = purpose != LoadPurpose::Full;
     auto totalStarted = std::chrono::steady_clock::now();
     auto mark = [](char const* key, std::chrono::steady_clock::time_point started) {
         loadprofile::setValue("pack", key,
@@ -1266,9 +1277,9 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     std::chrono::steady_clock::time_point animationLaunchedAt{};
     {
         [[maybe_unused]] auto scope = loadprofile::Scope("pack", "geometry_parse_ms");
-        if (roomInput) {
+        if (roomInput || card) {
             result.mainGeometry = input.geometry(player.at("model").at("main"));
-            result.armGeometry = input.geometry(player.at("model").at("arm"));
+            if (!card) result.armGeometry = input.geometry(player.at("model").at("arm"));
         } else {
 
             mainGeometryJob = launchDocumentParse(input.document(player.at("model").at("main").get<std::string>()), cborDocuments);
@@ -1307,7 +1318,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     loadprofile::setValue("pack", "anim_parse_launch_ms", animationLaunchMs);
     auto geometryPostStarted = std::chrono::steady_clock::now();
     normalizeGeometry(result.mainGeometry, result.warnings);
-    normalizeGeometry(result.armGeometry, result.warnings);
+    if (!card) normalizeGeometry(result.armGeometry, result.warnings);
     auto stem = source.stem().u8string();
     result.id = std::string(reinterpret_cast<char const*>(stem.data()), stem.size());
 
@@ -1320,7 +1331,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     validateGeometryInto(result.mainGeometry, result.boneCount, result.cubeCount, &result.warnings);
     result.faceCount = geometryFaceCount(result.mainGeometry);
     std::size_t armBones = 0, armCubes = 0;
-    validateGeometryInto(result.armGeometry, armBones, armCubes, &result.warnings);
+    if (!card) validateGeometryInto(result.armGeometry, armBones, armCubes, &result.warnings);
     mark("geometry_post_ms", geometryPostStarted);
     mark("geometry_ms", sectionStarted);
     auto const geometryDescription = result.mainGeometry.at("minecraft:geometry").front().value("description", Json::object());
@@ -1348,16 +1359,21 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     sectionStarted = std::chrono::steady_clock::now();
     if (!textures.is_array() || textures.empty()) throw std::runtime_error("Missing player texture");
     auto blank = [](std::string const& value) { return value.find_first_not_of(" \t\r\n\f\v") == value.npos; };
-    auto readTexture = [&](Json const& item, std::string const& fixedName) {
+    auto texturePath = [&](Json const& item) {
         if (!item.is_string() && !item.is_object()) throw std::runtime_error("Expected string or object for player texture");
         auto uvValue = item.is_string() ? item : item.value("uv", Json(""));
         auto uv = javaString(uvValue).value_or(std::string{});
         if (blank(uv)) throw std::runtime_error("Missing texture uv");
+        return uv;
+    };
+    auto readTexture = [&](Json const& item, std::string const& fixedName) {
+        auto uv = texturePath(item);
         ModelTexture texture;
-        texture.uv = input.image(uv);
+        texture.uv = input.image(uv, !card);
 
         texture.name = fixedName.empty() ? textureRules::textureGroupName(uv) : fixedName;
         if (texture.name.empty()) throw std::runtime_error("Empty texture group name: " + uv);
+        if (card) return texture;
         auto channel = [&](char const* name) -> std::shared_ptr<TextureImage const> {
             if (!item.is_object() || !item.contains(name) || item[name].is_null()) return {};
 
@@ -1373,13 +1389,14 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     std::vector<ModelTexture> declaredTextures;
     std::vector<std::string> declaredNames;
     for (auto const& item : textures) {
-        declaredTextures.push_back(readTexture(item, ""));
-        declaredNames.push_back(declaredTextures.back().name);
+        declaredNames.push_back(textureRules::textureGroupName(texturePath(item)));
+        if (!card) declaredTextures.push_back(readTexture(item, ""));
     }
     std::vector<std::string> mergedNames;
-    for (auto const& group : textureRules::mergeTextureGroups(declaredNames)) {
+    auto groups = textureRules::mergeTextureGroups(declaredNames);
+    for (auto const& group : groups) {
         mergedNames.push_back(group.name);
-        result.textures.push_back(std::move(declaredTextures[group.finalIndex]));
+        if (!card) result.textures.push_back(std::move(declaredTextures[group.finalIndex]));
     }
 
     auto wantedValue = properties.value("default_texture", Json(""));
@@ -1389,7 +1406,10 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     auto selection = textureRules::chooseDefaultTexture(mergedNames, wanted);
     if (selection.configured && !selection.configuredMatched)
         result.warnings.push_back("Default texture not found; using " + mergedNames.at(selection.index) + ": " + wanted);
-    result.selectedTexture = selection.index;
+    if (card) {
+        auto const& group = groups.at(selection.index);
+        result.textures.push_back(readTexture(textures.at(group.finalIndex), group.name));
+    } else result.selectedTexture = selection.index;
     mark("textures_ms", sectionStarted);
     result.animations = Json::object();
     sectionStarted = std::chrono::steady_clock::now();
@@ -1398,6 +1418,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     reserveObject(result.animations, animations.size());
     double animationNormalizeMs = 0, animationWaitMs = 0;
     for (auto const& [group, path] : animations.items()) {
+        if (card && (group == "arm" || group == "fp_arm")) continue;
         if (path.is_null()) continue;
         auto name = javaString(path);
         if (!name) throw std::runtime_error("Invalid player animation file map");
@@ -1445,6 +1466,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     mark("controllers_ms", sectionStarted);
     sectionStarted = std::chrono::steady_clock::now();
     auto readTargets = [&](ReplacedModelKind kind, char const* section, bool legacyArrow = false) {
+        if (card) return;
         auto const& files = result.descriptor.at("files");
         auto entries = files.value(section, Json());
         if (entries.is_null()) return;
@@ -1565,6 +1587,27 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     }
     mark("functions_ms", sectionStarted);
     sectionStarted = std::chrono::steady_clock::now();
+    auto readDecoration = [&](char const* key, std::string fallback = {}) -> std::shared_ptr<TextureImage const> {
+        auto found = properties.find(key);
+        try {
+            if (found != properties.end() && found->is_string() && !blank(found->get_ref<std::string const&>()))
+                fallback = found->get<std::string>();
+            else if (!fallback.empty() && input.contains("textures/" + fallback))
+                fallback = "textures/" + fallback;
+            if (blank(fallback) || !input.contains(fallback)) return {};
+            return input.image(fallback);
+        }
+        catch (std::exception const& error) { result.warnings.push_back(std::string(key) + ": " + error.what()); }
+        return {};
+    };
+    auto readCardArtwork = [&] {
+        result.previewBackground = readDecoration("gui_background", "gui/background.png");
+        result.previewForeground = readDecoration("gui_foreground", "gui/foreground.png");
+    };
+    if (card) {
+        if (purpose == LoadPurpose::CardWithArtwork) readCardArtwork();
+        return result;
+    }
     auto soundPath = [](Json const& section) {
         auto it = section.find("sound_path");
         if (it == section.end()) return std::string{};
@@ -1620,21 +1663,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     mark("sounds_ms", sectionStarted);
     sectionStarted = std::chrono::steady_clock::now();
 
-    auto readDecoration = [&](char const* key, std::string fallback = {}) -> std::shared_ptr<TextureImage const> {
-        auto found = properties.find(key);
-        try {
-            if (found != properties.end() && found->is_string() && !blank(found->get_ref<std::string const&>()))
-                fallback = found->get<std::string>();
-            else if (!fallback.empty() && input.contains("textures/" + fallback))
-                fallback = "textures/" + fallback;
-            if (blank(fallback) || !input.contains(fallback)) return {};
-            return input.image(fallback);
-        }
-        catch (std::exception const& error) { result.warnings.push_back(std::string(key) + ": " + error.what()); }
-        return {};
-    };
-    result.previewBackground = readDecoration("gui_background", "gui/background.png");
-    result.previewForeground = readDecoration("gui_foreground", "gui/foreground.png");
+    readCardArtwork();
 
     for (auto const& author : result.descriptor.at("metadata").value("authors", Json::array())) {
         std::shared_ptr<TextureImage const> avatar;

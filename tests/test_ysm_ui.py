@@ -618,6 +618,135 @@ class UiTests(unittest.TestCase):
                         self.assertEqual(len({hashes[i] for i in (1,2,3,4)}), 4)
                         self.assertNotEqual(measure(fixed)['first'], hidden['first'])
 
+    def test_catalog_direct_children_flat_filters_and_pack_search(self):
+        data = dict(width=920, height=540, locale='en_us', settings=dict(favorites=['pack/a.zip']),
+                    catalog=[dict(source='pack/a.zip', name='Alpha'), dict(source=r'pack\b.zip', name='Beta'),
+                             dict(source='pack/deep/c.zip', name='Gamma'), dict(source='root.zip', name='Root')])
+        opened = [dict(op='open')]
+        names = {'pack', 'deep', 'Root', 'Alpha', 'Beta', 'Gamma'}
+
+        def labels(events):
+            return names.intersection(t['text'] for t in self.session(events, **data)[-1]['text'])
+
+        def press(x, y, button=1):
+            return dict(op='mouse', x=x, y=y, button=button, value=1)
+
+        def search(events, query):
+            return events + [press(410, 165), dict(op='key', key=65, text=query)]
+
+        self.assertEqual(labels(opened), {'pack', 'Root'})
+        inside = self.click(opened, 'pack', **data)
+        self.assertEqual(labels(inside), {'deep', 'Alpha', 'Beta'})
+        nested = inside + [press(418, 211)]
+        self.assertEqual(labels(nested), {'Gamma'})
+        self.assertEqual(labels(nested + [press(655, 370, 2)]), {'deep', 'Alpha', 'Beta'})
+        self.assertEqual(labels(inside + [press(368, 186)]), {'pack', 'Root'})
+        self.assertEqual(labels(search(inside, 'root')), {'Root'})
+        self.assertEqual(labels(search(opened, '#deep')), {'deep'})
+        self.assertEqual(labels(self.click(search(opened, '#deep'), 'deep', **data)), {'Gamma'})
+        self.assertEqual(labels(opened + [press(545, 165)]), {'Alpha'})
+        self.assertEqual(labels(opened + [press(565, 165)]), {'Alpha', 'Beta', 'Gamma', 'Root'})
+        self.assertEqual(labels(search(opened + [press(545, 165)], '#pack')), set())
+
+    def test_pack_page_restoration_and_localized_description_search(self):
+        from unittest.mock import patch
+        import os
+        data = dict(width=920, height=540, locale='fr_fr',
+                    catalog=[dict(source=f'pack{i:02d}/m.zip', name=f'Model{i:02d}') for i in range(12)])
+        press = lambda x, y: dict(op='mouse', x=x, y=y, button=1, value=1)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, YSM_CARDART_OFFLINE_ROOT=tmp):
+            folder = pathlib.Path(tmp)/'pack11'
+            folder.mkdir()
+            (folder/'ysm-pack.json').write_text(json.dumps(dict(name='Bundle', lang={
+                'fr_fr': dict(name='Paquet', description='Cheval'), 'en_us': dict(name='English')})))
+            second = [dict(op='open'), press(578, 375)]
+            inside = self.click(second, 'Paquet', **data)
+            back = self.session(inside + [press(368, 186)], **data)[-1]
+            self.assertTrue({'Paquet', 'pack10'}.issubset(t['text'] for t in back['text']))
+            self.assertNotIn('pack00', [t['text'] for t in back['text']])
+            search = [dict(op='open'), press(410, 165), dict(op='key', key=65, text='#cheval')]
+            found = [t['text'] for t in self.session(search, **data)[-1]['text']]
+            self.assertIn('Paquet', found)
+            self.assertFalse(any(t.startswith(('pack', 'Model')) for t in found))
+
+    def test_home_worker_autoplays_large_multiskin_model(self):
+        builder = library_tests.ModelLibraryTests()
+        builder.setUp()
+        self.addCleanup(builder.doCleanups)
+        folder = builder.source('large', folder=True)
+        manifest = json.loads((folder/'ysm.json').read_text())
+        player = manifest['files']['player']
+        manifest['properties'].update(default_texture='blue', preview_animation='portrait')
+        large = png(2048, 2048)
+        # Thirteen unselected UVs alone exceed the former 192 MiB freeze threshold.
+        for i in range(13):
+            path = f'textures/variant{i}.png'
+            (folder/path).write_bytes(large)
+            player['texture'].append(path)
+        player['texture'][1] = dict(uv='textures/blue.png', normal='textures/variant0.png', specular='textures/variant1.png')
+        (folder/'unused.json').write_text(json.dumps(dict(animations=dict(arm_only=dict(loop=True)))))
+        player['animation']['fp_arm'] = player['animation']['arm'] = 'unused.json'
+        manifest['metadata']['authors'] = [dict(name='Author', avatar='textures/red.png')]
+        manifest['properties']['gui_background'] = 'textures/red.png'
+        (folder/'ysm.json').write_text(json.dumps(manifest))
+        geo = json.loads((folder/'main.json').read_text())
+        geo['minecraft:geometry'][0]['bones'][0]['cubes'] = [dict(origin=[-2,2,-2], size=[4,12,4], uv=[0,0])]
+        (folder/'main.json').write_text(json.dumps(geo))
+        motion = dict(loop=True, animation_length=1, bones=dict(root=dict(position={'0':[0,0,0], '1':[16,0,0]})))
+        (folder/'animation.json').write_text(json.dumps(dict(animations=dict(portrait=motion))))
+        result = json.loads(subprocess.check_output([EXE, '--catalog-frames', folder,
+                            json.dumps(dict(events=[], live_model=True))], encoding='utf-8', timeout=20))
+        kept = result['retained']
+        self.assertLess(kept.pop('actor_bytes'), len(player['texture']) * 2048 * 2048 * 4)
+        self.assertEqual(kept, dict(skins=1, name='blue', rgba=16, encoded=0, pbr=False, art=False,
+                                    avatars=0, audio=0, animations=1))
+        self.assertEqual(result['live_hashes'], 4)
+        stats = result['card_animator']
+        self.assertEqual((stats['active'], stats['failed'], stats['evictions']), (1, 0, 0))
+        self.assertGreaterEqual(stats['updates'], 4)
+        self.assertTrue(result['paused'])
+
+        equipped = builder.source('equipped.zip')
+        data = dict(pack=str(equipped), source=equipped.name, enabled=True, live_cards=True,
+                    width=920, height=540, catalog=[dict(source=folder.name, name='Large')])
+        events = [dict(op='open')] + [dict(op='wait_card_frame')] * 3
+        frames = self.session(events, **data)[-3:]
+        revisions = [f['card_frame_revision'] for f in frames]
+        self.assertTrue(0 < revisions[0] < revisions[1] < revisions[2], revisions)
+
+    def test_authored_cover_hover_focus_tail_and_frame_reuse(self):
+        builder = library_tests.ModelLibraryTests()
+        builder.setUp()
+        self.addCleanup(builder.doCleanups)
+        folder = builder.source('tail', folder=True)
+        geo = json.loads((folder/'main.json').read_text())
+        geo['minecraft:geometry'][0]['bones'][0]['cubes'] = [dict(origin=[-2,2,-2], size=[4,12,4], uv=[0,0])]
+        (folder/'main.json').write_text(json.dumps(geo))
+        manifest = json.loads((folder/'ysm.json').read_text())
+        for clip in ('portrait', 'hover', 'focus', 'idle'):
+            manifest['properties']['preview_animation'] = clip if clip == 'portrait' else 'idle'
+            (folder/'ysm.json').write_text(json.dumps(manifest))
+            for loop in ('hold_on_last_frame', True, False, None):
+                with self.subTest(clip=clip, loop=loop):
+                    motion = dict(animation_length=1, bones=dict(root=dict(position={'0':[0,0,0], '1':[14,0,0]})))
+                    if loop is not None:
+                        motion['loop'] = loop
+                    poses = {'idle': dict(loop=True), clip: motion}
+                    (folder/'animation.json').write_text(json.dumps(dict(animations=poses)))
+                    events = [dict(time=t, hover=clip=='hover', focus=clip=='focus') for t in (0,.25,.75,1,1.25,1.75,2.25,2.75)]
+                    result = json.loads(subprocess.check_output([EXE,'--catalog-frames',folder,
+                                        json.dumps(dict(events=events, skip_static=True))], encoding='utf-8'))
+                    frames = result['frames']
+                    self.assertNotEqual(frames[1]['rgba'], frames[2]['rgba'])
+                    if loop == 'hold_on_last_frame':
+                        self.assertNotEqual(frames[2]['rgba'], frames[3]['rgba'])
+                        self.assertTrue(all(f['reused'] and f['rgba'] == frames[3]['rgba'] for f in frames[4:]))
+                    elif loop is True or (clip == 'idle') or (clip == 'portrait' and loop is None):
+                        self.assertNotEqual(frames[-2]['rgba'], frames[-1]['rgba'])
+                    else:
+                        self.assertEqual(frames[-1]['rgba'], frames[0]['rgba'])
+                        self.assertTrue(frames[-1]['reused'])
+
     def test_visible_texture_worker_animates_then_releases_page(self):
         builder = library_tests.ModelLibraryTests()
         builder.setUp()

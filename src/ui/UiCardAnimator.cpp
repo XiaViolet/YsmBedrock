@@ -1,19 +1,6 @@
 #include "UiCardAnimator.h"
 
 namespace ysm {
-namespace {
-// Include decoded skin buffers and a conservative allowance for JSON nodes, compiled tracks and pose history.
-std::size_t cost(ModelPack const& pack) {
-    std::size_t bytes = (pack.mainGeometry.dump().size() + pack.animations.dump().size() +
-                         pack.controllers.dump().size() + pack.functions.dump().size()) * 16 + (1u << 20);
-    for (auto const& skin : pack.textures) for (auto const& image : {skin.uv, skin.normal, skin.specular})
-        if (image) bytes += image->rgba.size() + image->encoded.size();
-    for (auto const& image : {pack.previewBackground, pack.previewForeground, pack.icon, pack.thumbnail})
-        if (image) bytes += image->rgba.size() + image->encoded.size();
-    return bytes;
-}
-}
-
 void UiCardAnimator::run() {
     std::unique_ptr<PreviewDepthRenderer> renderer;
     std::map<std::uint64_t, Actor> actors;
@@ -63,21 +50,21 @@ void UiCardAnimator::run() {
             if (!actor.player) {
                 std::optional<ModelPack> pack;
                 if (job.card.tiles) {
-                    actor.bytes = job.card.tiles->cardStateBytes();
                     actor.texture = job.card.texture;
                 } else {
                     bool room = !job.card.roomFile.empty();
                     auto const& name = room ? job.card.roomFile : job.card.source;
                     std::filesystem::path path{std::u8string_view(reinterpret_cast<char8_t const*>(name.data()), name.size())};
-                    pack = room ? ModelPack::loadRoom(path) : ModelPack::load(root / path);
-                    if (room && ("server:" + pack->localContentKey != job.card.source ||
-                        pack->descriptor.at("spec") != job.card.spec ||
+                    pack = ModelPack::loadCatalogCard(room ? path : root / path, false, job.card.roomDigest, job.card.roomSize);
+                    if (room && (pack->descriptor.at("spec") != job.card.spec ||
                         (pack->binaryOriginVersion() ? static_cast<int>(*pack->binaryOriginVersion()) : -1) != job.card.origin))
                         throw std::runtime_error("Room card identity changed");
-                    actor.bytes = cost(*pack);
                     actor.texture = pack->selectedTexture;
                 }
-                constexpr std::size_t budget = 192u << 20;
+                actor.player = pack ? std::make_unique<ModelPreview>(*pack) : job.card.tiles->forkForCard();
+                actor.bytes = actor.player->cardStateBytes(!job.card.tiles);
+                now = seconds();
+                constexpr std::size_t budget = 256u << 20;
                 std::size_t resident = 0;
                 for (auto const& [id, item] : actors) resident += item.bytes;
                 while (resident > budget && actors.size() > 1) {
@@ -89,13 +76,11 @@ void UiCardAnimator::run() {
                     resident -= victim->second.bytes;
                     // Retain the last image while the least recently used controller gives up its memory.
                     lock.lock();
-                    for (auto& s : slots) if (s.serial == victim->first) s.retry = now + 3.;
+                    ++evictions;
+                    for (auto& s : slots) if (s.serial == victim->first) { s.active = false; s.retry = now + 3.; }
                     lock.unlock();
                     actors.erase(victim);
                 }
-                // Oversized actors, including room/texture cards with no disk image, get one posed frame.
-                failed = actor.bytes > budget;
-                actor.player = pack ? std::make_unique<ModelPreview>(*pack) : job.card.tiles->forkForCard();
             }
             actor.used = now;
             if (!renderer) renderer = std::make_unique<PreviewDepthRenderer>();
@@ -107,6 +92,7 @@ void UiCardAnimator::run() {
 
         lock.lock();
         for (auto& slot : slots) if (slot.serial == job.serial) {
+            slot.active = !failed;
             slot.failed = failed;
             if (frame) { slot.image = std::move(frame); ++generation; }
             break;

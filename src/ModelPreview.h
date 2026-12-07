@@ -68,7 +68,7 @@ public:
     explicit ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSampler const> bodySampler = {});
     // A card borrows immutable geometry and programs. Its controller clocks and Molang variables belong to one tile.
     std::unique_ptr<ModelPreview> forkForCard() const;
-    std::size_t cardStateBytes() const;
+    std::size_t cardStateBytes(bool ownsAssets) const;
     std::shared_ptr<TextureImage const> backdrop() const { return background; }
     std::shared_ptr<TextureImage const> frontLayer() const { return foreground; }
     double catalogFadeSeconds() const;
