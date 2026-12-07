@@ -40,11 +40,14 @@ void YsmUi::drawLoadingOverlay(UiScene& scene, float width, float height) const 
                                0.f, std::max(0.f, height - 22.f));
     // The Bedrock font atlas rounds glyph extents differently from Java, especially for CJK at low HUD scales.
     // Leave room for its final glyph and the percentage suffix before anchoring the label.
-    float const estimated = rw::javaWidth(text);
+    float const prefixWidth = rw::javaWidth("[YSM] ");
+    float const estimated = prefixWidth + rw::javaWidth(text);
     float const textWidth = std::min(width - 2 * inset, estimated + std::max(12.f, estimated * .15f));
     auto const first = scene.paint.size();
     ui::Painter painter{scene};
-    rw::paintText(painter, {x(textWidth), y, textWidth, rw::textHeight}, text, caption.color, loadingPosition % 3 == 1);
+    rw::paintText(painter, {x(textWidth), y, prefixWidth + 2, rw::textHeight}, "[YSM] ", 0xffffffff, false);
+    rw::paintText(painter, {x(textWidth) + prefixWidth, y, std::max(1.f, textWidth - prefixWidth), rw::textHeight},
+                  text, caption.color, false);
     if (loadingState.total && height >= 22.f) {
         float const barWidth = std::min(150.f, width - 2 * inset);
         rw::rawBox(painter, {x(barWidth), y + 12, barWidth, 10}, 0xff555555);

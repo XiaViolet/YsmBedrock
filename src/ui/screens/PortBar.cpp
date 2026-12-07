@@ -60,6 +60,8 @@ void YsmUi::buildOtherSettingsPage(ui::Context& ctx) {
     j::fill(ctx, {left, top, width, height}, j::panel);
     j::hoverBorder1(ctx, {left, top, width, height}, j::checkboxBorder);
     j::flatButton(ctx, {x0, headerY, backWidth, buttonHeight}, ctx.tr("返回", "Return"), "back");
+    j::flatButton(ctx, {x1 + columnWidth - backWidth, headerY, backWidth, buttonHeight},
+                  ctx.tr("切换排序", "Sort order"), "cycle:catalog_sort");
     auto const& title = ui::pageText(Page::OtherSettings);
     j::text(ctx, {left + width / 2.f - backWidth, headerY + 4.f, 2.f * backWidth, j::javaLineHeight},
             ctx.tr(title.zhTitle, title.enTitle), j::textColor, 1.f, true);

@@ -103,13 +103,17 @@ void YsmUi::persistPreviewCamera() {
     store("hud_preview_pan_y", previewPanSetting(previewCamera.panY));
 }
 void YsmUi::open(bool wheel) {
+    hud.active = false; pendingLink.clear();
     sceneDirty = true;
     clickedModelSource.clear();
     candidateTexture.reset();
 
     ui::ImeTextCapture::instance().open();
     if(!wheel) currentPack.clear(); page=wheel?Page::Roulette:Page::Models;wheelHovered=-1;wheelConfigHovered=-1;wheelConfig.clear();wheelConfigScroll=wheelConfigMaxScroll=0;previewClip.clear();restorePreviewCamera();searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); previewHovered=false; focusId.clear(); }
-void YsmUi::close() {ui::ImeTextCapture::instance().close();sceneDirty=true;clickedModelSource.clear();page=Page::Closed;searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); focusId.clear();bindingRoute.clear();wheelConfig.clear();wheelConfigScroll=wheelConfigMaxScroll=0;wheelConfigHovered=-1;}
+void YsmUi::close() {
+    UiCardAnimator::instance().show({}, 1);
+    pendingLink.clear();
+    ui::ImeTextCapture::instance().close();sceneDirty=true;clickedModelSource.clear();page=Page::Closed;searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); previewArea.reset(); previewDrag.reset(); focusId.clear();bindingRoute.clear();wheelConfig.clear();wheelConfigScroll=wheelConfigMaxScroll=0;wheelConfigHovered=-1;}
 bool YsmUi::blocksMovement() const { return isOpen() && !isWheel(); }
 std::string YsmUi::local(std::string const& key,std::string fallback) const {return localizedModelText(data.language,data.locale,key,std::move(fallback));}
 void YsmUi::command(std::string kind,std::string key,double value,int label,std::string texture) {

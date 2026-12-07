@@ -36,7 +36,9 @@ struct PreviewPoseView {
 };
 
 class ModelPreview {
-    Json geometry;
+    std::shared_ptr<Json const> geometry, controllerDocument;
+    std::set<std::string> previewFields;
+    std::string catalogClip;
     std::vector<ModelTexture> textures;
     std::shared_ptr<TextureImage const> background, foreground;
 
@@ -54,6 +56,8 @@ class ModelPreview {
     mutable std::uint64_t lastPoseDigest = 0;
     GeometryFaces collect(std::string const& clip, double time, PreviewCamera const& view,
         std::size_t texture, PreviewPose const* live, PreviewShoulders shoulders, PreviewHandGrips* grips = nullptr) const;
+    struct CardCopy {};
+    ModelPreview(ModelPreview const& assets, CardCopy);
     GeometryFaces collectLibrary(std::string const& clip, double time, PreviewCamera const& view,
         TextureImage const& skin, std::size_t texture) const;
 public:
@@ -61,6 +65,14 @@ public:
 
     static constexpr double FrameFill = previewFrameFill;
     explicit ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSampler const> bodySampler = {});
+    // A card borrows immutable geometry and programs. Its controller clocks and Molang variables belong to one tile.
+    std::unique_ptr<ModelPreview> forkForCard() const;
+    std::size_t cardStateBytes() const;
+    std::shared_ptr<TextureImage const> backdrop() const { return background; }
+    std::shared_ptr<TextureImage const> frontLayer() const { return foreground; }
+    double catalogFadeSeconds() const;
+    PreviewMesh catalogFrame(std::size_t texture, double time, bool tile, double hoverStart,
+                             double fadeStart, double focusStart) const;
     PreviewPoseView samplePose(std::string const& clip, double time, std::size_t texture,
         PreviewCamera const* inventoryView = nullptr) const;
     PreviewMesh meshInLibrary(std::string const& clip, double time, PreviewCamera const& view, std::size_t texture) const;
@@ -71,7 +83,7 @@ public:
     PreviewMesh meshInFrame(std::string const& clip, double time, PreviewCamera const& view, std::size_t texture,
         float frameAspect, PreviewPose const* live = nullptr) const;
 
-    PreviewMesh meshInCatalogCard(std::size_t texture, PreviewPose const& pose = {},
+    PreviewMesh meshInCatalogCard(std::size_t texture, PreviewPose const& pose,
                                   float width = 52.f, float height = 70.f) const;
     TextureImage render(std::string clip, double time, PreviewCamera const& view, std::size_t texture,
         bool decorations = true, PreviewPose const* live = nullptr, PreviewShoulders shoulders = {},

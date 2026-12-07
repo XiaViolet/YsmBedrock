@@ -100,7 +100,7 @@ struct Context {
     PageId& page;
     float screenMouseX = -1, screenMouseY = -1;
 
-    bool libraryPage = false;
+    bool libraryPage = false, awaitingBrowse = false;
     LibraryPreview const* candidate = nullptr;
     std::vector<std::string> const& clips;
     Json const& language;
@@ -116,6 +116,7 @@ struct Context {
     std::string& bindingRoute;
     bool& searchFocused;
     bool& favoritesOnly;
+    bool authorizedOnly;
     bool& observersOpen;
     std::size_t& listPage;
     std::size_t& lastListPage;

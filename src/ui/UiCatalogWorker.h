@@ -1,5 +1,6 @@
 #pragma once
 
+#include "UiCardAnimator.h"
 #include "ModelPack.h"
 #include "ModelPreview.h"
 #include "PreviewDepthRenderer.h"
@@ -40,46 +41,42 @@ inline std::filesystem::path pathOf(std::string const& text) {
     return std::filesystem::path(std::u8string(data, text.size()));
 }
 
+// Full-resolution decoration is kept by the large preview. The ten visible thumbnails must fit the card cache.
+inline std::shared_ptr<TextureImage const> decoration(std::shared_ptr<TextureImage const> source) {
+    if (!source || (source->width <= width && source->height <= height && source->encoded.empty())) return source;
+    if (source->rgba.size() != static_cast<std::size_t>(source->width) * source->height * 4) return {};
+    auto w = std::min(width, source->width), h = std::min(height, source->height);
+    TextureImage item{source->path, w, h, {}, std::vector<unsigned char>(std::size_t(w) * h * 4), "RGBA"};
+    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
+        auto from = std::size_t(y * source->height / h) * source->width + x * source->width / w;
+        std::copy_n(source->rgba.data() + from * 4, 4, item.rgba.data() + (std::size_t(y) * w + x) * 4);
+    }
+    return std::make_shared<TextureImage const>(std::move(item));
+}
+
 inline std::shared_ptr<TextureImage const> render(ModelPack const& pack, PreviewDepthRenderer& renderer,
                                                  std::string* note = nullptr) {
-    std::vector<unsigned char> canvas(bytes, 0);
-    bool model = false;
-    std::string noteText;
     try {
         if (!pack.textures.empty() && pack.mainGeometry.contains("minecraft:geometry")) {
-            Json animations{{"animations", Json::object()}};
-            auto sampler = std::make_shared<AnimationSampler const>(animations, pack.mainGeometry);
-            ModelPreview preview(pack, sampler);
-            auto mesh = preview.meshInCatalogCard(pack.selectedTexture);
-            if (!mesh.vertices.empty()) {
-                auto frame = renderer.render(mesh, width, contentHeight);
-
-                std::copy(frame.rgba.begin(), frame.rgba.end(), canvas.begin());
-                for (std::size_t index = 3; index < frame.rgba.size(); index += 4) {
-                    if (!frame.rgba[index]) continue;
-                    model = true;
-                    break;
-                }
-            }
+            ModelPreview preview(pack);
+            auto frame = render(preview, renderer, pack.selectedTexture, 0., false, {}, pack.librarySource);
+            if (frame) return frame;
         }
+        if (note) *note = "package has no renderable model";
     } catch (std::exception const& error) {
-        noteText = error.what();
+        if (note) *note = error.what();
     }
-    if (!model) {
-        if (note) *note = noteText.empty() ? "package has no renderable model" : std::move(noteText);
-        return {};
-    }
-    return std::make_shared<TextureImage const>(TextureImage{pack.librarySource, width, height, {},
-        std::move(canvas), "RGBA"});
+    return {};
 }
 }
 
 struct PackInfo {
     std::shared_ptr<TextureImage const> cover;
     std::string nameEn, nameZh;
+    std::uint64_t lastUse = 0;
 };
 
-inline constexpr std::uint64_t cardCacheVersion = 3;
+inline constexpr std::uint64_t cardCacheVersion = 4;
 inline std::uint64_t cardCacheKey(std::string const& source, std::uint64_t mtime, std::uint64_t size) {
     std::uint64_t hash = 1469598103934665603ull;
     hash ^= cardCacheVersion; hash *= 1099511628211ull;
@@ -184,6 +181,7 @@ public:
         library = std::move(normalized);
         entries.clear();
         packInfos.clear();
+        folders.clear();
         queue.clear();
         requested.clear();
         loading.clear();
@@ -248,28 +246,25 @@ public:
         return decoration(source, false);
     }
 
-    std::shared_ptr<TextureImage const> textureArt(std::shared_ptr<ModelPreview const> const& model, std::size_t index) {
-        if (!model) return {};
-        std::unique_lock lock(mutex);
-        if (textureModel.lock() != model) {
-            textureModel = model;
-            tiles.clear();
-            tileQueue.clear();
+    void animate(std::vector<UiCardAnimator::Card> const& cards, int quality) {
+        std::vector<UiCardAnimator::Card> ready;
+        std::filesystem::path root;
+        {
+            std::scoped_lock lock(mutex);
+            // A live menu has an attached model library. Standalone layout replays use deterministic first frames.
+            if (offlineSync || library.empty()) return;
+            root = library;
+            for (auto const& card : cards) {
+                auto entry = entries.find(card.source);
+                if (card.tiles || !card.roomFile.empty()) ready.push_back(card);
+                else if (entry != entries.end() && entry->second.image) {
+                    ready.push_back(card);
+                    auto const& stamp = entry->second.stamp;
+                    ready.back().stamp = static_cast<std::uint64_t>(stamp.modified.time_since_epoch().count()) ^ stamp.size;
+                }
+            }
         }
-        if (auto found = tiles.find(index); found != tiles.end()) return found->second;
-        // Bound obsolete work when the player holds a page key. Only visible tiles will be requested again.
-        if (tileQueue.size() >= 8) { tiles.erase(tileQueue.front()); tileQueue.pop_front(); }
-        if (tiles.size() >= 64) {
-            auto oldest = std::find_if(tiles.begin(), tiles.end(), [&](auto const& tile) {
-                return std::find(tileQueue.begin(), tileQueue.end(), tile.first) == tileQueue.end() && tile.first != activeTile;
-            });
-            if (oldest != tiles.end()) tiles.erase(oldest);
-        }
-        tiles.emplace(index, nullptr);
-        tileQueue.push_back(index);
-        if (!started) { started = true; thread = std::thread([this] { run(); }); }
-        wake.notify_one();
-        return {};
+        UiCardAnimator::instance().show(ready, quality, root);
     }
 
     std::string loadError(std::string const& source) {
@@ -280,23 +275,28 @@ public:
 
     PackInfo packInfo(std::string const& path) {
         configureOfflineIfRequested();
-        {
-            std::scoped_lock lock(mutex);
-            auto found = packInfos.find(path);
-            if (found != packInfos.end()) return found->second;
+        std::unique_lock lock(mutex);
+        if (auto found = packInfos.find(path); found != packInfos.end()) {
+            found->second.lastUse = ++clock;
+            return found->second;
         }
-        PackInfo info;
-        if (!library.empty()) {
-            auto root = library / cardart::pathOf(path);
-            info.cover = loadDecorationFile(root / "ysm-pack.png");
-            auto meta = readPackMetadata(root / "ysm-pack.json");
-            info.nameEn = std::move(meta.nameEn);
-            info.nameZh = std::move(meta.nameZh);
-            if (info.nameEn.empty()) info.nameEn = info.nameZh;
-            if (info.nameZh.empty()) info.nameZh = info.nameEn;
+        if (library.empty()) return {};
+        if (packInfos.size() >= cardart::maxEntries) {
+            auto oldest = std::min_element(packInfos.begin(), packInfos.end(), [](auto const& a, auto const& b) {
+                return a.second.lastUse < b.second.lastUse;
+            });
+            std::erase(folders, oldest->first);
+            packInfos.erase(oldest);
         }
-        std::scoped_lock lock(mutex);
-        return packInfos.emplace(path, std::move(info)).first->second;
+        auto& entry = packInfos[path];
+        if (offlineSync) entry = readFolder(library / cardart::pathOf(path));
+        else {
+            folders.push_back(path);
+            if (!started) { started = true; thread = std::thread([this] { run(); }); }
+            wake.notify_one();
+        }
+        entry.lastUse = ++clock;
+        return entry;
     }
 
     std::uint64_t version() {
@@ -371,6 +371,13 @@ private:
         }
     }
 
+    static PackInfo readFolder(std::filesystem::path const& root) {
+        auto info = readPackMetadata(root / "ysm-pack.json");
+        info.cover = cardart::decoration(loadDecorationFile(root / "ysm-pack.png"));
+        if (info.nameEn.empty()) info.nameEn = info.nameZh;
+        if (info.nameZh.empty()) info.nameZh = info.nameEn;
+        return info;
+    }
     static PackInfo readPackMetadata(std::filesystem::path const& file) {
         PackInfo info;
         std::error_code code;
@@ -410,9 +417,9 @@ private:
         if (std::find(queue.begin(), queue.end(), source) != queue.end()) return;
         auto found = entries.find(source);
         if (found != entries.end()) {
+            if (touch) { found->second.lastUse = ++clock; return; }
             auto stamp = stampOf(library / cardart::pathOf(source));
             if (!stamp || found->second.stamp == *stamp) {
-                if (touch) found->second.lastUse = ++clock;
                 return;
             }
         }
@@ -440,6 +447,7 @@ private:
         cacheRoot.clear();
         entries.clear();
         packInfos.clear();
+        folders.clear();
         queue.clear();
         requested.clear();
         loading.clear();
@@ -496,12 +504,7 @@ private:
     std::thread thread;
     std::filesystem::path library, cacheRoot;
     std::vector<std::string> requested;
-    std::deque<std::string> queue;
-    std::weak_ptr<ModelPreview const> textureModel;
-    std::deque<std::size_t> tileQueue;
-    std::optional<std::size_t> activeTile;
-    std::map<std::size_t, std::shared_ptr<TextureImage const>> tiles;
-
+    std::deque<std::string> queue, folders;
     std::vector<std::string> loading;
     std::map<std::string, Entry> entries;
 
@@ -518,31 +521,26 @@ private:
 
 inline void UiCatalogWorker::run() {
 
-    PreviewDepthRenderer renderer;
+    std::unique_ptr<PreviewDepthRenderer> renderer;
 
     std::deque<std::future<Loaded>> inflight;
     for (;;) {
         {
             std::unique_lock lock(mutex);
-            wake.wait(lock, [this, &inflight] { return stopping || !tileQueue.empty() || !queue.empty() || !inflight.empty(); });
+            wake.wait(lock, [this, &inflight] { return stopping || !folders.empty() || !queue.empty() || !inflight.empty(); });
             if (stopping) return;
-            if (!tileQueue.empty()) {
-                auto index = tileQueue.front();
-                tileQueue.pop_front();
-                auto model = textureModel.lock();
-                if (!model) continue;
-                activeTile = index;
+            if (!folders.empty()) {
+                auto key = std::move(folders.front()); folders.pop_front();
+                auto root = library / cardart::pathOf(key);
+                auto current = epoch;
                 lock.unlock();
-                std::shared_ptr<TextureImage const> image;
-                try {
-                    // Catalog meshes read immutable geometry and skins, never the live animation sampler.
-                    auto mesh = model->meshInCatalogCard(index, {}, 54, 82);
-                    if (!mesh.vertices.empty())
-                        image = std::make_shared<TextureImage>(renderer.render(mesh, 108, 164));
-                } catch (std::exception const&) { /* Leave the label usable when a texture cannot be drawn. */ }
+                auto info = readFolder(root);
                 lock.lock();
-                activeTile.reset();
-                if (textureModel.lock() == model) { tiles[index] = std::move(image); ++generation; }
+                if (current == epoch && packInfos.contains(key)) {
+                    info.lastUse = packInfos.at(key).lastUse;
+                    packInfos[key] = std::move(info);
+                    ++generation;
+                }
                 continue;
             }
             while (inflight.size() < cardart::loadSlots && !queue.empty()) {
@@ -617,10 +615,11 @@ inline void UiCatalogWorker::run() {
             try {
                 loaded.pack->librarySource = loaded.source;
 
-                cover = loaded.pack->previewBackground;
-                foreground = loaded.pack->previewForeground;
+                cover = cardart::decoration(loaded.pack->previewBackground);
+                foreground = cardart::decoration(loaded.pack->previewForeground);
                 std::string note;
-                image = cardart::render(*loaded.pack, renderer, &note);
+                if (!renderer) renderer = std::make_unique<PreviewDepthRenderer>();
+                image = cardart::render(*loaded.pack, *renderer, &note);
                 if (image) {
                     if (!outputCache.empty()) {
                         auto ticks = static_cast<std::uint64_t>(loaded.stamp.modified.time_since_epoch().count());

@@ -74,13 +74,21 @@ struct UiSnapshot {
 };
 
 struct UiScene {
+    struct CardFrame {
+        std::size_t paintIndex;
+        std::string source;
+        std::size_t texture;
+        std::shared_ptr<ModelPreview const> tiles;
+    };
     std::vector<UiPaint> paint, cursor;
+    std::vector<CardFrame> cardFrames;
     std::uint64_t revision = 0;
     std::optional<UiRect> preview;
     std::shared_ptr<TextureImage const> previewForeground;
     std::optional<std::size_t> previewTexture;
     PreviewCamera previewCamera;
     std::string previewClip;
+    bool loadingCards = false;
     bool animatePreview = false, libraryPreview = false, livePlayerPreview = false;
     std::size_t overlayStart = static_cast<std::size_t>(-1);
 };

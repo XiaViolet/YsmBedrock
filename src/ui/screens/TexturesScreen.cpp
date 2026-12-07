@@ -20,10 +20,20 @@ constexpr std::size_t listRows = 11;
 constexpr std::size_t tileRows = 2, tileColumns = 2;
 constexpr std::size_t tilesPerPage = tileRows * tileColumns;
 
-std::string textureButtonLabel(ui::Context& ctx, std::string const& name) {
-    auto key = name;
-    std::replace(key.begin(), key.end(), ':', '.');
-    return ctx.local("gui.yes_steve_model.texture.button." + key, name);
+struct ClipCaption { std::string_view id; char const* zh; char const* en; char const* zhDesc; char const* enDesc; };
+constexpr ClipCaption captions[] = {
+#include "ui/JavaClipCaptions.inc"
+};
+
+std::string animationText(ui::Context& ctx, std::string const& rawName, bool description) {
+    auto name = rawName;
+    std::replace(name.begin(), name.end(), ':', '.');
+    auto found = std::lower_bound(std::begin(captions), std::end(captions), name,
+        [](ClipCaption const& item, std::string_view key) { return item.id < key; });
+    std::string fallback = description ? "" : rawName;
+    if (found != std::end(captions) && found->id == name)
+        fallback = description ? ctx.tr(found->zhDesc, found->enDesc) : ctx.tr(found->zh, found->en);
+    return ctx.local("gui.yes_steve_model.texture.button." + name + (description ? ".desc" : ""), fallback);
 }
 
 std::string textureCardLabel(ui::Context& ctx, std::string const& name) {
@@ -48,7 +58,11 @@ void animationList(ui::Context& ctx, std::vector<std::string> const& animations)
         auto const& name = animations[index];
 
         UiRect const row{ox + 5, oy + 27 + 17.f * static_cast<float>(n), 80, 16};
-        rw::flatButton(ctx, row, textureButtonLabel(ctx, name), "clip:" + name);
+        rw::flatButton(ctx, row, animationText(ctx, name, false), "clip:" + name);
+        if (ctx.builder.hovered(row)) {
+            auto desc = animationText(ctx, name, true);
+            if (!desc.empty()) ctx.tooltip(row, desc + "\n" + name);
+        }
     }
 
     rw::javaCentered(ctx.painter, ox + 5 + 40, oy + 218, 80,
@@ -65,6 +79,7 @@ void textureTiles(ui::Context& ctx, std::vector<std::string> const& textures) {
 
     ctx.lastTextureCardPage = pages - 1;
     auto const page = ctx.textureCardPage = std::min(ctx.textureCardPage, ctx.lastTextureCardPage);
+    std::vector<UiCardAnimator::Card> frames;
     for (std::size_t n = 0; n < tilesPerPage; ++n) {
         auto index = page * tilesPerPage + n;
         if (index >= textures.size()) break;
@@ -75,8 +90,17 @@ void textureTiles(ui::Context& ctx, std::vector<std::string> const& textures) {
         rw::rawBox(painter, card, rw::flatFill);
         auto const& names = ctx.candidate ? ctx.candidate->textures : ctx.data.textures;
         auto const indexInModel = static_cast<std::size_t>(std::find(names.begin(), names.end(), name) - names.begin());
-        auto image = uiCatalogWorker().textureArt(ctx.candidate ? ctx.candidate->renderer : ctx.data.renderer, indexInModel);
-        if (image) rw::blit(painter, image, {card.x, card.y, card.w, card.h - 20}, {0, 0, 1, 1});
+        auto model = ctx.candidate ? ctx.candidate->renderer : ctx.data.renderer;
+        UiCardAnimator::Card request{"", indexInModel, model, ctx.builder.hovered(card), ctx.builder.focus == "texture:" + name};
+        if (model) frames.push_back(request);
+        auto image = UiCardAnimator::instance().image(request);
+        if (image) {
+            ctx.scene.cardFrames.push_back({ctx.scene.paint.size(), "", indexInModel, model});
+            rw::blit(painter, image, {card.x, card.y, card.w, card.h - 20}, {0, 0, 1, 1});
+        } else {
+            ctx.scene.loadingCards = true;
+            rw::javaCentered(painter, card.x + card.w / 2, card.y + 36, card.w, UiCardAnimator::dots(), rw::textCream);
+        }
         auto selected = ctx.candidate && ctx.candidate->source != ctx.data.source
             ? indexInModel == ctx.candidateTexture.value_or(ctx.candidate->texture) : name == ctx.data.texture;
         if (selected) rw::hoverBorder(painter, card);
@@ -95,6 +119,7 @@ void textureTiles(ui::Context& ctx, std::vector<std::string> const& textures) {
         if (ctx.builder.hovered(card) || ctx.builder.focus == id) rw::hoverBorder(painter, card);
         ctx.builder.hit(card, id);
     }
+    uiCatalogWorker().animate(frames, ctx.data.settings.value("preview_quality", 1));
     rw::javaCentered(painter, ox + 302 + 59, oy + 219, 118,
                      std::to_string(page + 1) + "/" + std::to_string(pages), rw::textCream);
 
@@ -126,7 +151,17 @@ void YsmUi::buildTexturesPage(ui::Context& ctx) {
     }
     auto const textures = textureNames(ctx);
 
-    animationList(ctx, ctx.clips);
+    if (!clickedModelSource.empty() && !ctx.candidate && clickedModelSource != ctx.data.source) {
+        rw::flatButton(ctx, {ox + 5, oy, 80, 18}, ctx.tr("返回", "Return"), "back");
+        ctx.scene.preview.reset();
+        uiCatalogWorker().animate({}, 1);
+        return;
+    }
+    auto animations = ctx.clips;
+    std::erase_if(animations, [](auto const& name) { return name.starts_with("#") || name.starts_with("——"); });
+    std::sort(animations.begin(), animations.end());
+    animations.erase(std::unique(animations.begin(), animations.end()), animations.end());
+    animationList(ctx, animations);
     textureTiles(ctx, textures);
 
     rw::flatButton(ctx, {ox + 5, oy, 80, 18}, ctx.tr("返回", "Return"), "back");

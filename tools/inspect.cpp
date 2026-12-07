@@ -26,6 +26,7 @@
 #include "mod/ModSettings.h"
 #include "ModelPreview.h"
 #include "PreviewDepthRenderer.h"
+#include "ui/UiCatalogWorker.h"
 #include "ContentHash.h"
 #include "DeferredModelAudio.h"
 #include "UiPointer.h"
@@ -1163,7 +1164,7 @@ int wmain(int argc, wchar_t** argv) {
                 if(op=="open"){pointer.reset();ui.open(e.value("wheel",false));}else if(op=="close"){pointer.reset();ui.close();}
                 else if(op=="focus_lost"){pointer.reset();ui.cancelPointer();}
                 else if(op=="update")update(e);
-                else if(op=="key")ui.key(e.at("key").get<int>(),e.value("down",true),e.value("control",false),e.value("text",std::string{}),e.value("shift",false));
+                else if(op=="key")ui.key(e.at("key").get<int>(),e.value("down",true),e.value("control",false),e.value("text",std::string{}),e.value("shift",false),e.value("alt",false));
                 else if(op=="mouse")ui.mouse(e.value("button",0),e.value("value",0),e.at("x").get<float>(),e.at("y").get<float>());
                 else if(op=="window_mouse") {
                     std::optional<ysm::UiPoint> window;
@@ -1224,6 +1225,49 @@ int wmain(int argc, wchar_t** argv) {
                 frames.push_back({{"changed",changed},{"values",bindings.observe(context)},{"roaming",context.roaming->snapshot()},
                     {"form_snapshot",bindings.snapshotScalars(context)},{"failures",context.failures}});
             }std::cout<<frames.dump(2)<<'\n';
+        } else if (argc == 4 && std::wstring(argv[1]) == L"--catalog-frames") {
+            auto options = ysm::Json::parse(utf8(argv[3]));
+            auto pack = ysm::ModelPack::load(argv[2]);
+            ysm::ModelPreview actor(pack);
+            ysm::PreviewDepthRenderer renderer;
+            ysm::cardart::Interaction state;
+            auto digest = [](auto const& image) {
+                return image ? ysm::contentSha256(image->rgba) : std::string{};
+            };
+            auto first = ysm::cardart::render(pack, renderer);
+            ysm::Json result{{"version", ysm::cardCacheVersion}, {"first", digest(first)}, {"frames", ysm::Json::array()}};
+            for (auto const& event : options.at("events")) {
+                double t = event.at("time");
+                state.update(event.value("hover", false), event.value("focus", false), t);
+                auto image = ysm::cardart::render(actor, renderer, pack.selectedTexture, t, options.value("tile", false), state);
+                if (image && event.contains("output_rgba")) {
+                    auto file = event.at("output_rgba").get<std::string>();
+                    std::ofstream out(std::filesystem::path(std::u8string(file.begin(), file.end())), std::ios::binary);
+                    out.write(reinterpret_cast<char const*>(image->rgba.data()), image->rgba.size());
+                    if (!out) throw std::runtime_error("Cannot save catalog frame");
+                }
+                std::size_t visible = 0;
+                if (image) for (std::size_t i = 3; i < image->rgba.size(); i += 4) visible += image->rgba[i] != 0;
+                result["frames"].push_back({{"pixels", visible}, {"rgba", digest(image)}});
+            }
+            if (options.value("live_tiles", false)) {
+                auto model = std::make_shared<ysm::ModelPreview>(pack);
+                auto& worker = ysm::UiCardAnimator::instance();
+                ysm::UiCardAnimator::Card tile{"", 0, model, true};
+                worker.show({tile}, 2);
+                std::set<std::string> hashes;
+                auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+                while (hashes.size() < 2 && std::chrono::steady_clock::now() < deadline) {
+                    if (auto image = worker.image(tile)) hashes.insert(digest(image));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(12));
+                }
+                worker.show({}, 2);
+                auto paused = worker.version();
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                result["live_hashes"] = hashes.size();
+                result["paused"] = !worker.image(tile) && worker.version() == paused;
+            }
+            std::cout << result.dump() << '\n';
         } else if (argc == 4 && std::wstring(argv[1]) == L"--preview-mesh") {
             auto options = ysm::Json::parse(utf8(argv[3]));
             auto pack = ysm::ModelPack::load(argv[2]);

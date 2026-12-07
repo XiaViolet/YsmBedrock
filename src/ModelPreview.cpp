@@ -109,18 +109,63 @@ std::uint64_t ModelPreview::poseDigest(Pose const& bones, BoneVisuals const& vis
     return hash ? hash : 1;
 }
 ModelPreview::ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSampler const> bodySampler)
-    : geometry(source.mainGeometry), textures(source.textures),
+    : geometry(std::make_shared<Json const>(source.mainGeometry)), controllerDocument(std::make_shared<Json const>(source.controllers)),
+      catalogClip(source.descriptor.at("properties").value("preview_animation", std::string{})), textures(source.textures),
       background(source.previewBackground), foreground(source.previewForeground),
       thumbnailImage(source.thumbnail ? source.thumbnail : source.icon),
       noLighting(source.descriptor.at("properties").value("gui_no_lighting", false)),
       forceCutout(source.descriptor.at("properties").value("all_cutout", false)),
       catalogFixedRotation(field(source.descriptor.at("properties"), "disable_preview_rotation") == true),
       catalogWidthScale(source.widthScale), catalogHeightScale(source.heightScale),
-      sampler(bodySampler ? std::move(bodySampler) : std::make_shared<AnimationSampler const>(source.bodyAnimations(), geometry)),
+      sampler(bodySampler ? std::move(bodySampler) : std::make_shared<AnimationSampler const>(source.bodyAnimations(), *geometry)),
       controllers(source.controllers,ControllerPolicy::SourcePackage) {
     evaluation.expressions.physics=std::make_shared<MolangPhysics>();
     auto fields=controllers.roamingFields(*sampler,false,RoamingLimit::LocalOnly);auto uiFields=ModelUiBindings(source.descriptor).roamingFields();fields.insert(uiFields.begin(),uiFields.end());
-    evaluation.expressions.roaming.emplace(std::move(fields),RoamingRole::Producer,RoamingLimit::LocalOnly);
+    previewFields = std::move(fields);
+    evaluation.expressions.roaming.emplace(previewFields,RoamingRole::Producer,RoamingLimit::LocalOnly);
+}
+std::size_t ModelPreview::cardStateBytes() const {
+    auto const& bones = geometry->at("minecraft:geometry").at(0).at("bones");
+    return (1u << 20) + bones.size() * 2048 + 16 * controllerDocument->dump().size();
+}
+std::unique_ptr<ModelPreview> ModelPreview::forkForCard() const {
+    return std::unique_ptr<ModelPreview>(new ModelPreview(*this, CardCopy{}));
+}
+ModelPreview::ModelPreview(ModelPreview const& assets, CardCopy)
+    : geometry(assets.geometry), controllerDocument(assets.controllerDocument), previewFields(assets.previewFields),
+      catalogClip(assets.catalogClip), textures(assets.textures), noLighting(assets.noLighting),
+      forceCutout(assets.forceCutout), catalogFixedRotation(assets.catalogFixedRotation),
+      catalogWidthScale(assets.catalogWidthScale), catalogHeightScale(assets.catalogHeightScale),
+      sampler(assets.sampler), controllers(*controllerDocument, ControllerPolicy::SourcePackage) {
+    evaluation.expressions.physics = std::make_shared<MolangPhysics>();
+    evaluation.expressions.roaming.emplace(previewFields, RoamingRole::Producer, RoamingLimit::LocalOnly);
+}
+double ModelPreview::catalogFadeSeconds() const {
+    auto clip = sampler->clipInfo("hover_fadeout");
+    return clip ? clip->length : 0.;
+}
+PreviewMesh ModelPreview::catalogFrame(std::size_t texture, double time, bool tile, double hoverStart,
+                                       double fadeStart, double focusStart) const {
+    auto base = samplePose(tile || catalogClip.empty() ? "idle" : catalogClip, time, texture);
+    PreviewPose pose{base.bones, base.visuals};
+    std::vector<AnimationLayer> layers;
+    auto layer = [&](char const* clip, double start, AnimationLoop loop) {
+        if (start < 0 || !sampler->hasClip(clip)) return;
+        AnimationLayer item{clip, std::max(0., time - start), false, std::string("catalog:") + clip};
+        item.loop = loop;
+        layers.push_back(std::move(item));
+    };
+    if (!tile) {
+        if (hoverStart >= 0) layer("hover", hoverStart, AnimationLoop::Loop);
+        else if (fadeStart >= 0 && time - fadeStart < catalogFadeSeconds())
+            layer("hover_fadeout", fadeStart, AnimationLoop::Once);
+        layer("focus", focusStart, AnimationLoop::Loop);
+    }
+    if (!layers.empty()) {
+        sampler->applyLayers(pose.bones, layers, time, evaluation);
+        pose.visuals = evaluation.expressions.boneVisuals;
+    }
+    return meshInCatalogCard(texture, pose, tile ? 54.f : 52.f, tile ? 82.f : 70.f);
 }
 Json ModelPreview::report() const {return {{"expression_failures",evaluation.expressions.failures},{"diagnostics",evaluation.expressions.diagnostics},{"pose",AnimationSampler::report(lastPose)}};}
 PreviewPoseView ModelPreview::samplePose(std::string const& clip, double time, std::size_t texture,
@@ -352,7 +397,7 @@ GeometryFaces ModelPreview::collect(std::string const& clip, double time, Previe
     GeometryFaces geometryFrame;
     auto& [faces, low, high] = geometryFrame;
     auto const& image=*textures[std::min(texture,textures.size()-1)].uv;
-    auto const& model=geometry.at("minecraft:geometry").at(0);
+    auto const& model=geometry->at("minecraft:geometry").at(0);
     auto frame = live ? PreviewPoseView{live->bones, live->visuals} : samplePose(clip, time, texture);
 
     auto camera = rotate({10.0 - view.pitch, 0, 0}) * rotate({0, 180.0 + view.yaw, 0});
@@ -466,7 +511,7 @@ GeometryFaces ModelPreview::collectLibrary(std::string const& clip, double time,
     root = glm::translate(root, glm::dvec3(0, ui::javaLibraryModelLiftBlocks * ui::javaLibraryModelUnitsPerBlock, 0));
     root = glm::scale(root, glm::dvec3(catalogWidthScale, catalogHeightScale, catalogWidthScale));
     GeometryFaces frame;
-    frame.append(geometry.at("minecraft:geometry").at(0), pose.bones, pose.visuals, root, skin, false, forceCutout, nullptr);
+    frame.append(geometry->at("minecraft:geometry").at(0), pose.bones, pose.visuals, root, skin, false, forceCutout, nullptr);
     return frame;
 }
 
@@ -495,7 +540,7 @@ PreviewMesh ModelPreview::meshInCatalogCard(std::size_t texture, PreviewPose con
 
     root = glm::scale(glm::dmat4(1), glm::dvec3(-1)) * root;
     GeometryFaces geometryFrame;
-    geometryFrame.append(geometry.at("minecraft:geometry").at(0), pose.bones, pose.visuals,
+    geometryFrame.append(geometry->at("minecraft:geometry").at(0), pose.bones, pose.visuals,
         root, *skin, false, forceCutout, nullptr);
     constexpr double pixelsPerUnit = card::pixelsPerBlock / card::modelUnitsPerBlock;
 

@@ -58,7 +58,7 @@ private:
         bool active = false;
         int drag = 0, button = 0;
         float grabX = 0, grabY = 0;
-        float startX = 0, startY = 0, startSize = 0;
+        float startX = 0, startY = 0, startYaw = 50;
         float viewW = 0, viewH = 0;
         float mouseX = -1, mouseY = -1;
     } hud;
@@ -67,7 +67,10 @@ private:
     std::vector<std::pair<std::string, std::size_t>> categories{{"", 0}};
     std::string formButton, formAction, search, previewClip;
 
-    std::string currentPack;
+    std::string currentPack, pendingLink;
+    bool authorizedOnly = false;
+    int loadingDots = -1;
+    std::uint64_t drawnCardVersion = 0;
 
     std::string bindingRoute;
     bool searchFocused = false, favoritesOnly = false;

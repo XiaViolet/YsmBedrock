@@ -172,8 +172,8 @@ inline void flatButton(Context& ctx, UiRect r, std::string const& label, std::st
     ctx.builder.hit(r, id);
 }
 
-inline void iconButton(Context& ctx, UiRect r, std::string const& id, float u, float v) {
-    fill(ctx, r, buttonFill);
+inline void iconButton(Context& ctx, UiRect r, std::string const& id, float u, float v, bool selected = false) {
+    fill(ctx, r, selected ? 0xff1e90ff : buttonFill);
     if (ctx.builder.hovered(r) || ctx.builder.focus == id) hoverBorder1(ctx, r, hoverBorder);
     if (ctx.data.uiIcons) {
         constexpr float sheet = 256.f;

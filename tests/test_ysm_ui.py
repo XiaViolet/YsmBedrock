@@ -556,7 +556,136 @@ class UiTests(unittest.TestCase):
             self.assertIn('Unavailable on Bedrock', {t['text'] for t in clicked['text']})
         frame = self.session([dict(op='open', wheel=True)], **data)[0]
         self.assertIn('Lock: Off', {t['text'] for t in frame['text']})
-        self.assertTrue(any(p.get('image','').endswith('roulette.png') for p in frame['paint']))
+        self.assertFalse(any(p.get('image','').endswith('roulette.png') for p in frame['paint']))
+        self.assertTrue(any(p['color'] == 0xff434242 for p in frame['paint']))
+
+    def test_catalog_frames_hide_alternate_parts_in_real_pixels(self):
+        events = [dict(time=0), dict(time=.25), dict(time=.5, hover=True),
+                  dict(time=.75, hover=True, focus=True), dict(time=1), dict(time=1.15), dict(time=1.4)]
+        def measure(path, tile=False):
+            result = subprocess.check_output([EXE, '--catalog-frames', path,
+                json.dumps(dict(tile=tile, events=events))], encoding='utf-8', timeout=30)
+            return json.loads(result)
+        def cube(name, x):
+            return dict(name=name, cubes=[dict(origin=[x, 4, -2], size=[5, 9, 4], uv=[0, 0])])
+        def make(path, extra, hide=True, fixed=False):
+            bones = [cube('base', -2)] + ([cube('alternate', -13), cube('veil', 9)] if extra else [])
+            geo = {'minecraft:geometry': [dict(description=dict(texture_width=2, texture_height=2), bones=bones)]}
+            manifest = dict(spec=2, properties=dict(preview_animation='portrait', disable_preview_rotation=fixed),
+                files=dict(player=dict(model=dict(main='geo.json', arm='geo.json'),
+                                       animation=dict(main='animation.json'), texture=['skin.png'])))
+            def clip(bones, length=1):
+                return dict(loop=True, animation_length=length, bones=bones)
+            poses = dict(idle=clip({}), portrait=clip(dict(base=dict(position=[1,0,0]))),
+                         hover=clip(dict(base=dict(position=[3,0,0]))),
+                         hover_fadeout=clip(dict(base=dict(position=[5,0,0])), .3),
+                         focus=clip(dict(base=dict(position=[0,4,0]))))
+            if hide:
+                poses['parallel0'] = clip(dict(alternate=dict(scale=0)))
+            with zipfile.ZipFile(path, 'w') as z:
+                for name, doc in [('ysm.json', manifest), ('geo.json', geo), ('animation.json', dict(animations=poses))]:
+                    z.writestr(name, json.dumps(doc))
+                if hide:
+                    z.writestr('functions/@player_init.molang', "ysm.bone_transparency('veil',0);")
+                z.writestr('skin.png', png())
+        with tempfile.TemporaryDirectory() as tmp:
+            reference, mixed, exposed, fixed = [pathlib.Path(tmp) / (s+'.zip') for s in ('ref','mixed','exposed','fixed')]
+            make(reference, False)
+            make(mixed, True)
+            make(exposed, True, False)
+            make(fixed, False, fixed=True)
+            for tile in [False, True]:
+                with self.subTest(tile=tile):
+                    baseline = measure(reference, tile)
+                    hidden = measure(mixed, tile)
+                    self.assertEqual(hidden['version'], 4)
+                    self.assertEqual(hidden, baseline)
+                    frames = hidden['frames']
+                    self.assertTrue(all(f['pixels'] > 0 for f in frames))
+                    self.assertGreater(measure(exposed, tile)['frames'][0]['pixels'], frames[0]['pixels'])
+                    hashes = [f['rgba'] for f in frames]
+                    if tile:
+                        self.assertEqual(len(set(hashes)), 1)
+                    else:
+                        self.assertEqual(hidden['first'], hashes[0])
+                        self.assertEqual(hashes[0], hashes[-1])
+                        self.assertEqual(hashes[4], hashes[5])
+                        self.assertEqual(len({hashes[i] for i in (1,2,3,4)}), 4)
+                        self.assertNotEqual(measure(fixed)['first'], hidden['first'])
+
+    def test_visible_texture_worker_animates_then_releases_page(self):
+        builder = library_tests.ModelLibraryTests()
+        builder.setUp()
+        self.addCleanup(builder.doCleanups)
+        folder = builder.source('worker', folder=True)
+        geo = {'minecraft:geometry':[dict(description=dict(texture_width=2,texture_height=2),
+            bones=[dict(name='root', cubes=[dict(origin=[-2,2,-2],size=[4,12,4],uv=[0,0])])])]}
+        (folder/'main.json').write_text(json.dumps(geo), encoding='utf-8')
+        idle = dict(loop=True,animation_length=1,bones=dict(root=dict(position={'0':[0,0,0],'.5':[8,0,0],'1':[0,0,0]})))
+        (folder/'animation.json').write_text(json.dumps(dict(animations=dict(idle=idle))), encoding='utf-8')
+        result = json.loads(subprocess.check_output([EXE,'--catalog-frames',folder,
+            json.dumps(dict(events=[],live_tiles=True))], encoding='utf-8', timeout=10))
+        self.assertEqual(result['live_hashes'], 2)
+        self.assertTrue(result['paused'])
+
+    def test_catalog_filters_current_preview_and_right_click(self):
+        data = dict(width=920,height=540,paint=True,enabled=True,source='equipped.zip',
+                    settings=dict(favorites=['b.zip']), descriptor=dict(metadata=dict(name='Equipped')),
+                    catalog=[dict(source='a.zip',name='Denied',selectable=False),dict(source='b.zip',name='Granted')])
+        def press(x, y, button=1):
+            return dict(op='mouse', x=x,y=y,button=button,value=1)
+        frames = self.session([dict(op='open'),press(545,165),press(565,165),press(585,165),
+                               press(466,215,2),dict(op='update',browsing=dict(source='b.zip',textures=['Target']))], **data)
+        labels = lambda f: {item['text'] for item in f['text']}
+        self.assertIn('Equipped', labels(frames[0]))
+        self.assertGreater(frames[0]['preview']['w'], 0)
+        self.assertNotIn('使用此模型', labels(frames[0]))
+        reopened, = self.session([dict(op='open')], browse_loading='old-selection.zip', **data)
+        self.assertIn('Equipped', labels(reopened))
+        self.assertGreater(reopened['preview']['w'], 0)
+        on_star = self.session([dict(op='open'),press(490,184,2)], **data)[-1]
+        self.assertEqual((on_star['page'], on_star['clicked_model_source']), (2,'b.zip'))
+        self.assertTrue(all('Denied' not in labels(f) and 'Granted' in labels(f) for f in frames[1:3]))
+        self.assertIn('Denied', labels(frames[3]))
+        self.assertEqual([(c['kind'], c['key']) for c in frames[4]['commands']], [('browse','b.zip')])
+        self.assertEqual(frames[4]['page'], 2)
+        self.assertIn('Target', labels(frames[5]))
+        for frame in frames:
+            gradient = [p for p in frame['paint'] if p['color'] & 0xffffff == 0x101010]
+            self.assertEqual((gradient[0]['color'], gradient[-1]['color']), (0xc0101010, 0xd0101010))
+            self.assertAlmostEqual(gradient[0]['w'],920)
+            self.assertAlmostEqual(gradient[-1]['y'] + gradient[-1]['h'],540)
+
+    def test_custom_link_requires_confirmation_and_escape_cancels(self):
+        url = 'https://example.org/artist'
+        data = dict(width=920,height=540,descriptor=dict(metadata=dict(link={'Artist website':url})))
+        info = self.icon([dict(op='open')], 'info', **data)
+        prompt = self.click(info, 'Artist website', **data)
+        self.assertFalse(self.session(prompt, **data)[-1]['commands'])
+        for cancel in [self.click(prompt, '取消', **data), prompt+[dict(op='key',key=27)]]:
+            frame = self.session(cancel, **data)[-1]
+            self.assertFalse(frame['commands'])
+            self.assertIn('Artist website', {t['text'] for t in frame['text']})
+        frame = self.session(self.click(prompt, '打开链接', **data), **data)[-1]
+        self.assertEqual([(c['kind'],c['key']) for c in frame['commands']], [('link',url)])
+
+    def test_sorted_animation_rows_with_author_description(self):
+        data = dict(width=920,height=540,clips=['zeta','#ignored','alpha','——note'],
+                    language={'gui.yes_steve_model.texture.button.alpha.desc':'Author note'})
+        events = self.icon([dict(op='open')], 'textures', **data)
+        frame = self.session(events+[dict(op='mouse', x=300,y=186)], **data)[-1]
+        labels = [p['text'] for p in frame['text']]
+        self.assertLess(labels.index('alpha'), labels.index('zeta'))
+        self.assertTrue({'#ignored','——note'}.isdisjoint(labels))
+        overlay = [p['text'] for p in frame['text'] if p['text'] in ('Author note','alpha')]
+        self.assertLess(overlay.index('Author note'), len(overlay) - 1)
+        self.assertEqual(overlay[-1], 'alpha')
+
+    def test_java_idle_tooltip_is_available_without_author_translation(self):
+        data = dict(width=920,height=540,clips=['idle'],locale='en_us')
+        events = self.icon([dict(op='open')], 'textures', **data)
+        frame = self.session(events+[dict(op='mouse',x=300,y=186)], **data)[-1]
+        self.assertTrue({'Idle','Played when the player does nothing','idle'} <= {p['text'] for p in frame['text']})
 
     def test_author_avatar_decode_and_fallback(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -690,6 +819,18 @@ class UiTests(unittest.TestCase):
         result = self.session(editing+[press,move,release,resized],**data)
         self.assertEqual({c['key'] for c in result[-3]['commands']},{'hud_x','hud_y'})
         self.assertGreater(result[-1]['hud']['size'],hud['size'])
+        controls = self.session(editing, **data)[-1]['paint']
+        for color, count in [(0x9fffffff, 6), (0xffff0000, 4), (0xff00ff9f, 1), (0xff00009f, 1)]:
+            self.assertGreaterEqual(sum(p['color'] == color for p in controls), count)
+        rotation = [dict(op='mouse',button=2,value=1,x=x,y=y), dict(op='mouse',x=x+36,y=y)]
+        rotated = self.session(editing+rotation, **data)[-1]
+        self.assertEqual([(c['key'], c['value']) for c in rotated['commands']], [('hud_yaw',70)])
+        reset = self.session(editing+rotation+[dict(op='key',key=82,alt=True)], **data)[-1]
+        self.assertEqual({c['key'] for c in reset['commands']}, {'hud_size','hud_x','hud_y','hud_yaw'})
+        toggle = dict(op='mouse',button=1,value=1,x=460,y=525)
+        hidden, shown = self.session(editing+[toggle,toggle], **data)[-2:]
+        self.assertTrue(hidden['hud']['editing'])
+        self.assertEqual([f['commands'][0]['value'] for f in (hidden, shown)], [0,1])
         port = self.session(self.other_settings([dict(op='open')],**data),**data)[-1]
         self.assertFalse(any('纸娃娃' in t['text'] for t in port['text']))
         self.assertTrue(any('TaCZ' in t['text'] for t in port['text']))

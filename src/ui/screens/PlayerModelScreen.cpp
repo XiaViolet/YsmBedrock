@@ -62,14 +62,14 @@ void searchField(ui::Context& ctx) {
 void previewStage(ui::Context& ctx) {
     auto rect = ui::javaPreviewRect(panelX, panelY);
     ctx.preview(rect);
-    if (ctx.scene.preview && ctx.candidate) {
-        if (auto const& bg = ctx.candidate->previewBackground) j::image(ctx, rect, bg, {0, 0, 1, 1});
-        ctx.scene.previewForeground = ctx.candidate->previewForeground;
+    if (ctx.scene.preview && (ctx.candidate || ctx.data.renderer)) {
+        if (auto const& bg = (ctx.candidate ? ctx.candidate->previewBackground : ctx.data.renderer->backdrop())) j::image(ctx, rect, bg, {0, 0, 1, 1});
+        ctx.scene.previewForeground = ctx.candidate ? ctx.candidate->previewForeground : ctx.data.renderer->frontLayer();
     }
 }
 
 void previewName(ui::Context& ctx) {
-    if (!ctx.data.browseLoading.empty() || ctx.modelName.empty()) return;
+    if (ctx.awaitingBrowse || ctx.modelName.empty()) return;
     auto const lines = j::split(ctx.modelName, 125.f, 2);
 
     bool const applyButtonRow = ctx.candidate != nullptr && ctx.data.browseLoading.empty();
@@ -133,22 +133,14 @@ void toolbar(ui::Context& ctx, std::vector<TooltipSpec>& tips) {
                 "setting:show_model_id_first", ctx.data.settings.value("show_model_id_first", false), 200);
     j::flatButton(ctx, {panelX + 340, panelY - 22, 75, 18}, ctx.tr("联机玩家", "Players"), "download");
 
-    std::size_t sortMode = 1;
-    auto readSort = [&](char const* key) {
-        auto it = ctx.data.settings.find(key);
-        return it != ctx.data.settings.end() && it->is_number_integer() ? it->get<int>() : -1;
+    auto category = [&](float x, char const* id, float u, bool selected, char const* zh, char const* en) {
+        UiRect rect{panelX + x, panelY + 5.f, 18.f, 18.f};
+        j::iconButton(ctx, rect, id, u, 0, selected);
+        tip(rect, zh, en);
     };
-    int stored = readSort("hud_catalog_sort");
-    if (stored < 0) stored = readSort("catalog_sort");
-    if (stored >= 0) sortMode = static_cast<std::size_t>(std::clamp(stored, 0, 2));
-    float const sortIconU = sortMode == 0 ? uvPerson : sortMode == 1 ? uvKey : uvGrid;
-    float const sortIconV = sortMode == 0 ? uvPersonRow : sortMode == 1 ? uvKeyRow : uvGridRow;
-    tip({panelX + 288.f, panelY + 5.f, 18.f, 18.f}, "切换排序", "Change sort order");
-    j::iconButton(ctx, {panelX + 288.f, panelY + 5.f, 18.f, 18.f}, "cycle:catalog_sort", sortIconU, sortIconV);
-    UiRect const starFilterRect{panelX + 328.f, panelY + 5.f, 18.f, 18.f};
-    j::iconButton(ctx, starFilterRect, "favorite_filter", ctx.favoritesOnly ? uvStar : uvPerson,
-                  ctx.favoritesOnly ? uvStarRow : uvPersonRow);
-    tip(starFilterRect, "收藏模型", "Star Models");
+    category(288, "favorite_filter", uvPerson, ctx.favoritesOnly, "收藏模型", "Starred models");
+    category(308, "authorized_filter", uvKey, ctx.authorizedOnly, "已授权或免费", "Authorized or free");
+    category(328, "all_filter", uvGrid, !ctx.favoritesOnly && !ctx.authorizedOnly, "全部模型", "All models");
     UiRect const importRect{panelX + 357.f, panelY + 5.f, 18.f, 18.f};
     j::iconButton(ctx, importRect, "import", uvFolder, uvFolderRow);
     tip(importRect, "打开模型文件夹", "Open Model Folder");
@@ -223,8 +215,15 @@ void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot,
     auto const cover = uiCatalogWorker().cover(card.source);
     if (cover) j::imageClipped(ctx, r, r, cover, {0.f, 0.f, 1.f, 1.f});
 
-    auto const art = uiCatalogWorker().art(card.source);
-    if (art) j::imageClipped(ctx, content, r, art, {0.f, 0.f, 1.f, 1.f});
+    auto art = UiCardAnimator::instance().image({card.source});
+    if (!art) art = uiCatalogWorker().art(card.source);
+    if (art) {
+        ctx.scene.cardFrames.push_back({ctx.scene.paint.size(), card.source, 0, {}});
+        j::imageClipped(ctx, content, r, art, {0.f, 0.f, 1.f, 1.f});
+    } else {
+        ctx.scene.loadingCards = true;
+        j::centeredText(ctx, {r.x, r.y + 30, r.w, 10}, UiCardAnimator::dots(), j::textColor);
+    }
 
     auto const foreground = uiCatalogWorker().foreground(card.source);
     if (foreground) j::imageClipped(ctx, r, r, foreground, {0.f, 0.f, 1.f, 1.f});
@@ -234,9 +233,10 @@ void modelCard(ui::Context& ctx, ui_catalog::Card const& card, std::size_t slot,
     cardHover(ctx, r, id, false);
 
     UiRect const star{r.x + r.w - 14.f, r.y, 16.f, 16.f};
-    if (data.uiIcons) j::image(ctx, star, data.uiIcons, {card.starred ? 1.f / 16.f : 0.f, 0.f,
+    if (data.uiIcons && (card.starred || ctx.builder.hovered(r))) j::image(ctx, star, data.uiIcons, {card.starred ? 1.f / 16.f : 0.f, 0.f,
                                                            card.starred ? 1.f / 8.f : 1.f / 16.f, 1.f / 16.f});
-    ctx.builder.hit(r, id);
+    if (row.value("selectable", true)) ctx.builder.hit(r, id);
+    else j::fill(ctx, r, 0x9f222222);
     ctx.builder.hit(star, "favorite:" + card.source);
     if (ctx.builder.hovered(star)) ctx.tooltip(star, ctx.tr("收藏模型", "Star model"));
     else if (ctx.builder.hovered(r)) {
@@ -281,14 +281,25 @@ void cardGrid(ui::Context& ctx, std::vector<ui_catalog::PackEntry> const& packs,
     auto const showId = ctx.data.settings.value("show_model_id_first", false);
     auto const base = ctx.listPage * static_cast<std::size_t>(pageSize);
     std::vector<std::string> visible;
+    std::vector<UiCardAnimator::Card> frames;
     for (std::size_t slot = 0; slot < static_cast<std::size_t>(pageSize); ++slot) {
         auto const index = base + slot;
         if (index < packs.size() || index - packs.size() >= cards.size()) continue;
-        auto const& source = cards[index - packs.size()].source;
-        if (!source.starts_with("server:")) visible.push_back(source);
+        auto const& card = cards[index - packs.size()];
+        if (textField(*card.row, "status") == "invalid" || !card.row->value("selectable", true)) continue;
+        UiCardAnimator::Card request{card.source, 0, {}, ctx.builder.hovered(cardRect(slot)),
+                                     ctx.builder.focus == "select:" + card.source};
+        if (card.source.starts_with("server:")) {
+            request.roomFile = textField(*card.row, "card_path");
+            if (request.roomFile.empty()) continue;
+            request.spec = card.row->value("source_spec", 2u);
+            request.origin = card.row->value("origin_version", -1);
+        } else visible.push_back(card.source);
+        frames.push_back(std::move(request));
     }
 
     uiCatalogWorker().request(visible);
+    uiCatalogWorker().animate(frames, ctx.data.settings.value("preview_quality", 1));
     for (std::size_t slot = 0; slot < static_cast<std::size_t>(pageSize); ++slot) {
         auto const index = base + slot;
         if (index < packs.size()) packCard(ctx, packs[index], slot);
@@ -304,6 +315,10 @@ void YsmUi::buildModelsPage(ui::Context& ctx) {
     previewName(ctx);
     applyModelButton(ctx);
     auto entries = ui_catalog::cards(ctx.data, ctx.search, ctx.favoritesOnly);
+    if (ctx.authorizedOnly)
+        std::erase_if(entries, [](auto const& card) {
+            return !card.row->value("selectable", true) || textField(*card.row, "status") == "invalid";
+        });
     if (!ctx.currentPack.empty())
         std::erase_if(entries, [&](auto const& card) { return !ui_catalog::insidePack(card.source, ctx.currentPack); });
 

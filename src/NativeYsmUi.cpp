@@ -549,7 +549,7 @@ void NativeYsmUi::retireLibraryPreview() {
 void NativeYsmUi::beginFrame(){impl->frames.begin();}
 bool NativeYsmUi::key(IClientInstance& client,int code,bool down,bool control) {
     bool restore=false,consumed=false;
-    {std::scoped_lock lock(impl->mutex);if(!impl->ui.isOpen())return false;
+    {std::scoped_lock lock(impl->mutex);if(!impl->ui.isOpen() && !impl->ui.hudEditing())return false;
         bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
         auto const route = down ? ui::ImeTextCapture::instance().route(code, control) : ui::ime::KeyRoute::None;
@@ -562,7 +562,7 @@ bool NativeYsmUi::key(IClientInstance& client,int code,bool down,bool control) {
         if (route == ui::ime::KeyRoute::Clipboard) text = clipboardText();
         if (route == ui::ime::KeyRoute::RawText) text = rawKeyText(code);
         consumed=impl->ui.key(code,down,control,std::move(text),shift,alt);
-        if(!impl->ui.isOpen())restore=impl->closeUi();
+        if(!impl->ui.isOpen() && !impl->ui.hudEditing())restore=impl->closeUi();
     }restoreMouse(&client,restore);return consumed;
 }
 bool NativeYsmUi::capturingKey() const {
@@ -669,7 +669,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     auto rawDensity=std::min(size.clientScreenSize->x/impl->width,size.clientScreenSize->y/impl->height);
     if(std::isfinite(rawDensity)&&rawDensity>0)impl->textDensity=std::clamp(rawDensity,.5f,12.f);
 
-    if (hudEditing && !impl->portrait) {
+    if (hudEditing && !impl->preview) {
         auto restore=impl->closeUi();
         lock.unlock(); restoreMouse(&client,restore); return;
     }
@@ -708,7 +708,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     }
     UiScene transientScene;
     UiScene const* activeScene=&transientScene;
-    std::vector<UiPaint> hudOverlay;
+
     if (portraitOnly) {
         auto side = std::min(impl->width, impl->height) * (.08f + .30f * impl->portraitSize);
         UiRect portraitRect{(impl->width - side) * impl->portraitX, (impl->height - side) * impl->portraitY, side, side};
@@ -739,7 +739,8 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
             }
 
         auto const& hudScene=impl->ui.draw(impl->width,impl->height);
-        hudOverlay.assign(hudScene.paint.begin(), hudScene.paint.begin() + std::min(hudScene.overlayStart, hudScene.paint.size()));
+        transientScene.paint.assign(hudScene.paint.begin(), hudScene.paint.begin() + std::min(hudScene.overlayStart, hudScene.paint.size()));
+
     }
     if (hudOnly && impl->debugOverlay) {
         auto lines = animation.debugLines();
@@ -774,11 +775,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
         appendUiMesh(scene.cursor,impl->cursorMesh);
         ++impl->frameStats.cursorBuilds;
     }
-    if (hudEditing) {
 
-        appendUiMesh(hudOverlay,impl->cursorMesh);
-        ++impl->frameStats.cursorBuilds;
-    }
     context.saveCurrentClippingRectangle();context.setFullClippingRectangle();
     struct RestoreClip {MinecraftUIRenderContext& context;~RestoreClip(){context.restoreSavedClippingRectangle();}} restoreClip{context};
     ScreenContext& screen=context.mScreenContext;
@@ -853,8 +850,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     }
 
     bool const modelsPage = !hudOnly && impl->ui.currentPage() == YsmUi::Page::Models;
-    auto const renderer = scene.libraryPreview ? impl->candidate
-        : modelsPage ? decltype(impl->preview){} : impl->preview;
+    auto const renderer = scene.libraryPreview ? impl->candidate : impl->preview;
     auto textureIndex = scene.previewTexture.value_or(scene.libraryPreview ? impl->candidateTexture : impl->textureIndex);
     std::string_view previewBackend = "none";
     bool previewDrewThisFrame = false;

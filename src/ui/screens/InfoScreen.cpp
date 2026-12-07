@@ -94,6 +94,10 @@ void authorCards(ui::Context& ctx) {
         else emptyTile(ctx, card);
     }
 
+    for (int i = 0; i < 2; ++i) {
+        UiRect rect{ox + (i ? 400 : 2), oy + 25, 18, 100};
+        if (ctx.builder.hovered(rect)) ctx.tooltip(rect, i ? ctx.tr("下一页", "Next page") : ctx.tr("上一页", "Previous page"));
+    }
     rw::flatButton(ctx, {ox + 2, oy + 25, 18, 100}, "<", "prev");
     rw::flatButton(ctx, {ox + 25 + 375, oy + 25, 18, 100}, ">", "next");
 }
@@ -117,16 +121,15 @@ void linkButtons(ui::Context& ctx) {
     auto links = ctx.metadata.value("link", Json::object());
     if (!links.is_object()) links = Json::object();
     float y = oy + 150;
-    char const* keys[2] = {"home", "donate"};
-    char const* zh[2] = {"主页", "赞助"};
-    char const* en[2] = {"Home Page", "Donate"};
-    for (std::size_t n = 0; n < 2; ++n) {
-        auto found = links.find(keys[n]);
-        if (found == links.end() || !found->is_string()) continue;
-        auto const& url = found->get_ref<std::string const&>();
-        if (url.find_first_not_of(" \t\r\n") == std::string::npos) continue;
-        rw::flatButton(ctx, {ox + 310, y, 85, 20}, ctx.tr(zh[n], en[n]), "link:" + url);
+    int count = 0;
+    for (auto const& [key, value] : links.items()) {
+        if (!value.is_string()) continue;
+        auto const& url = value.get_ref<std::string const&>();
+        if (!url.starts_with("https://") && !url.starts_with("http://")) continue;
+        auto label = key == "home" ? ctx.tr("主页", "Home Page") : key == "donate" ? ctx.tr("赞助", "Donate") : key;
+        rw::flatButton(ctx, {ox + 310, y, 85, 20}, label, "link:" + url);
         y += 25;
+        if (++count == 2) break;
     }
     rw::flatButton(ctx, {ox + 310, y, 85, 20}, ctx.tr("返回", "Return"), "back");
 }
@@ -134,6 +137,17 @@ void linkButtons(ui::Context& ctx) {
 
 void YsmUi::buildInfoPage(ui::Context& ctx) {
 
+    if (!pendingLink.empty()) {
+        rw::rawBox(ctx.painter, {ox + 55, oy + 65, 310, 104}, 0xff323232);
+        rw::javaCentered(ctx.painter, ox + 210, oy + 76, 296, ctx.tr("打开外部链接？", "Open external link?"), rw::textWhite);
+        float y = oy + 95;
+        for (auto const& line : ui::splitJavaLines(pendingLink, 290, 3)) {
+            rw::javaCentered(ctx.painter, ox + 210, y, 292, line, rw::textCream); y += 10;
+        }
+        rw::flatButton(ctx, {ox + 94, oy + 138, 110, 20}, ctx.tr("打开链接", "Open link"), "confirm_link");
+        rw::flatButton(ctx, {ox + 216, oy + 138, 110, 20}, ctx.tr("取消", "Cancel"), "cancel_link");
+        return;
+    }
     tipsPanel(ctx);
     authorCards(ctx);
     linkButtons(ctx);

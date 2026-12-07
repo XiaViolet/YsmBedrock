@@ -386,8 +386,22 @@ SharedModelCatalog NativeModelRelay::modelChoices() const {
 Json NativeModelRelay::catalogRows() const {
     Json result = Json::array();
     if (impl->session.empty() || impl->left.load()) return result;
-    for (auto const& [key, asset] : impl->latest.assets) if (asset.selectable)
-        result.push_back({{"source", "server:" + key}, {"name", asset.title}, {"author", gameText("服务器", "Server")}, {"kind", "server"}, {"status", impl->native && impl->view && !impl->view->ready.contains(key) ? "downloading":"unloaded"}});
+    for (auto const& [key, asset] : impl->latest.assets) if (asset.selectable) {
+        Json row{{"source", "server:" + key}, {"name", asset.title}, {"author", gameText("服务器", "Server")},
+                 {"kind", "server"}, {"status", "unloaded"}};
+        if (impl->native && impl->view) {
+            auto ready = impl->view->ready.find(key);
+            if (ready == impl->view->ready.end()) row["status"] = "downloading";
+            else {
+                // The catalog can borrow a verified local archive without triggering a download from the render loop.
+                auto path = ready->second.u8string();
+                row["card_path"] = std::string(path.begin(), path.end());
+                row["source_spec"] = asset.sourceSpec;
+                if (asset.originVersion) row["origin_version"] = *asset.originVersion;
+            }
+        }
+        result.push_back(std::move(row));
+    }
     return result;
 }
 bool NativeModelRelay::canSelect(std::string const& source) const {

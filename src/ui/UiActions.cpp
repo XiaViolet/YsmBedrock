@@ -43,6 +43,7 @@ void YsmUi::chooseWheel(std::size_t slot) {
     command("extra",e.key);close();
 }
 void YsmUi::back() {
+    if (!pendingLink.empty()) { pendingLink.clear(); focusId.clear(); sceneDirty = true; return; }
     ui::ImeTextCapture::instance().setActive(false);
     searchFocused=false;hits.clear(); ranges.clear(); dragging.reset(); focusId.clear();
     previewArea.reset(); previewDrag.reset(); bindingRoute.clear();
@@ -133,11 +134,11 @@ void YsmUi::activate(std::string const& id) {
         data.settings[key]=value;command("setting",key,value);return;
     }
     if(id=="roulette"){page=Page::Roulette;return;}
-    if(id=="favorite_filter"){
-
-        auto& favorites=data.settings["favorites"];
-        if(!favorites.is_array())favorites=Json::array();
-        favoritesOnly=!favoritesOnly;listPage=0;focusId.clear();sceneDirty=true;return;
+    if (id == "favorite_filter" || id == "authorized_filter" || id == "all_filter") {
+        favoritesOnly = id == "favorite_filter";
+        authorizedOnly = id == "authorized_filter";
+        currentPack.clear(); listPage = 0; focusId.clear(); sceneDirty = true;
+        return;
     }
 
     if(id=="cycle:catalog_sort"){
@@ -317,7 +318,13 @@ void YsmUi::activate(std::string const& id) {
     }
     if(id=="radio_prev"||id=="radio_next"){if(id=="radio_next")++radioPage;else if(radioPage)--radioPage;return;}
     if(id=="volume_down"||id=="volume_up"){command("setting","sound_volume",std::clamp(data.settings.value("sound_volume",100)+(id=="volume_up"?10:-10),0,100));return;}
-    if(id.starts_with("link:")){command("link",id.substr(5));return;}
+    if (id.starts_with("link:") && page == Page::Info) {
+        pendingLink = id.substr(5); focusId.clear(); hits.clear(); sceneDirty = true; return;
+    }
+    if (id == "confirm_link" || id == "cancel_link") {
+        if (id == "confirm_link" && !pendingLink.empty()) command("link", pendingLink);
+        pendingLink.clear(); focusId.clear(); hits.clear(); sceneDirty = true; return;
+    }
     if(id.starts_with("value:")) {
         auto spec=id.substr(6);auto sep=spec.rfind(':');auto route=spec.substr(0,sep);auto direction=spec.substr(sep+1);
         auto const& defs=buttons(data.descriptor);auto slash=route.rfind('/');

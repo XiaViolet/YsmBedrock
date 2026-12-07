@@ -14,6 +14,21 @@ using namespace ui::actions;
 
 bool YsmUi::key(int key,bool down,bool control,std::string text,bool shift,bool alt) {
     sceneDirty = true;
+    if (hud.active && down) {
+        if (key == VK_ESCAPE) { hud.active = false; hud.drag = 0; return true; }
+        if (alt && key == 'R') {
+            hud.drag = 0;
+            // Persist in Bedrock's percentage coordinates; Java resets the origin to (10, 10) and yaw to 5 degrees.
+            auto reset = [&](char const* name, int value) { data.settings[name] = value; command("setting", name, value); };
+            float shortSide = std::max(1.f, std::min(hud.viewW, hud.viewH));
+            reset("hud_size", std::clamp(static_cast<int>(std::lround((80.f / shortSide - .08f) / .30f * 100)), 10, 100));
+            auto rect = hudRect(hud.viewW, hud.viewH);
+            reset("hud_x", std::clamp(static_cast<int>(std::lround(1000.f / std::max(1.f, hud.viewW - rect.w))), 0, 100));
+            reset("hud_y", std::clamp(static_cast<int>(std::lround(1000.f / std::max(1.f, hud.viewH - rect.h))), 0, 100));
+            reset("hud_yaw", 51);
+            return true;
+        }
+    }
     if(!isOpen())return false;
     if (!down) return false;
 
@@ -163,6 +178,13 @@ bool YsmUi::mouse(int button,int value,float x,float y) {
         }
         for (auto hit = hits.rbegin(); hit != hits.rend(); ++hit) {
             if (!hit->rect.contains(x, y)) continue;
+            // The star owns left clicks. Right clicks anywhere on the card belong to the model below it.
+            if (button == kMouseRight && page == Page::Models && hit->id.starts_with("favorite:")) continue;
+            if (button == kMouseRight && page == Page::Models && hit->id.starts_with("select:")) {
+                activate(hit->id);
+                activate("textures");
+                return true;
+            }
             if (button == kMouseLeft) { focusId = hit->id; activate(hit->id); }
             return true;
         }

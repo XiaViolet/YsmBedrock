@@ -121,11 +121,11 @@ bool Mod::enable() {
                 }
 
                 if (action == KeyAction::ModelMenu && !ui.capturingKey()) { ui.toggle(*client, false); event.cancel(); return; }
-                if (ui.key(*client, event.keyCode(), event.isDown(), (input.keys.modifiers() & 2u) != 0)) {
-                    if (!ui.isOpen()) input.keys.reset();
-                    event.cancel();
-                    return;
-                }
+            }
+            if (ui.key(*client, event.keyCode(), event.isDown(), (input.keys.modifiers() & 2u) != 0)) {
+                if (!ui.isOpen()) input.keys.reset();
+                event.cancel();
+                return;
             }
             if (action != KeyAction::None && client->getLocalPlayer() && client->getTopScreenName() == "hud_screen") {
                 ui.toggle(*client, action == KeyAction::Roulette);
