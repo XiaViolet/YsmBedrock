@@ -76,7 +76,7 @@ class HandAnimationController {
     bool authoredHandLoop = true;
     bool nativeSpearPose = false;
     bool taczWasReloading = false;
-    int previousGunCooldown = 0;
+    int previousGunCooldown = 0, previousGunMeleeCooldown = 0;
     bool hasGunClips = false;
     bool authoredGunPose = false;
     std::string select(std::string const& prefix, HandItem const& item, bool holding) const;

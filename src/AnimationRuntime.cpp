@@ -871,7 +871,14 @@ public:
                     player->getStatusFlag(ActorFlags::BlockedUsingShield) || player->getStatusFlag(ActorFlags::BlockedUsingDamagedShield),
                     player->mBlockedUsingShieldTimeStamp, player->mBlockedUsingDamagedShieldTimeStamp);
                 if (data->remote && hands.items[0].taczGun && tacz::clipsEnabled()) {
-                    if (auto gun = data->gunObserver.sample(hands.items[0].taczGunId, now)) hands.gun = std::move(gun);
+                    if (auto gun = data->gunObserver.sample(hands.items[0].taczGunId, now)) {
+                        if (hands.gun) {
+                            // The room snapshot carries aim, fire and reload. Keep native-only cooldowns.
+                            gun->meleeCooldownMs = hands.gun->meleeCooldownMs;
+                            gun->drawCooldownMs = hands.gun->drawCooldownMs;
+                        }
+                        hands.gun = std::move(gun);
+                    }
                 }
                 data->handInput = std::move(hands);
                 data->logicalTime = parallelTime;
@@ -1176,8 +1183,11 @@ public:
                 "ysm.ground_speed2", "ysm.input_horizontal", "ysm.input_vertical", "ysm.has_mainhand", "ysm.has_offhand",
                 "ysm.has_helmet", "ysm.has_elytra", "ysm.armor_value", "ysm.in_shield_block_cooldown", "ctrl.playing_extra_animation",
                 "query.player_level", "query.distance_from_camera", "query.item_in_use_duration", "ysm.hit_target_id", "ysm.hit_target_type",
+                "ctrl.tac_hold_gun", "ctrl.tac_is_aim", "ctrl.tac_is_fire", "ctrl.tac_is_reload", "ctrl.tac_is_melee", "ctrl.tac_is_draw",
                 "query.is_riding", "query.is_in_water_or_rain"})
                 entityQueries[key] = data->evaluation.expressions.read(key).number();
+            for (auto const* key : {"ctrl.tac_gun_id", "ctrl.tac_gun_type"})
+                entityQueries[key] = data->evaluation.expressions.read(key).string();
             auto frameAlpha = params.mBaseActorRenderContext ? params.mBaseActorRenderContext->mFrameAlpha : 0.0f;
             auto nativeAngles = Json{{"entity", {player->getRotation().x, player->getRotation().y}},
                 {"body_yaw", player->getInterpolatedBodyRot(frameAlpha)},

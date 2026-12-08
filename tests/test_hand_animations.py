@@ -60,6 +60,32 @@ class HandAnimationTests(unittest.TestCase):
                                 [('tac:hold:fire:rifle', False)], [], [('tac:hold:fire:rifle', True)], []])
         self.assertEqual(output[-1]['variables']['variable.finished_recoil'], 1)
 
+    def test_tacz_melee_preempts_fire_and_restarts_on_cooldown_edges(self):
+        item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
+        clips = {name: {'animation_length': .45} for name in
+                 ['tac:reload:rifle', 'tac:melee:rifle', 'tac:fire:rifle', 'tac:melee:pistol', 'tac:melee:rpg']}
+        samples = [
+            (.0, True, 'sniper', dict(fire_cooldown_ms=90, melee_cooldown_ms=200, reloading=True)),
+            (.1, True, 'sniper', dict(fire_cooldown_ms=50, melee_cooldown_ms=100)),
+            (.2, True, 'sniper', dict(fire_cooldown_ms=70, melee_cooldown_ms=50)),
+            (.3, True, 'sniper', dict(melee_cooldown_ms=200)),
+            (.4, False, 'sniper', dict(melee_cooldown_ms=200)),
+            (.5, True, 'sniper', dict(melee_cooldown_ms=50)),
+            (.1, True, 'sniper', dict(melee_cooldown_ms=50)),
+            (.2, True, 'pistol', dict(melee_cooldown_ms=200)),
+            (.3, True, 'rpg', dict(melee_cooldown_ms=200)),
+            (.4, True, 'rifle', dict(shot_pulse=True)),
+        ]
+        frames = [dict(time=time, enabled=enabled, items=[dict(item, identity=kind)],
+                       tacz_state=dict(type=kind, **state)) for time, enabled, kind, state in samples]
+        rows = self.run_frames(clips, frames)
+        self.assertEqual([[(layer['name'], layer['restart']) for layer in row['layers']
+                           if layer['owner'] == 'hand.fire'] for row in rows], [
+            [('tac:reload:rifle', True)], [('tac:melee:rifle', True)], [('tac:melee:rifle', False)],
+            [('tac:melee:rifle', True)], [], [('tac:melee:rifle', True)], [('tac:melee:rifle', True)],
+            [('tac:melee:pistol', True)], [('tac:melee:rpg', True)], [('tac:fire:rifle', True)],
+        ])
+
     def test_tacz_events_do_not_trigger_vanilla_use_at_rest_or_during_sleep(self):
         item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True}
         clips = {name: {} for name in ['tac:hold:rifle', 'tac:fire:rifle', 'tac:reload:rifle',

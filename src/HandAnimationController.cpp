@@ -125,7 +125,8 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
 
     if (lastTime >= 0 && time < lastTime) {
         holds = {}; use = {}; swing = {}; fire = {}; previousSwingHand = -1; swingOwner = -1;
-        taczWasReloading = false; previousGunCooldown = 0;
+        taczWasReloading = false;
+        previousGunCooldown = previousGunMeleeCooldown = 0;
     }
     double delta = lastTime < 0 || time < lastTime ? 0 : time - lastTime;
     lastTime = time;
@@ -133,7 +134,8 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
     authoredGunPose = false;
     if (!input.enabled) {
         holds = {}; use = {}; swing = {}; fire = {}; previousSwingHand = -1; swingOwner = -1;
-        taczWasReloading = false; previousGunCooldown = 0;
+        taczWasReloading = false;
+        previousGunCooldown = previousGunMeleeCooldown = 0;
         return {};
     }
     auto identity = [](HandItem const& item) { return item.identity.empty() ? item.id : item.identity; };
@@ -155,10 +157,11 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
     auto reaction = gunActive && input.usingHand != 1 ? firstGunClip(tacz::useClips(*input.gun, input.crawl)) : std::string{};
     bool reloading = gunActive && input.gun->reloading;
     int cooldown = gunActive ? input.gun->fireCooldownMs : 0;
+    int meleeCooldown = gunActive ? input.gun->meleeCooldownMs : 0;
     if (!reaction.empty()) {
-
         bool restart = reloading ? (!taczWasReloading || input.gun->reloadPulse)
-                                 : (input.gun->shotPulse || cooldown > previousGunCooldown);
+            : meleeCooldown > 0 ? meleeCooldown > previousGunMeleeCooldown
+            : input.gun->shotPulse || cooldown > previousGunCooldown;
         choose(fire, std::move(reaction), identity(input.items[0]), restart);
     } else if (!fire.name.empty()) {
 
@@ -180,6 +183,7 @@ std::vector<AnimationLayer> HandAnimationController::update(double time, HandInp
     } else choose(use, "", "");
     taczWasReloading = reloading;
     previousGunCooldown = cooldown;
+    previousGunMeleeCooldown = meleeCooldown;
 
     if (swingOwner >= 0 && swing.identity != std::to_string(swingOwner) + ":" + identity(input.items[swingOwner])) {
         choose(swing, "", "");

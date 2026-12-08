@@ -6,6 +6,15 @@
 
 namespace ysm {
 
+static thread_local ItemStack const* suppressedNativeItem = nullptr;
+
+LL_TYPE_INSTANCE_HOOK(SuppressHiddenItemHook, ll::memory::HookPriority::Lowest, ItemInHandRenderer,
+    &ItemInHandRenderer::renderItem, void, BaseActorRenderContext& context, Actor& actor, ItemStack const& item,
+    bool fromJson, ItemContextFlags flags, bool asIs, bool mainHand) {
+    if (mainHand && &item == suppressedNativeItem) return;
+    origin(context, actor, item, fromJson, flags, asIs, mainHand);
+}
+
 LL_TYPE_INSTANCE_HOOK(OrdinaryItemHook, ll::memory::HookPriority::Highest, ItemInHandRenderer,
     &ItemInHandRenderer::renderItem, void, BaseActorRenderContext& context, Actor& actor, ItemStack const& item,
     bool fromJson, ItemContextFlags flags, bool asIs, bool mainHand) {
@@ -21,9 +30,23 @@ LL_TYPE_INSTANCE_HOOK(OrdinaryItemHook, ll::memory::HookPriority::Highest, ItemI
         return draw();
     }
     if (!ui && !(bits & static_cast<unsigned>(ItemContextFlags::WorldPass))) return draw();
+    // TaCZ places world offhand guns on the body independently of the left wrist.
+    if (!ui && !mainHand && tacz::rendersGunItem(item)) return draw();
     auto slot = mainHand ? AttachableSlotIndex::CarriedItem : AttachableSlotIndex::OffhandItem;
     auto mask = mod.handDrawMask(actor, slot, ui);
-    if (!mask) return;
+    if (!mask) {
+        if (!ui && mainHand && actor.isPlayer() && tacz::support() != tacz::Support::Missing) {
+            // TaCZ reads the other hotbar slots from the player. Pass an empty hand so
+            // its normal-priority hook can draw those guns without drawing the hidden item.
+            auto const& empty = ItemStack::EMPTY_ITEM();
+            struct Restore {
+                ItemStack const* previous;
+                ~Restore() { suppressedNativeItem = previous; }
+            } guard{std::exchange(suppressedNativeItem, &empty)};
+            origin(context, actor, empty, fromJson, flags, asIs, mainHand);
+        }
+        return;
+    }
     auto* frame = ActorDrawScope::frame;
     bool scoped = frame && frame->data.mActor == &actor;
     auto& component = scoped ? static_cast<AnimationComponent&>(frame->data.mAnimationComponent) : actor.getAnimationComponent();
@@ -128,7 +151,7 @@ LL_TYPE_INSTANCE_HOOK(NativeEquipmentSetupHook, ll::memory::HookPriority::Normal
         [&]{ origin(item, slot, params, actor, firstPerson, runParentSetup); });
 }
 
-using HandHooks = ll::memory::HookRegistrar<OrdinaryItemHook, OrdinaryTransformHook, FirstPersonHook>;
+using HandHooks = ll::memory::HookRegistrar<OrdinaryItemHook, SuppressHiddenItemHook, OrdinaryTransformHook, FirstPersonHook>;
 static std::unique_ptr<HandHooks> handHooks;
 static bool usesNativeEquipmentSetup = false;
 static std::unique_ptr<ll::memory::HookRegistrar<SetupAttachableHook>> legacyEquipmentSetup;

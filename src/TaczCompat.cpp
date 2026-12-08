@@ -32,6 +32,8 @@ constexpr char const* stateExports[] = {
     "?getSynAimingProgress@IGunOperator@entity@api@tacz@@QEBAMXZ",
     "?getSynReloadState@IGunOperator@entity@api@tacz@@QEBA?AVReloadState@234@XZ",
     "?getSynShootCoolDown@IGunOperator@entity@api@tacz@@QEBA_JXZ",
+    "?getSynMeleeCoolDown@IGunOperator@entity@api@tacz@@QEBA_JXZ",
+    "?getSynDrawCoolDown@IGunOperator@entity@api@tacz@@QEBA_JXZ",
     "?getClientAimingProgress@IClientPlayerGunOperator@gameplay@client@api@tacz@@QEBAMM@Z",
     "?getClientReloadState@IClientPlayerGunOperator@gameplay@client@api@tacz@@QEBA?AVReloadState@entity@45@XZ",
     "?getClientShootCoolDown@IClientPlayerGunOperator@gameplay@client@api@tacz@@QEBA_JXZ",
@@ -81,24 +83,27 @@ __declspec(noinline) void readSdkState(HandInput& input, std::string id, Actor c
 
     auto client = ll::service::getClientInstance();
     auto* localPlayer = client ? client->getLocalPlayer() : nullptr;
-    float aim = 0.f;
-    bool reloading = false;
-    int64_t cooldown = 0;
+    auto synced = api::entity::IGunOperator::fromLivingEntity(const_cast<Actor&>(actor));
+    auto cooldown = synced.getSynShootCoolDown();
+    float aim;
+    bool reloading;
     if (localPlayer && static_cast<Actor const*>(localPlayer) == &actor) {
-        auto op = api::client::gameplay::IClientPlayerGunOperator::fromLocalPlayer(*localPlayer);
-        aim = op.getClientAimingProgress(frameAlpha);
-        reloading = op.getClientReloadState().isReloading();
-        cooldown = op.getClientShootCoolDown();
-        input.taczCrawling = op.isCrawl();
+        auto local = api::client::gameplay::IClientPlayerGunOperator::fromLocalPlayer(*localPlayer);
+        aim = local.getClientAimingProgress(frameAlpha);
+        reloading = local.getClientReloadState().isReloading();
+        cooldown = std::max(cooldown, local.getClientShootCoolDown());
+        input.taczCrawling = local.isCrawl();
     } else {
-        auto op = api::entity::IGunOperator::fromLivingEntity(const_cast<Actor&>(actor));
-        aim = op.getSynAimingProgress();
-        reloading = op.getSynReloadState().isReloading();
-        cooldown = op.getSynShootCoolDown();
+        aim = synced.getSynAimingProgress();
+        reloading = synced.getSynReloadState().isReloading();
     }
+    auto cooldownMs = [](int64_t value) {
+        return static_cast<int>(std::clamp<int64_t>(value, 0, std::numeric_limits<int>::max()));
+    };
     input.gun = GunState{std::move(type), std::move(id),
-        std::isfinite(aim) ? std::clamp(aim, 0.f, 1.f) : 0.f, reloading,
-        static_cast<int>(std::clamp<int64_t>(cooldown, 0, std::numeric_limits<int>::max()))};
+        std::isfinite(aim) ? std::clamp(aim, 0.f, 1.f) : 0.f, reloading, cooldownMs(cooldown)};
+    input.gun->meleeCooldownMs = cooldownMs(synced.getSynMeleeCoolDown());
+    input.gun->drawCooldownMs = cooldownMs(synced.getSynDrawCoolDown());
 }
 
 std::optional<std::string> gunId(ItemStack const& item) {
