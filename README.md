@@ -15,7 +15,7 @@ YsmBedrock is an unofficial Windows client port of [Yes Steve Model](https://git
 ### Requirements
 
 - Windows x64 and Minecraft Bedrock Edition **1.26.60.05**.
-- The **0.29.49** packages listed below require LeviLamina Client **26.60.13**. [Get LeviLamina Client](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
+- The **0.29.51** packages listed below require LeviLamina Client **26.60.13**. [Get LeviLamina Client](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
 
 ### Features
 
@@ -27,15 +27,15 @@ YsmBedrock is an unofficial Windows client port of [Yes Steve Model](https://git
 
 ### Installation and usage
 
-Version **0.29.47** improves performance with complex models and maps YSM arms to supported add-ons that use the player skin. It also fixes Elaina's low-resolution texture in 初浔计划 and imports models such as Firefly that redefine an animation controller in a later file. [0.29.47 release notes (Chinese)](docs/0.29.47.md)
+Version **0.29.47** improved complex-model performance and arm compatibility with add-ons that use the player skin. It fixed texture display in some scenes and model import when animation-controller names were repeated. [0.29.47 release notes](https://github.com/XiaViolet/YsmBedrock/releases/tag/v0.29.47)
 
 1. Install LeviLamina Client in the matching Minecraft instance, then exit the game before importing the mod.
 2. In your launcher's **Mod Management → LeviLamina → Import Mod**, select the matching file. Published packages are available on the [releases page](https://github.com/XiaViolet/YsmBedrock/releases).
 
    | Launcher | Package |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.49.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.49-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.51.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.51-BedrockBoot.zip` |
 
 3. Enter a world, press `Alt+Y` to open the model library, and select **Equip Model** after choosing a model.
 4. Press `Z` to open the emote wheel.
@@ -80,7 +80,7 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 ### 环境要求
 
 - Windows x64 和 Minecraft 基岩版 **1.26.60.05**。
-- 下表中的 **0.29.49** 安装包需要 LeviLamina 客户端 **26.60.13**。[获取 LeviLamina 客户端](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
+- 下表中的 **0.29.51** 安装包需要 LeviLamina 客户端 **26.60.13**。[获取 LeviLamina 客户端](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
 
 ### 主要功能
 
@@ -92,15 +92,15 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 
 ### 安装与使用
 
-**0.29.47** 优化了复杂模型的运行性能，并支持把 YSM 手臂映射到使用玩家皮肤的附加包。本版还修复了《初浔计划》中伊蕾娜的贴图失真，以及流萤等模型因动画控制器重名而导入失败的问题。[0.29.47 更新说明](docs/0.29.47.md)
+**0.29.47** 优化了复杂模型的运行性能，改善了使用玩家皮肤的附加包与手臂的适配，并修复部分贴图显示异常及同名动画控制器导致的导入问题。[0.29.47 更新说明](https://github.com/XiaViolet/YsmBedrock/releases/tag/v0.29.47)
 
 1. 在对应的 Minecraft 实例中安装 LeviLamina 客户端版，退出游戏后再导入模组。
 2. 在启动器的「模组管理 → LeviLamina → 导入模组」选择对应文件。已发布的安装包可在[发布页](https://github.com/XiaViolet/YsmBedrock/releases)获取。
 
    | 启动器 | 安装包 |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.49.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.49-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.51.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.51-BedrockBoot.zip` |
 
 3. 进入世界后按 `Alt+Y` 打开模型库，选中模型后点「穿戴此模型」。
 4. 按 `Z` 打开动作转盘。
@@ -138,10 +138,17 @@ TaCZ 的枪械改装默认也用 `Z`。如果两个菜单一起打开，可以�
 
 ### 0.29.49
 
-Alice’s bow and trident impacts now show the dark core inside the glowing rim. Blocking a hit with a shield triggers the model’s shield reaction.
+Fixed bow and trident impact effects and restored the reaction animation after a successful shield block.
 
-临战爱丽丝的弓箭和三叉戟命中后能看到光环内的暗色核心。用盾牌成功挡住攻击时，会播放模型的「盾击」动作。
+修复弓箭和三叉戟命中特效，以及成功格挡时未播放对应动作的问题。
 
 ### 0.29.48
 LeviMC auto-install requires LeviLamina Client 26.60.10 or newer. This is an installation rule, not a guarantee for untested game or loader versions. Game binaries are unchanged from 0.29.47; runtime testing was on Minecraft 1.26.60.05 with LeviLamina Client 26.60.12.
 LeviMC 官网自动安装要求 LeviLamina Client 26.60.10 或更高。此规则不代表未来版本均已实测。游戏二进制与 0.29.47 相同；实机测试基线是基岩版 1.26.60.05、LeviLamina Client 26.60.12。
+
+
+### 0.29.51
+
+Restores the Marketplace install package based on 0.29.49. The mod binaries are unchanged from 0.29.49; the 0.29.50 development release is separate.
+
+以 0.29.49 为基础，恢复官网一键安装包。模组二进制与 0.29.49 相同，0.29.50 开发版独立保留。
