@@ -608,13 +608,13 @@ static ysm::HandInput handInput(ysm::Json const& frame) {
     state.sleeping = frame.value("sleeping", false);
     state.enabled = frame.value("enabled", true);
     state.sprinting = frame.value("sprinting", false);
-    if (frame.value("climbing", false))
-        state.crawl = frame.value("moving", false) ? ysm::tacz::CrawlPose::Moving : ysm::tacz::CrawlPose::Still;
     if (frame.contains("tacz_state")) {
         auto const& gun = frame.at("tacz_state");
         state.gun = ysm::tacz::GunState{gun.value("type", ""), gun.value("gun_id", ""),
             gun.value("aim", 0.f), gun.value("reloading", false), gun.value("fire_cooldown_ms", 0)};
     }
+    state.taczCrawling = frame.value("tacz_crawling", false);
+    state.sampleCrawlPose(frame.value("climbing", false), frame.value("moving", false));
     if (frame.value("native_bedrock", false)) {
         for (auto& item : state.items) ysm::adaptBedrockHandItem(item);
         for (auto& [slot, item] : state.armor) ysm::adaptBedrockHandItem(item);

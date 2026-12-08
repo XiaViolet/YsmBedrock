@@ -1,7 +1,8 @@
-param([Parameter(Mandatory=$true)][string]$ArtifactDirectory, [string]$PackageName)
+param([Parameter(Mandatory=$true)][string]$ArtifactDirectory, [string]$PackageName, [string]$ReleaseDirectory)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repo=Split-Path $PSScriptRoot -Parent
+if (!$ReleaseDirectory) { $ReleaseDirectory = Join-Path $repo 'build/windows/x64/release' }
 $version=(Get-Content -LiteralPath "$repo/manifest.json" -Raw -Encoding utf8 | ConvertFrom-Json).version
 $artifactRoot=(Resolve-Path -LiteralPath $ArtifactDirectory).Path
 if (!$PackageName) {
@@ -36,6 +37,35 @@ function Check-Model([string]$path,[string]$entryName,[string]$expected){
         Check ($digest -eq $expected) "Official model changed: $entryName"
     } finally {$outer.Dispose()}
 }
+function Check-TaczManifest([string]$path, [string]$prefix, [string]$dllHash) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($path)
+    try {
+        $manifestEntry = $archive.GetEntry($prefix + 'manifest.json')
+        Check ($null -ne $manifestEntry) "Missing TaCZ manifest in $path"
+        $reader = [IO.StreamReader]::new($manifestEntry.Open())
+        try { $info = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        $dependencies = $info.optionalDependencies
+        Check ($dependencies -is [array] -and $dependencies.Count -eq 1 -and
+            $dependencies[0].name -ceq 'tacz') "Invalid optionalDependencies array in $path"
+        Check (!($info.dependencies | Where-Object { $_.name -eq 'tacz' })) "TaCZ is a required dependency in $path"
+        if ($dllHash) {
+            $entry = $archive.GetEntry($prefix + 'YsmBedrock.dll')
+            Check ($null -ne $entry) "Missing release DLL in $path"
+            $stream = $entry.Open()
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $digest = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+            finally { $stream.Dispose(); $sha.Dispose() }
+            Check ($digest -ceq $dllHash) "Packaged YsmBedrock.dll differs from the release build in $path"
+        }
+    } finally { $archive.Dispose() }
+}
+$releaseDll = Join-Path $ReleaseDirectory 'YsmBedrock.dll'
+$dllHash = (Get-FileHash -LiteralPath $releaseDll).Hash
+Check-TaczManifest "$base.mcmod" '' $dllHash
+Check-TaczManifest "$base-BedrockBoot.zip" 'YsmBedrock/' $dllHash
+Check-TaczManifest "$base-source.zip" '' ''
+Check-TaczManifest "$base-preview.zip" "$PackageName-preview/mods/YsmBedrock/" $dllHash
+Check-TaczManifest "$base-preview.zip" "$PackageName-preview/source/" ''
 $mod=@(Entries "$base.mcmod")
 Check ('YsmAttachableProbe.dll' -cnotin $mod) 'In-game SDK probe was bundled as a player dependency'
 $bootArchive="$base-BedrockBoot.zip"
@@ -44,6 +74,7 @@ Check ($bootEntries.Count -eq $mod.Count) 'BedrockBoot payload size differs from
 foreach($name in $mod){Check ("YsmBedrock/$name" -cin $bootEntries) "Missing BedrockBoot entry $name"}
 $src=@(Entries "$base-source.zip")
 $engineering=@(Entries "$base-preview.zip")
+Check (!(($mod + $bootEntries + $src + $engineering) -match '(?i)(^|/)tacz\.(dll|lib)$|TACZ-Bedrock-sdk[^/]*\.zip$')) 'A TaCZ binary or SDK archive was bundled'
 foreach($file in @('manifest.json','YsmBedrock.dll','YsmLegacyV3.dll','THIRD_PARTY_NOTICES.md','licenses/YSM-Apache-2.0.txt','resource_packs/ysm_particles/manifest.json','target-render-probe.enable')){
     Check ($file -cin $mod) "Missing install entry $file"
 }
@@ -61,7 +92,7 @@ foreach ($sample in @($official,$magical)) {
     Check-Model "$base-source.zip" "assets/$($sample.filename)" $sample.sha256
     Check-Model "$base-preview.zip" "$PackageName-preview/mods/YsmBedrock/models/$($sample.filename)" $sample.sha256
 }
-foreach($file in @('.gitignore','README.md','THIRD_PARTY_NOTICES.md','licenses/YSM-Apache-2.0.txt','xmake.lua','lip.toml','src/Mod.cpp','tools/install.ps1','tools/legacy_v3_bridge/CMakeLists.txt','tests/native_attachable_probe.cpp','tests/fixtures/SignedFaceLab.zip')){
+foreach($file in @('packages/tacz-sdk.lua','.gitignore','README.md','THIRD_PARTY_NOTICES.md','licenses/YSM-Apache-2.0.txt','xmake.lua','lip.toml','src/Mod.cpp','tools/install.ps1','tools/legacy_v3_bridge/CMakeLists.txt','tests/native_attachable_probe.cpp','tests/fixtures/SignedFaceLab.zip')){
     Check ($file -cin $src) "Missing source entry $file"
 }
 Check (!($src -match '(^|/)(\.git|build|vendor|logs|models|room-cache|room-share|__pycache__)/|\.(ysm|exe|dll|log|pdb|pyc)$|(^|/)(ysm|bedrock-live|room-sync)\.json$')) 'Source archive contains runtime or personal data'

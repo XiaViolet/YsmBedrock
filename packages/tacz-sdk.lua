@@ -1,0 +1,16 @@
+package("tacz-sdk")
+    set_homepage("https://github.com/MRUIAW/TACZ-Bedrock")
+    set_description("TaCZ-Bedrock Windows client API headers and import library")
+    add_urls("https://github.com/MRUIAW/TACZ-Bedrock/releases/download/v$(version)/TACZ-Bedrock-sdk-windows-x64.zip")
+    add_versions("1.2.0-beta.2", "f3db387d70bad90b10fcc537cffb3c72d858fe0e1c772c0f0cb7853fd2362331")
+    set_policy("package.precompiled", false)
+
+    on_load(function (package)
+        package:add("links", "tacz")
+    end)
+
+    on_install("windows|x64", function (package)
+        os.cp("include/tacz", package:installdir("include"))
+        os.cp("lib/client/tacz.lib", package:installdir("lib"))
+    end)
+package_end()

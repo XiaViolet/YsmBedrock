@@ -472,7 +472,7 @@ static HandItem handItem(ItemStack const& stack, int slot) {
     result.charged = result.category == "crossbow" && stack.mChargedItem && !stack.mChargedItem->isNull();
     return result;
 }
-static HandInput handInput(Player const& player, bool enabled) {
+static HandInput handInput(Player const& player, bool enabled, float frameAlpha) {
     HandInput result;
     result.enabled = enabled;
     result.sleeping = player.isSleeping();
@@ -495,7 +495,7 @@ static HandInput handInput(Player const& player, bool enabled) {
     auto const& main = player.getSelectedItem();
     result.items[0] = handItem(main, player.getSelectedItemSlot());
     result.items[1] = handItem(player.getOffhandSlot(), -1);
-    if (enabled) tacz::readMainhand(result, main, player);
+    if (enabled) tacz::readMainhand(result, main, player, frameAlpha);
     result.items[0].fishing = player.getLevel().fetchEntity(*player.mFishingHookID, false) != nullptr;
     for (auto const& [name, slot] : std::array<std::pair<char const*, SharedTypes::Legacy::ArmorSlot>, 4>{{
         {"head", SharedTypes::Legacy::ArmorSlot::Head}, {"chest", SharedTypes::Legacy::ArmorSlot::Torso},
@@ -811,9 +811,9 @@ public:
             data->inputFrame = data->renderFrames;
             ++data->nativeInputSamples;
             data->pendingBodyWing.reset();
-            auto hands = handInput(*player, data->preview.empty());
-            if (!data->remote && data->preview.empty()) data->gunPublisher.observe(hands.gun, now);
             auto frameAlpha = params.mBaseActorRenderContext ? params.mBaseActorRenderContext->mFrameAlpha : 0.0f;
+            auto hands = handInput(*player, data->preview.empty(), frameAlpha);
+            if (!data->remote && data->preview.empty()) data->gunPublisher.observe(hands.gun, now);
             auto animationNow = data->paused ? data->pauseStarted : now;
             double parallelTime = std::chrono::duration<double>(animationNow - data->created).count();
             auto preHand = FirstPersonRenderScope::isActive() && data->preHandAngles ? &*data->preHandAngles : nullptr;
@@ -846,8 +846,8 @@ public:
             }
             current = nextInput.mainAnimation();
             hands.sprinting = nextInput.onGround && nextInput.sprinting;
-            if (current == "climb") hands.crawl = tacz::CrawlPose::Moving;
-            else if (current == "climbing") hands.crawl = tacz::CrawlPose::Still;
+            hands.sampleCrawlPose(current == "climb" || current == "climbing",
+                nextInput.isMovingHorizontally());
             if (!data->preview.empty()) current = data->preview;
             bool changed = current != data->state;
             if (data->sampledFrame != data->renderFrames && (changed || data->cachedPose.values().empty()

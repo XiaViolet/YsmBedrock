@@ -2,36 +2,104 @@
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
-#include <exception>
+#include <limits>
+#include <mutex>
+#include "ll/api/service/Bedrock.h"
+#include "mc/client/game/ClientInstance.h"
+#include "mc/client/player/LocalPlayer.h"
 #include "mc/deps/nbt/CompoundTag.h"
 #include "mc/deps/nbt/StringTag.h"
 #include "mc/world/actor/Actor.h"
 #include "mc/world/item/Item.h"
 #include "mc/world/item/ItemStack.h"
+#include <tacz/api/TimelessAPI.h>
+#include <tacz/api/client/gameplay/IClientPlayerGunOperator.h>
+#include <tacz/api/client/other/KeepingItemRenderer.h>
+#include <tacz/api/entity/IGunOperator.h>
 
 namespace ysm::tacz {
 namespace {
 constexpr std::string_view gunKey = "GunId";
 constexpr std::size_t maxGunIdLength = 128;
 
-using GunStateFn = int (*)(void*, char*, int, float*, int*, int*);
-
-using IsKeepingFn = bool (*)();
+namespace api = ::tacz::api;
+constexpr wchar_t moduleName[] = L"tacz.dll";
 constexpr char isKeepingExport[] = "?isKeeping@KeepingItemRenderer@other@client@api@tacz@@SA_NXZ";
-struct Bridge {
-    HMODULE module = nullptr;
-    GunStateFn query = nullptr;
-    Bridge() {
-
-        if (!GetModuleHandleExW(0, L"tacz.dll", &module)) return;
-        auto version = reinterpret_cast<int (*)()>(GetProcAddress(module, "tacz_bedrock_api_version"));
-        if (version && version() == 1)
-            query = reinterpret_cast<GunStateFn>(GetProcAddress(module, "tacz_bedrock_gun_state"));
-    }
-    ~Bridge() { if (module) FreeLibrary(module); }
-    Bridge(Bridge const&) = delete;
-    Bridge& operator=(Bridge const&) = delete;
+// The names come from the Windows x64 client import library. Inline SDK helpers have no imports.
+constexpr char const* stateExports[] = {
+    "?getCommonGunIndex@TimelessAPI@api@tacz@@SA?AV?$optional@UCommonGunIndexView@api@tacz@@@std@@"
+        "AEBUResourceLocation@23@@Z",
+    "?getSynAimingProgress@IGunOperator@entity@api@tacz@@QEBAMXZ",
+    "?getSynReloadState@IGunOperator@entity@api@tacz@@QEBA?AVReloadState@234@XZ",
+    "?getSynShootCoolDown@IGunOperator@entity@api@tacz@@QEBA_JXZ",
+    "?getClientAimingProgress@IClientPlayerGunOperator@gameplay@client@api@tacz@@QEBAMM@Z",
+    "?getClientReloadState@IClientPlayerGunOperator@gameplay@client@api@tacz@@QEBA?AVReloadState@entity@45@XZ",
+    "?getClientShootCoolDown@IClientPlayerGunOperator@gameplay@client@api@tacz@@QEBA_JXZ",
+    "?isCrawl@IClientPlayerGunOperator@gameplay@client@api@tacz@@QEBA_NXZ",
 };
+
+struct Probe {
+    HMODULE module = nullptr;
+    bool hasKeeping = false, hasStateApi = false;
+};
+
+Probe probe() {
+    static std::mutex mutex;
+    static Probe cached;
+    std::scoped_lock lock(mutex);
+    if (GetModuleHandleW(moduleName) == cached.module) return cached;
+
+    HMODULE loaded = nullptr;
+    if (!GetModuleHandleExW(0, moduleName, &loaded)) return cached = {};
+
+    Probe result{loaded};
+    result.hasKeeping = GetProcAddress(loaded, isKeepingExport) != nullptr;
+    result.hasStateApi = std::ranges::all_of(stateExports, [loaded](char const* name) {
+        return GetProcAddress(loaded, name) != nullptr;
+    });
+    // Once resolved, delay imports retain addresses for the lifetime of YSM. Keep the
+    // verified provider resident from the probe through the first call and subsequent calls.
+    if (result.hasKeeping || result.hasStateApi) {
+        HMODULE pinned = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, moduleName, &pinned)) {
+            result.hasKeeping = result.hasStateApi = false;
+        }
+    }
+    FreeLibrary(loaded);
+    return cached = result;
+}
+
+__declspec(noinline) bool isKeeping() {
+    return api::client::other::KeepingItemRenderer::isKeeping();
+}
+
+__declspec(noinline) void readSdkState(HandInput& input, std::string id, Actor const& actor, float frameAlpha) {
+    std::string type;
+    if (auto location = api::ResourceLocation::parse(id)) {
+        if (auto index = api::TimelessAPI::getCommonGunIndex(*location)) type = std::move(index->type);
+    }
+
+    auto client = ll::service::getClientInstance();
+    auto* localPlayer = client ? client->getLocalPlayer() : nullptr;
+    float aim = 0.f;
+    bool reloading = false;
+    int64_t cooldown = 0;
+    if (localPlayer && static_cast<Actor const*>(localPlayer) == &actor) {
+        auto op = api::client::gameplay::IClientPlayerGunOperator::fromLocalPlayer(*localPlayer);
+        aim = op.getClientAimingProgress(frameAlpha);
+        reloading = op.getClientReloadState().isReloading();
+        cooldown = op.getClientShootCoolDown();
+        input.taczCrawling = op.isCrawl();
+    } else {
+        auto op = api::entity::IGunOperator::fromLivingEntity(const_cast<Actor&>(actor));
+        aim = op.getSynAimingProgress();
+        reloading = op.getSynReloadState().isReloading();
+        cooldown = op.getSynShootCoolDown();
+    }
+    input.gun = GunState{std::move(type), std::move(id),
+        std::isfinite(aim) ? std::clamp(aim, 0.f, 1.f) : 0.f, reloading,
+        static_cast<int>(std::clamp<int64_t>(cooldown, 0, std::numeric_limits<int>::max()))};
+}
 
 std::optional<std::string> gunId(ItemStack const& item) {
     if (!item.mItem) return std::nullopt;
@@ -47,21 +115,18 @@ std::optional<std::string> gunId(ItemStack const& item) {
 }
 
 Support support() {
-    Bridge bridge;
-    if (bridge.query) return Support::StateV1;
+    auto bridge = probe();
+    if (bridge.hasStateApi) return Support::StateV1;
     return bridge.module ? Support::NativePose : Support::Missing;
 }
 
 bool shouldWatchFirstPersonGunArms(bool allowLegacyDrawFilter) {
     if (!enabled()) return false;
     try {
-        Bridge bridge;
-        if (!bridge.module) return false;
-        auto keep = reinterpret_cast<IsKeepingFn>(GetProcAddress(bridge.module, isKeepingExport));
-        if (keep) return keep();
-
-        return allowLegacyDrawFilter && bridge.query;
-    } catch (std::exception const&) {
+        auto bridge = probe();
+        if (bridge.hasKeeping) return isKeeping();
+        return allowLegacyDrawFilter && bridge.hasStateApi;
+    } catch (...) {
         return false;
     }
 }
@@ -82,23 +147,24 @@ bool rendersGunItem(ItemStack const& item) {
     return support() != Support::Missing;
 }
 
-void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor) {
+void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor, float frameAlpha) {
     if (!enabled()) return;
     auto id = gunId(stack);
     if (!id) return;
-    Bridge bridge;
+    auto bridge = probe();
     if (!bridge.module) return;
     auto& item = input.items[0];
     item.taczGun = true;
     item.taczGunId = *id;
     item.identity += "$" + *id;
-    if (!clipsEnabled() || !bridge.query) return;
-    char type[64]{};
-    float aim = 0.f;
-    int reloading = 0, fireCooldownMs = 0;
-    if (!bridge.query(const_cast<Actor*>(&actor), type, static_cast<int>(sizeof(type)), &aim, &reloading, &fireCooldownMs)) return;
-    auto end = std::find(std::begin(type), std::end(type), '\0');
-    input.gun = GunState{std::string(type, end), std::move(*id),
-        std::isfinite(aim) ? std::clamp(aim, 0.f, 1.f) : 0.f, reloading != 0, std::max(0, fireCooldownMs)};
+    if (!clipsEnabled() || !bridge.hasStateApi) return;
+
+    try {
+        readSdkState(input, std::move(*id), actor,
+            std::isfinite(frameAlpha) ? std::clamp(frameAlpha, 0.f, 1.f) : 1.f);
+    } catch (...) {
+        // Preserve gun identity so native arm rendering can take over.
+    }
 }
+
 }

@@ -40,6 +40,9 @@ class HandAnimationTests(unittest.TestCase):
         self.assertEqual(active(), ['tac:aim$tacz:ak47', 'tac:aim:fire$tacz:ak47'])
         self.assertEqual(active(climbing=True, moving=False), ['tac:climbing:rifle', 'tac:climbing:fire:rifle'])
         self.assertEqual(active(climbing=True, moving=True), ['tac:climb:rifle', 'tac:aim:fire$tacz:ak47'])
+        self.assertEqual(active(tacz_crawling=True), ['tac:climbing:rifle', 'tac:climbing:fire:rifle'])
+        self.assertEqual(active(tacz_crawling=True, moving=True), ['tac:climb:rifle', 'tac:aim:fire$tacz:ak47'])
+        self.assertEqual(active(tacz_crawling=True, items=[{'id': 'minecraft:stick'}]), [])
         self.assertEqual(active(sprinting=True, tacz_state=dict(gun, aim=0, fire_cooldown_ms=0)), ['tac:run:rifle'])
 
     def test_java_tacz_fire_channel_finishes_recoil_after_cooldown_and_stops_on_weapon_change(self):

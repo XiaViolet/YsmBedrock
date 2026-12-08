@@ -5,7 +5,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 class Actor;
 class ItemStack;
@@ -31,7 +30,7 @@ inline bool clipsEnabled() { return gClips.load(std::memory_order_relaxed); }
 
 inline bool armPoseEnabled() { return gArms.load(std::memory_order_relaxed); }
 
-void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor);
+void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor, float frameAlpha = 1.f);
 
 // TaCZ 的 UIPass 纸娃娃分支只有在能读到这把枪的状态时才会接手绘制，
 // 并在栈矩阵上再乘 bedrockToJavaThirdPersonHandTransform()（GunRenderer.cpp:6775-6779、
