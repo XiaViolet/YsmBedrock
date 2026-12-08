@@ -362,6 +362,8 @@ struct PreviewDepthRenderer::Impl {
             auto& out = result[i];
             out.width = stage.width;
             out.height = stage.height;
+            // Home cards publish into a taller transparent layout after the GPU readback.
+            if (out.width == 104 && out.height == 140) out.rgba.reserve(104 * 180 * 4);
             out.rgba.resize(size_t(out.width) * out.height * 4);
             for (unsigned y = 0; y < out.height; ++y) {
                 auto src = static_cast<unsigned char const*>(pixels.pData) +

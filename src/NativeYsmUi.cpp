@@ -135,7 +135,18 @@ constexpr unsigned kPreviewStaticConfirmFrames = 1;
 
 constexpr unsigned kPreviewRetryCapFrames = 120;
 
-constexpr int kPreviewFpsCeiling = 60;
+constexpr int kPortraitFpsCeiling = 60;
+
+int windowRefreshHz(HWND window) {
+    MONITORINFOEXW monitor{};
+    monitor.cbSize = sizeof(monitor);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!window || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor) ||
+        !EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) || mode.dmDisplayFrequency <= 1)
+        return 60;
+    return static_cast<int>(std::clamp<DWORD>(mode.dmDisplayFrequency, 60, kMenuPreviewFpsCeiling));
+}
 }
 struct NativeYsmUi::Impl {
     mutable std::mutex mutex;
@@ -163,6 +174,14 @@ struct NativeYsmUi::Impl {
     std::uint64_t meshRevision = 0, previewGeneration = 0;
     PortraitCadence menuCadence;
     int previewQuality=1;
+    int requestedMenuFps = 0, displayHz = 60;
+    HWND displayWindow{};
+    void refreshDisplay(HWND window) {
+        displayWindow = window;
+        displayHz = windowRefreshHz(window);
+        menuCadence.rate(menuPreviewFps(requestedMenuFps, displayHz, previewQuality));
+        UiCardAnimator::instance().setDisplayRefreshHz(displayHz);
+    }
 
     uiframe::SceneGate sceneGate;
     bool textPresent=false;
@@ -509,9 +528,10 @@ std::optional<std::uint64_t> NativeYsmUi::updateHud(bool enabled, bool debugOver
     }
     impl->nativeEnabled = native;
 
-    impl->portraitCadence.rate(std::min(settings.value("hud_fps",60), kPreviewFpsCeiling));
-    impl->menuCadence.rate(std::min(settings.value("preview_fps",60), kPreviewFpsCeiling));
+    impl->portraitCadence.rate(std::min(settings.value("hud_fps",60), kPortraitFpsCeiling));
+    impl->requestedMenuFps = settings.value("preview_fps", 0);
     impl->previewQuality=std::clamp(settings.value("preview_quality",1),0,2);
+    impl->menuCadence.rate(menuPreviewFps(impl->requestedMenuFps, impl->displayHz, impl->previewQuality));
     impl->portrait = portrait;
     impl->debugOverlay = debugOverlay;
 
@@ -561,6 +581,7 @@ void NativeYsmUi::toggle(IClientInstance& client,bool wheel) {
             impl->promotedTouch = impl->deliveredTouch = false;
             impl->reportedTouchFlags = -1;
             impl->mouseTrace = {};
+            impl->refreshDisplay(foregroundClientWindow());
 
             impl->touchWindow = nullptr;
         }
@@ -740,6 +761,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     }
     if(!hudOnly) {
         auto window = foregroundClientWindow();
+        if (window != impl->displayWindow) impl->refreshDisplay(window);
         if (impl->touchWindow && window != impl->touchWindow) {
             impl->pointer.reset();
             impl->ui.cancelPointer();
@@ -785,7 +807,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     } else if (!hudOnly) {
         auto const& bar = *gui->mHUDHotbarRectangle;
         impl->ui.setShiftDown((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
-        impl->ui.draw(impl->width, impl->height, bar._y0);
+        activeScene = &impl->ui.draw(impl->width, impl->height, bar._y0);
         auto touches = NativeMenuTouch::take();
         impl->deliveredTouch |= deliverMenuTouches(touches,impl->ui,impl->pointer,impl->width,impl->height);
         impl->reportTouch();
@@ -793,7 +815,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
             auto restore = impl->closeUi();
             lock.unlock(); restoreMouse(&client,restore); return;
         }
-        activeScene = &impl->ui.draw(impl->width,impl->height,bar._y0);
+        if (!touches.empty()) activeScene = &impl->ui.draw(impl->width,impl->height,bar._y0);
     }
     if (hudEditing) {
 
@@ -947,6 +969,8 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
     }
 
     bool const modelsPage = !hudOnly && impl->ui.currentPage() == YsmUi::Page::Models;
+    if (modelsPage || (!hudOnly && impl->ui.currentPage() == YsmUi::Page::Textures))
+        UiCardAnimator::instance().notifyFrame();
     auto const renderer = scene.libraryPreview ? impl->candidate : impl->preview;
     auto textureIndex = scene.previewTexture.value_or(scene.libraryPreview ? impl->candidateTexture : impl->textureIndex);
     std::string_view previewBackend = "none";
@@ -1216,7 +1240,7 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                     ++impl->frameStats.previewNativeRetries;
                     impl->retryCountdown = impl->retryBackoff;
                 }
-            } else if (allowed && needsFrame && (impl->primeCandidate || cadence.due(now))) {
+            } else if (allowed && needsFrame && (impl->primeCandidate || (!portraitOnly && cadence.rate() >= impl->displayHz) || cadence.due(now))) {
                 bool const probe = !identityChanged && !viewChanged && !impl->primeCandidate && !animateDrive &&
                     !scene.animatePreview && impl->digestValid && !impl->previewStatic && !impl->staticProbeIssued;
                 if (submitJob(nativeAvailable, false)) {

@@ -56,8 +56,9 @@ inline bool accept(Json const& current, Json const& saved, Json& slot, std::stri
     if (key == "menu_theme" || key == "preview_quality" || key == "preview_fps") {
         if (!saved.is_number_integer()) return false;
         auto low = key == "preview_fps" ? 15 : 0;
-        auto high = key == "menu_theme" ? 3 : key == "preview_quality" ? 2 : 60;
-        slot = std::clamp(saved.get<int>(), low, high);
+        auto high = key == "menu_theme" ? 3 : key == "preview_quality" ? 2 : 240;
+        slot = key == "preview_fps" && saved == 0 ? 0 :
+            static_cast<int>(std::clamp(saved.get<double>(), double(low), double(high)));
         return true;
     }
     if (key == "ui_scale") {
@@ -105,6 +106,9 @@ inline Json load(std::filesystem::path const& modDir, Json defaults) {
     try {
         std::ifstream stream(path);
         auto input = Json::parse(stream);
+        // Old releases persisted 60 even when the player never chose a menu frame limit.
+        if (!input.contains("preview_fps_v2") && input.contains("preview_fps") && input["preview_fps"] == 60)
+            input["preview_fps"] = 0;
         // Existing installs can contain either spelling. Prefer the key the runtime previously consumed.
         for (auto const& [canonical, alias] : {std::pair{"disable_other_models", "disable_other_model"},
                  std::pair{"hud_loading_state_position", "loading_state_position"}, std::pair{"hud_catalog_sort", "catalog_sort"}}) {

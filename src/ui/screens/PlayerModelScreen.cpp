@@ -353,7 +353,7 @@ void cardGrid(ui::Context& ctx, std::vector<ui_catalog::PackEntry> const& packs,
     }
 
     uiCatalogWorker().request(visible);
-    uiCatalogWorker().animate(frames, ctx.data.settings.value("preview_quality", 1), ctx.data.settings.value("preview_fps", 60));
+    uiCatalogWorker().animate(frames, ctx.data.settings.value("preview_quality", 1), ctx.data.settings.value("preview_fps", 0));
     struct Cell { ui_catalog::Card const& card; UiRect rect; std::string error; bool valid; };
     std::vector<Cell> cells;
     for (std::size_t slot=0;slot<static_cast<std::size_t>(pageSize);++slot) {

@@ -12,7 +12,8 @@ int main() {
     auto at = [](double t) { return Clock::time_point{} + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(t)); };
     ysm::PortraitCadence cadence;
     assert(cadence.rate() == 60);
-    for (int game : {60,120,144}) for (int fps : {5,15,30,60,100}) {
+    for (int game : {60,120,144,240}) for (int fps : {5,15,30,60,120,144,240}) {
+        if (fps > game) continue;
         cadence.rate(fps);
         cadence.reset();
         int submitted = 0;
@@ -20,8 +21,14 @@ int main() {
             auto t = at(double(i)/game);
             if (cadence.due(t)) { cadence.submitted(t); ++submitted; }
         }
-        assert(submitted == 2 * std::min(fps,60));
+        assert(submitted == 2 * fps);
     }
+    cadence.rate(999); assert(cadence.rate() == 240);
+    assert(ysm::menuPreviewFps(0, 165, 0) == 60);
+    assert(ysm::menuPreviewFps(0, 165, 1) == 120);
+    assert(ysm::menuPreviewFps(0, 165, 2) == 165);
+    assert(ysm::menuPreviewFps(30, 165, 2) == 30);
+    cadence.rate(60);
     cadence.reset();
     std::vector<double> sampled;
     for (double t : {0.,.001,2.,2.001,2.016,2.017}) if (cadence.due(at(t))) {

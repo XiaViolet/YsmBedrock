@@ -29,7 +29,7 @@ Json YsmUi::defaultSettings() { return {{"sound_volume",100},{"disable_self_mode
 
     {"ui_scale",ui::uiScaleDefault},{"debug_overlay",false},
     {"movement_lock",false},{"show_hud_avatar",false},{"arke_extra_emissive_layer",false},{"native_menu_preview",true},{"relative_menu_pointer",false},
-    {"menu_theme",0},{"preview_quality",1},{"preview_fps",60},{"hud_fps",60},{"hud_x",12},{"hud_y",82},{"hud_size",40},{"hud_yaw",50},
+    {"menu_theme",0},{"preview_quality",1},{"preview_fps",0},{"preview_fps_v2",true},{"hud_fps",60},{"hud_x",12},{"hud_y",82},{"hud_size",40},{"hud_yaw",50},
 
     {"hud_preview_yaw",50},{"hud_preview_pitch",46},{"hud_preview_zoom",50},{"hud_preview_pan_x",50},{"hud_preview_pan_y",50},{"favorites",Json::array()},
     {"hidden_players",Json::array()},{"show_model_id_first",false},

@@ -289,7 +289,7 @@ public:
         return decoration(source, false);
     }
 
-    void animate(std::vector<UiCardAnimator::Card> const& cards, int quality, int fps = 60) {
+    void animate(std::vector<UiCardAnimator::Card> const& cards, int quality, int fps = 0) {
         std::vector<UiCardAnimator::Card> ready;
         std::filesystem::path root;
         {

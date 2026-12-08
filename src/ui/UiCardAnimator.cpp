@@ -5,6 +5,11 @@
 
 namespace ysm {
 UiCardAnimator::UiCardAnimator() : wakeEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+void UiCardAnimator::notifyFrame() {
+    lastFrameAt.store(seconds(), std::memory_order_relaxed);
+    frameSeq.fetch_add(1, std::memory_order_release);
+    wake();
+}
 void UiCardAnimator::wake() {
     if (wakeEvent) SetEvent(wakeEvent);
     cv.notify_one();
@@ -30,6 +35,8 @@ void UiCardAnimator::run() {
     auto findSlot = [&](auto id) {
         return std::find_if(slots.begin(), slots.end(), [&](auto const& s) { return s.serial == id; });
     };
+    std::uint64_t observedFrame = 0, sampledFrame = 0;
+    double lastBeat = -1., nextBeat = 0.;
     auto wait = [&](double until) {
         if (!std::isfinite(until)) {
             cv.wait(lock);
@@ -41,6 +48,8 @@ void UiCardAnimator::run() {
             if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
                 // Reset under the same lock as show(): a page change cannot slip between reset and wait.
                 ResetEvent(wakeEvent);
+                // notifyFrame() is lock-free and may have signaled just before the reset.
+                if (frameSeq.load(std::memory_order_acquire) != observedFrame) return;
                 HANDLE handles[]{wakeEvent, timer};
                 lock.unlock();
                 WaitForMultipleObjects(2, handles, FALSE, INFINITE);
@@ -62,7 +71,6 @@ void UiCardAnimator::run() {
                 image.height = 180;
                 image.rgba.resize(image.width * 180 * 4);
             }
-            if (it->image && it->image->rgba == image.rgba) continue;
             image.path = it->card.source;
             it->image = std::make_shared<TextureImage const>(std::move(image));
             changed = true;
@@ -72,6 +80,7 @@ void UiCardAnimator::run() {
     // Keep independent load completions on the same clock so normal cards share one GPU readback.
     auto const phaseOrigin = seconds();
     while (!stop) {
+        observedFrame = frameSeq.load(std::memory_order_acquire);
         if (seen != revision) {
             if (renderer) renderer->discardPendingBatches();
             for (auto const& jobs : pending)
@@ -86,6 +95,7 @@ void UiCardAnimator::run() {
                     ++it;
             }
             seen = revision;
+            nextBeat = 0.;
             bool empty = slots.empty();
             lock.unlock();
             retired.clear();
@@ -189,14 +199,22 @@ void UiCardAnimator::run() {
             if (seen != revision || stop) continue;
         }
         now = seconds();
-        double next = loads.empty() && pending.empty() ? std::numeric_limits<double>::infinity() : now + .002;
-        constexpr int normal[]{24, 30, 60}, active[]{30, 60, 60};
+        const double period = 1. / menuPreviewFps(fpsLimit, displayHz, level);
+        const double beat = lastFrameAt.load(std::memory_order_relaxed);
+        const bool driven = now - beat < .25;
+        // Use presentation timestamps, not worker wake-up times. The phase gate prevents
+        // the early-VSync allowance accumulating into a higher sustained rate.
+        const bool dueOnBeat = driven && observedFrame != sampledFrame &&
+            beat - lastBeat >= .85 * period && beat >= nextBeat - .15 * period;
+        double next = driven ? beat + .25 : std::numeric_limits<double>::infinity();
+        if (!loads.empty()) next = std::min(next, now + .002);
+        if (!pending.empty()) next = std::min(next, now + .0005);
         const bool ringFull = pending.size() >= 2;
         auto needsImmediate = [](Slot const& s) { return !s.image || s.nextDue == 0.; };
         if (ringFull && std::none_of(slots.begin(), slots.end(), [&](Slot const& s) {
                 return !s.failed && actors.contains(s.serial) && s.nextDue <= now && needsImmediate(s);
             })) {
-            wait(now + .002);
+            wait(now + .0005);
             continue;
         }
         std::vector<Slot> jobs;
@@ -207,13 +225,25 @@ void UiCardAnimator::run() {
                 if (s.retry > now) next = std::min(next, s.retry);
                 continue;
             }
-            next = std::min(next, s.nextDue);
-            if (s.nextDue > now || (ringFull && !needsImmediate(s))) continue;
+            if (driven) {
+                if (!dueOnBeat && !needsImmediate(s)) continue;
+            } else {
+                next = std::min(next, s.nextDue);
+                if (s.nextDue > now) continue;
+            }
+            if (ringFull && !needsImmediate(s)) continue;
             jobs.push_back(s);
             immediate |= needsImmediate(s);
             if (jobs.size() == (s.card.tiles ? 4u : 10u)) break;
         }
         if (jobs.empty()) { wait(next); continue; }
+        if (driven && dueOnBeat) {
+            sampledFrame = observedFrame;
+            lastBeat = beat;
+            nextBeat = nextBeat == 0. || beat >= nextBeat + period ? beat + period : nextBeat + period;
+        } else if (!driven) {
+            nextBeat = 0.;
+        }
         if (immediate && !pending.empty()) {
             renderer->discardPendingBatches();
             for (auto const& list:pending) for (auto const& s:list)
@@ -288,8 +318,7 @@ void UiCardAnimator::run() {
             auto& s = *slot;
             if (!submitted && std::any_of(changed.begin(), changed.end(), [&](auto const& c) { return c.serial == s.serial; }))
                 continue;
-            auto period = 1. / std::min(fpsLimit, (s.card.hover || s.card.focus) ? active[level] : normal[level]);
-            if (s.nextDue > 0 && now - s.nextDue < period * 2) {
+            if (!driven && s.nextDue > 0 && now - s.nextDue < period * 2) {
                 s.nextDue += period;
                 if (s.nextDue <= now) s.nextDue += period;
             } else {

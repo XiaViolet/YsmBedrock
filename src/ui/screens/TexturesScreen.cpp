@@ -119,7 +119,7 @@ void textureTiles(ui::Context& ctx, std::vector<std::string> const& textures) {
         if (ctx.builder.hovered(card) || ctx.builder.focus == id) rw::hoverBorder(painter, card);
         ctx.builder.hit(card, id);
     }
-    uiCatalogWorker().animate(frames, ctx.data.settings.value("preview_quality", 1), ctx.data.settings.value("preview_fps", 60));
+    uiCatalogWorker().animate(frames, ctx.data.settings.value("preview_quality", 1), ctx.data.settings.value("preview_fps", 0));
     rw::javaCentered(painter, ox + 302 + 59, oy + 219, 118,
                      std::to_string(page + 1) + "/" + std::to_string(pages), rw::textCream);
 

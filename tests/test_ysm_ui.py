@@ -878,11 +878,23 @@ class UiTests(unittest.TestCase):
             sources=[cubes.name]
             for i in range(1,10):
                 sources.append(shutil.copytree(cubes,root/f'home{i}').name)
-            opts=dict(events=[],home_sources=sources,card_rates=[60,8],settle_ms=1600,load_while_playing=sources[:6])
+            opts=dict(events=[],home_sources=sources,card_rates=[60,120,8],frame_rates=[60,120],settle_ms=1600,load_while_playing=sources[:6])
             r=json.loads(subprocess.check_output([EXE,'--catalog-frames',cubes,json.dumps(opts)],timeout=40))
-            regular,limited=r['card_rates']
-            self.assertGreaterEqual(regular[0],40,regular)
-            self.assertGreaterEqual(min(regular[1:]),22,regular)
+            regular, fast, limited = r['card_rates']
+            self.assertEqual([len(row) for row in (regular, fast, limited)], [10] * 3)
+            self.assertGreaterEqual(min(regular),45,regular)
+            self.assertGreaterEqual(min(fast),75,fast)
+            for cap, stats in zip((60, 120, 8), r['rate_diagnostics']):
+                self.assertFalse(stats['frame_driven'])
+                self.assertEqual(stats['target_fps'], cap)
+            for sample in r['driven_rates']:
+                hz, stats = sample['hz'], sample['stats']
+                self.assertEqual((stats['display_refresh_hz'], stats['target_fps']), (hz, hz))
+                self.assertTrue(stats['frame_driven'])
+                self.assertTrue(sample['timer_resumed'])
+                # Allow scheduler jitter on the test host, but never extra batches between beats.
+                self.assertTrue(.95 * hz <= sample['submitted'] <= hz, sample)
+                self.assertTrue(all(.95 * hz <= n <= hz for n in sample['counts']), sample)
             self.assertTrue(all(5<=f<=8 for f in limited),limited)
             self.assertEqual(r['rate_diagnostics'][0]['active'],10)
             load=r['loading_test']
@@ -1203,6 +1215,23 @@ class UiTests(unittest.TestCase):
             migrated = run('--ui-settings',args)
             self.assertTrue(migrated['disable_other_models'])
             self.assertEqual(migrated['hud_loading_state_position'],4)
+
+    def test_menu_fps_migrates_only_unmarked_legacy_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = dict(directory=folder)
+            config = pathlib.Path(folder) / 'config' / 'ui-settings.json'
+            config.parent.mkdir()
+            for saved, expected in [({}, 0), ({'preview_fps': 60}, 0), ({'preview_fps': 30}, 30),
+                                    ({'preview_fps': 60, 'preview_fps_v2': True}, 60),
+                                    ({'preview_fps': 165}, 165), ({'preview_fps': 999}, 240),
+                                    ({'preview_fps': 1}, 15)]:
+                config.write_text(json.dumps(saved), encoding='utf8')
+                migrated = run('--ui-settings', args)
+                self.assertEqual(migrated['preview_fps'], expected, saved)
+                self.assertTrue(migrated['preview_fps_v2'])
+                run('--ui-settings', dict(args, values={}))
+                self.assertEqual(json.loads(config.read_text())['preview_fps'], expected)
+                self.assertEqual(run('--ui-settings', args)['preview_fps'], expected)
 
     def test_theme_setting_and_cursor_only_motion(self):
         data=dict(locale='en_us',width=960,height=540)

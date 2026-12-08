@@ -37,6 +37,25 @@
 #include <iostream>
 #include <future>
 #include <thread>
+#include <windows.h>
+
+// Ordinary Sleep may round a 1 ms probe up to an entire Windows scheduler tick.
+class CatalogProbeClock {
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_ALL_ACCESS);
+public:
+    ~CatalogProbeClock() { if (timer) CloseHandle(timer); }
+    void waitUntil(double at) const {
+        const auto remaining = at - ysm::UiCardAnimator::seconds();
+        if (timer && remaining > .0002) {
+            LARGE_INTEGER due;
+            due.QuadPart = -static_cast<LONGLONG>((remaining - .0002) * 1.e7) - 1;
+            if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+                WaitForSingleObject(timer, INFINITE);
+        }
+        while (ysm::UiCardAnimator::seconds() < at) std::this_thread::yield();
+    }
+};
 
 static std::string utf8(wchar_t const* input) {
     auto text = std::filesystem::path(input).u8string();
@@ -1078,7 +1097,7 @@ int wmain(int argc, wchar_t** argv) {
         } else if (argc == 3 && std::wstring(argv[1]) == L"--portrait-cadence") {
             auto input=ysm::Json::parse(utf8(argv[2]));
             ysm::PortraitCadence clock;
-            clock.rate(input.value("fps",60));
+            clock.rate(std::min(input.value("fps",60), 60));
             auto submitted=ysm::Json::array();
             for(double t:input.at("times").get<std::vector<double>>()) {
                 auto now=std::chrono::steady_clock::time_point{}+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(t));
@@ -1389,7 +1408,7 @@ int wmain(int argc, wchar_t** argv) {
                 renderer.render(mesh, 16);
                 result["skin_uploads"].push_back(renderer.skinUploadCount() - initial);
             }
-            if (auto rates = options.find("card_rates"); rates != options.end()) {
+            if (options.contains("card_rates") || options.contains("frame_rates")) {
                 auto model = std::make_shared<ysm::ModelPreview>(pack);
                 auto& worker = ysm::UiCardAnimator::instance();
                 std::vector<ysm::UiCardAnimator::Card> cards;
@@ -1404,7 +1423,8 @@ int wmain(int argc, wchar_t** argv) {
                     for (int i = 0; i < options.value("card_count", 5); ++i)
                         cards.push_back({std::to_string(i), 0, model, i == 0});
                 }
-                for (int cap : *rates) {
+                CatalogProbeClock probe;
+                for (int cap : options.value("card_rates", std::vector<int>{})) {
                     worker.show(cards, 1, path.parent_path(),cap);
                     std::vector<std::shared_ptr<ysm::TextureImage const>> seen(cards.size());
                     std::vector<int> counts(cards.size());
@@ -1416,11 +1436,45 @@ int wmain(int argc, wchar_t** argv) {
                             auto image = worker.image(cards[i]);
                             if (image && image != seen[i]) { ++counts[i]; seen[i] = std::move(image); }
                         }
-                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        probe.waitUntil(worker.seconds() + .001);
                     }
                     result["rate_diagnostics"].push_back(worker.diagnostics());
                     worker.show({}, 1);
                     result["card_rates"].push_back(counts);
+                }
+                for (int hz : options.value("frame_rates", std::vector<int>{})) {
+                    if (hz < 1 || hz > 240) throw std::runtime_error("Invalid simulated display rate");
+                    worker.setDisplayRefreshHz(hz);
+                    worker.show(cards, 1, path.parent_path(), 0);
+                    auto deadline = worker.seconds() + 8.;
+                    while (worker.diagnostics().at("active") != cards.size() && worker.seconds() < deadline)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    std::vector<std::shared_ptr<ysm::TextureImage const>> seen(cards.size());
+                    std::vector<int> counts(cards.size());
+                    auto origin = worker.seconds();
+                    std::uint64_t before = 0;
+                    // Consume the previous publication at VSync, then wake the producer, as the game does.
+                    for (int frame = 0; frame <= 2 * hz; ++frame) {
+                        auto due = origin + double(frame) / hz;
+                        probe.waitUntil(due);
+                        for (std::size_t i = 0; i < cards.size(); ++i) {
+                            auto image = worker.image(cards[i]);
+                            if (frame > hz && image && image != seen[i]) ++counts[i];
+                            seen[i] = std::move(image);
+                        }
+                        if (frame == hz) before = worker.diagnostics().at("batches").get<std::uint64_t>();
+                        if (frame < 2 * hz) worker.notifyFrame();
+                    }
+                    auto stats = worker.diagnostics();
+                    result["driven_rates"].push_back({{"hz", hz}, {"counts", counts}, {"stats", stats},
+                        {"submitted", stats.at("batches").get<std::uint64_t>() - before}});
+                    // Keep the same visible page but stop supplying presentation timestamps.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    auto baseline = worker.version();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    result["driven_rates"].back()["timer_resumed"] =
+                        !worker.diagnostics().at("frame_driven").get<bool>() && worker.version() > baseline;
+                    worker.show({}, 1);
                 }
             }
             if (auto cold = options.find("load_while_playing"); cold != options.end()) {

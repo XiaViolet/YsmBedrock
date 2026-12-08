@@ -1,5 +1,6 @@
 #pragma once
 #include "ModelPreview.h"
+#include "PortraitCadence.h"
 #include "PreviewDepthRenderer.h"
 #include <atomic>
 #include <chrono>
@@ -64,7 +65,15 @@ public:
         }
     };
     static UiCardAnimator& instance() { static UiCardAnimator animator; return animator; }
-    void show(std::vector<Card> const& cards, int quality, std::filesystem::path const& root = {}, int fps = 60) {
+    void notifyFrame();
+    void setDisplayRefreshHz(int hz) {
+        std::scoped_lock lock(mutex);
+        if (displayHz == hz) return;
+        displayHz = hz;
+        ++revision;
+        wake();
+    }
+    void show(std::vector<Card> const& cards, int quality, std::filesystem::path const& root = {}, int fps = 0) {
         std::scoped_lock lock(mutex);
         auto now = seconds();
         bool changed = slots.size() != cards.size() || fpsLimit != fps || level != quality || library != root;
@@ -90,8 +99,10 @@ public:
             next.push_back(std::move(slot));
         }
         slots = std::move(next);
+        // A closed page cannot supply another presentation beat to the next session.
+        if (slots.empty()) lastFrameAt.store(-1., std::memory_order_relaxed);
         library = root;
-        fpsLimit = std::max(1, fps);
+        fpsLimit = fps;
         level = std::clamp(quality, 0, 2);
         if (!slots.empty() && !worker.joinable()) worker = std::thread([this] { run(); });
         ++revision;
@@ -108,7 +119,8 @@ public:
         std::size_t active = 0, failed = 0;
         for (auto const& slot : slots) { active += slot.active; failed += slot.failed; }
         return {{"visible", slots.size()}, {"active", active}, {"failed", failed},
-                {"evictions", evictions}, {"updates", version()}, {"loading",loading}, {"batches",batches},
+                {"display_refresh_hz", displayHz}, {"target_fps", menuPreviewFps(fpsLimit, displayHz, level)},
+                {"frame_driven", recentFrame(seconds())}, {"evictions", evictions}, {"updates", version()}, {"loading",loading}, {"batches",batches},
                 {"last_batch_ms",lastBatchMs}, {"avg_pose_ms",poseSamples ? poseMs/poseSamples : 0.},
                 {"avg_gpu_ms",batches ? gpuMs/batches : 0.}};
     }
@@ -118,6 +130,11 @@ public:
 private:
     UiCardAnimator();
     void wake();
+    std::atomic<std::uint64_t> frameSeq{0};
+    std::atomic<double> lastFrameAt{-1.};
+    bool recentFrame(double now) const {
+        return now - lastFrameAt.load(std::memory_order_relaxed) < .25;
+    }
     void* wakeEvent = nullptr;
     std::size_t loading=0;
     std::uint64_t batches=0, poseSamples=0;
@@ -143,7 +160,7 @@ private:
     std::filesystem::path library;
     std::atomic<std::uint64_t> generation{0};
     std::uint64_t serial = 0, revision = 0, evictions = 0;
-    int level = 1, fpsLimit = 60;
+    int level = 1, fpsLimit = 0, displayHz = 60;
     bool stop = false;
     std::thread worker;
 };
