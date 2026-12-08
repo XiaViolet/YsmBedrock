@@ -478,7 +478,7 @@ static void isolatePackedProjectileSurfaces(ClientGeometry& result, ModelTexture
     }
     for (auto& leaf : leaves) bones.push_back(std::move(leaf));
 }
-ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target) {
+ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target, bool boat) {
     ClientGeometry result;
     result.document = target.geometry;
     auto& geometry = result.document.at("minecraft:geometry").at(0);
@@ -504,6 +504,11 @@ ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target) {
         bones.push_back({{"name", result.projectilePitchCarrier}, {"parent", result.projectileYawCarrier},
             {"pivot", {0, 0, 0}}});
     }
+    if (boat && target.kind == ReplacedModelKind::Vehicle) {
+        result.boatYawCarrier = "__ysm_boat_yaw";
+        for (auto& bone : bones) if (!bone.contains("parent")) bone["parent"] = result.boatYawCarrier;
+        bones.push_back({{"name", result.boatYawCarrier}, {"pivot", {0, 0, 0}}});
+    }
     auto& description = geometry["description"];
     for (auto key : {"texture_width", "texture_height"})
         if (!description.contains(key) || description.at(key) == 0) description[key] = 64;
@@ -519,6 +524,6 @@ Json ClientGeometry::report() const {
         {"first_person_items", firstPersonItems}, {"melee_spear_arms", meleeSpearArms},
         {"head_locator", headLocator}, {"head_locators", headLocators}, {"elytra_locators", elytraLocators},
         {"unmapped_hand_locators", unmappedHandLocators}, {"body_root", bodyRoot},
-        {"projectile_yaw_carrier", projectileYawCarrier}, {"projectile_pitch_carrier", projectilePitchCarrier}};
+        {"boat_yaw_carrier", boatYawCarrier}, {"projectile_yaw_carrier", projectileYawCarrier}, {"projectile_pitch_carrier", projectilePitchCarrier}};
 }
 }

@@ -709,9 +709,11 @@ class UiTests(unittest.TestCase):
             path = f'textures/variant{i}.png'
             (folder/path).write_bytes(large)
             player['texture'].append(path)
+        (folder/'textures/blue.png').write_bytes(png(2048, 1024, rgba=(0,0,255,255)))
         player['texture'][1] = dict(uv='textures/blue.png', normal='textures/variant0.png', specular='textures/variant1.png')
         (folder/'unused.json').write_text(json.dumps(dict(animations=dict(arm_only=dict(loop=True)))))
-        player['animation']['fp_arm'] = player['animation']['arm'] = 'unused.json'
+        for group in ('arm', 'fp_arm', 'tac', 'slashblade', 'tlm', 'carryon'):
+            player['animation'][group] = 'unused.json'
         manifest['metadata']['authors'] = [dict(name='Author', avatar='textures/red.png')]
         manifest['properties']['gui_background'] = 'textures/red.png'
         (folder/'ysm.json').write_text(json.dumps(manifest))
@@ -724,7 +726,7 @@ class UiTests(unittest.TestCase):
                             json.dumps(dict(events=[], live_model=True))], encoding='utf-8', timeout=20))
         kept = result['retained']
         self.assertLess(kept.pop('actor_bytes'), len(player['texture']) * 2048 * 2048 * 4)
-        self.assertEqual(kept, dict(skins=1, name='blue', rgba=16, encoded=0, pbr=False, art=False,
+        self.assertEqual(kept, dict(skins=1, name='blue', rgba=1024*512*4, encoded=0, pbr=False, art=False,
                                     avatars=0, audio=0, animations=1))
         self.assertEqual(result['live_hashes'], 4)
         stats = result['card_animator']
@@ -819,7 +821,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(result['card_background']['digest'], hashlib.sha256(bytes([255,0,0,128])*208*360).hexdigest())
         self.assertEqual(result['card_foreground']['size'], [208,10])
 
-    def test_legacy_v3_artwork_properties_and_v1_cache_replacement(self):
+    def test_legacy_v3_artwork_properties_and_v2_cache_replacement(self):
         # Synthetic v3 container (inner version 32). Only the second author has a named avatar.
         with tempfile.TemporaryDirectory() as tmp:
             models = pathlib.Path(tmp) / 'models'
@@ -830,6 +832,7 @@ class UiTests(unittest.TestCase):
                 return json.loads(subprocess.check_output([EXE,'--catalog-frames',path,
                                   json.dumps(dict(events=[],inspect_artwork=True))],timeout=20))
             r = inspect()
+            self.assertEqual(r['manifest']['ysm_binary_container_version'], 32)
             props = r['manifest']['properties']
             for flag in ('render_layers_first','all_cutout','disable_preview_rotation','gui_no_lighting','merge_multiline_expr'):
                 self.assertIs(props[flag], True, flag)
@@ -846,11 +849,22 @@ class UiTests(unittest.TestCase):
             self.assertEqual(r['manifest']['hash'],'000102030405060708090a0b0c0d0e0f')
             cache, = (models.parent / 'cache/model-load').glob('*.v3')
             contents = bytearray(cache.read_bytes())
-            self.assertEqual(struct.unpack_from('<I',contents,4)[0], 2)
-            struct.pack_into('<I',contents,4,1)
+            self.assertEqual(struct.unpack_from('<I',contents,4)[0], 3)
+            struct.pack_into('<I',contents,4,2)
             cache.write_bytes(contents)
             self.assertEqual(inspect(), r)
-            self.assertEqual(struct.unpack_from('<I',cache.read_bytes(),4)[0], 2)
+            self.assertEqual(struct.unpack_from('<I',cache.read_bytes(),4)[0], 3)
+
+    def test_over_budget_cards_keep_their_thumbnail_until_hover_or_focus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = rig_fixture(pathlib.Path(tmp) / 'card')
+            result = json.loads(subprocess.check_output([EXE, '--catalog-frames', path,
+                json.dumps(dict(events=[], test_eviction=True))], timeout=30))
+        self.assertEqual(result['eviction_idle'], 1)
+        self.assertTrue(result['kept_thumbnail'])
+        self.assertTrue(result['hover_woke'])
+        self.assertTrue(result['focus_woke'])
+        self.assertTrue(result['page_woke'])
 
     def test_rigged_gpu_pixels_and_immutable_buffers(self):
         with tempfile.TemporaryDirectory() as tmp:

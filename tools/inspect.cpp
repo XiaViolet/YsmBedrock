@@ -1259,6 +1259,31 @@ int wmain(int argc, wchar_t** argv) {
                 frames.push_back({{"changed",changed},{"values",bindings.observe(context)},{"roaming",context.roaming->snapshot()},
                     {"form_snapshot",bindings.snapshotScalars(context)},{"failures",context.failures}});
             }std::cout<<frames.dump(2)<<'\n';
+        } else if (argc == 4 && std::wstring(argv[1]) == L"--catalog-page") {
+            auto& worker = ysm::UiCardAnimator::instance();
+            std::vector<ysm::UiCardAnimator::Card> cards;
+            for (auto const& name : ysm::Json::parse(utf8(argv[3]))) cards.push_back({name.get<std::string>()});
+            if (cards.empty() || cards.size() > 10) throw std::runtime_error("Expected one catalog page");
+            worker.show(cards, 1, std::filesystem::path(argv[2]));
+            auto until = worker.seconds() + 60.;
+            auto ready = [&] { return std::ranges::all_of(cards, [&](auto const& c) { return bool(worker.image(c)); }); };
+            while (!ready() && worker.seconds() < until && worker.diagnostics().at("failed") == 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            auto first = worker.diagnostics();
+            std::vector<std::shared_ptr<ysm::TextureImage const>> images(cards.size());
+            std::vector<unsigned> updates(cards.size());
+            until = worker.seconds() + 3.5;
+            while (worker.seconds() < until) {
+                for (std::size_t i = 0; i < cards.size(); ++i) {
+                    auto image = worker.image(cards[i]);
+                    if (image && image != images[i]) ++updates[i];
+                    images[i] = std::move(image);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            auto report = ysm::Json{{"ready", ready()}, {"first", first}, {"final", worker.diagnostics()}, {"frames_seen", updates}};
+            worker.show({}, 1);
+            std::cout << report.dump() << '\n';
         } else if (argc == 4 && std::wstring(argv[1]) == L"--catalog-frames") {
             auto options = ysm::Json::parse(utf8(argv[3]));
             bool liveModel = options.value("live_model", false);
@@ -1476,6 +1501,44 @@ int wmain(int argc, wchar_t** argv) {
                         !worker.diagnostics().at("frame_driven").get<bool>() && worker.version() > baseline;
                     worker.show({}, 1);
                 }
+            }
+            if (options.value("test_eviction", false)) {
+                ysm::UiCardAnimator worker(1);
+                auto model = std::make_shared<ysm::ModelPreview>(pack);
+                std::vector<ysm::UiCardAnimator::Card> cards{{"one", 0, model}, {"two", 0, model}};
+                auto settled = [&](unsigned expected) {
+                    auto until = worker.seconds() + 8.;
+                    while (worker.seconds() < until) {
+                        auto stats = worker.diagnostics();
+                        if (stats.at("evictions") == expected && stats.at("suspended_sources").size() == 1
+                            && worker.image(cards[0]) && worker.image(cards[1])) return stats;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    throw std::runtime_error("Evicted cards did not settle");
+                };
+                worker.show(cards, 1);
+                auto first = settled(1);
+                auto selectPaused = [&](ysm::Json const& stats) { return stats.at("suspended_sources")[0] == "one" ? 0u : 1u; };
+                auto paused = selectPaused(first);
+                auto thumbnail = worker.image(cards[paused]);
+                std::this_thread::sleep_for(std::chrono::milliseconds(3250));
+                result["eviction_idle"] = worker.diagnostics().at("evictions");
+                result["kept_thumbnail"] = worker.image(cards[paused]) == thumbnail;
+                cards[paused].hover = true;
+                worker.show(cards, 1);
+                auto other = selectPaused(settled(2));
+                result["hover_woke"] = paused != other;
+                cards[paused].hover = false;
+                cards[other].focus = true;
+                worker.show(cards, 1);
+                result["focus_woke"] = selectPaused(settled(3)) == paused;
+                worker.show({cards[paused]}, 1);
+                auto until = worker.seconds() + 8.;
+                while (worker.diagnostics().at("active") != 1 && worker.seconds() < until)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                auto page = worker.diagnostics();
+                result["page_woke"] = page.at("active") == 1 && page.at("suspended_sources").empty();
+                worker.show({}, 1);
             }
             if (auto cold = options.find("load_while_playing"); cold != options.end()) {
                 auto model = std::make_shared<ysm::ModelPreview>(pack);
@@ -1703,7 +1766,9 @@ int wmain(int argc, wchar_t** argv) {
             auto* target = pack.findTarget(kind, input.at("entity_type").get<std::string>(), tags, input.value("boat_variant", -1));
             if (!target) throw std::runtime_error("No matching replaced model target");
             if (std::wstring(argv[1]) == L"--target-client-geometry") {
-                std::cout << ysm::ClientGeometry::buildTarget(*target).report().dump(2) << '\n';
+                auto id = ysm::canonicalRegistryId(input.at("entity_type").get<std::string>());
+                bool boat = id == "minecraft:boat" || id == "minecraft:chest_boat";
+                std::cout << ysm::ClientGeometry::buildTarget(*target, boat).report().dump(2) << '\n';
                 return 0;
             }
             auto document = pack.targetAnimations(*target);
@@ -1876,7 +1941,7 @@ int wmain(int argc, wchar_t** argv) {
                 }
                 auto delta = frame.value("vehicle_minus_rider", std::array<float, 3>{});
                 auto matrix = std::wstring(argv[1]) == L"--passenger-locators"
-                    ? ysm::passengerLocator(context, frame.at("seat").get<int>(), frame.value("yaw", 0.f),
+                    ? ysm::passengerLocator(context, frame.at("seat").get<int>(), ysm::vehicleHeading(frame.value("yaw", 0.f), frame.value("boat", false)),
                         {delta[0], delta[1], delta[2]}, frame.value("custom_player", true))
                     : ysm::shoulderLocator(context, frame.at("left").get<bool>());
                 if (!matrix) { results.push_back(nullptr); continue; }
@@ -1942,6 +2007,10 @@ int wmain(int argc, wchar_t** argv) {
                 results.push_back({{"in_ground", ysm::projectileReachedBlock(value.value("native_ground", false),
                     contact, value.value("render_position", std::array<double, 3>{}))},
                     {"position", ysm::nativeAnimationPosition(value.value("position", std::array<double, 3>{}))},
+                    {"vehicle_heading", value.value("boat", false) ? ysm::boatHeading(value.value("previous_yaw", value.value("yaw", 0.f)),
+                        value.value("yaw", 0.f), value.value("alpha", 1.f)) : value.value("yaw", 0.f)},
+                    {"boat_carrier", ysm::boatCarrierYaw(ysm::boatHeading(value.value("previous_yaw", value.value("yaw", 0.f)),
+                        value.value("yaw", 0.f), value.value("alpha", 1.f)), value.value("render_body_yaw", 0.f))},
                     {"player_y_offset", ysm::sourcePlayerRenderYOffset(value.value("crouching", false), value.value("world_body", false))},
                     {"yaw", rotation.yaw}, {"pitch", rotation.pitch}});
             }

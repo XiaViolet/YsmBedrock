@@ -1,4 +1,5 @@
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -105,11 +106,11 @@ class HandAnimationTests(unittest.TestCase):
         self.assertEqual(rows[1]['layers'][-1]['name'], 'tac:reload')
         self.assertEqual([row['authored_gun_pose'] for row in rows], [False, True, True, False])
 
-    def run_frames(self, clips, frames, origin='', fallbacks=()):
+    def run_frames(self, clips, frames, origin='', fallbacks=(), container=0):
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / 'hands.json'
             path.write_text(json.dumps({'animations': clips, 'ysm_origin_version': origin,
-                                        'ysm_fallback_animations': fallbacks}), encoding='utf-8')
+                                        'ysm_fallback_animations': fallbacks, 'ysm_binary_container_version': container}), encoding='utf-8')
             result = subprocess.run([str(EXE), '--hand-animation-file', str(path), json.dumps({'frames': frames})],
                                     capture_output=True, encoding='utf-8', timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -292,6 +293,37 @@ class HandAnimationTests(unittest.TestCase):
         self.assertEqual(report['frames'][0]['pose']['MiaoJian']['scale'], [0, 0, 0])
         self.assertIn('hold_mainhand:sword', [l['name'] for l in report['frames'][1]['layers']])
         self.assertTrue(all(v > 0 for v in report['frames'][1]['pose']['MiaoJian']['scale']))
+
+    @unittest.skipUnless(os.environ.get('YSM_TEST_FIREFLY'), 'requires the original Firefly .ysm')
+    def test_packed_firefly_weapon_tracks_stop_at_the_authored_tail(self):
+        pack = os.environ['YSM_TEST_FIREFLY']
+        data = json.loads(subprocess.check_output([EXE, '--animation-sets', pack]))['body']
+        self.assertEqual(data['ysm_origin_version'], 0)
+        self.assertGreaterEqual(data['ysm_binary_container_version'], 19)
+        for item, category in [('diamond_sword','sword'),('diamond_axe','axe'),('bow','bow'),
+                               ('diamond_pickaxe','pickaxe'),('shield','shield'),('trident','spear'),('mace','mace')]:
+            with self.subTest(item=item):
+                name = 'hold_mainhand:' + category if item != 'mace' else 'hold_mainhand$minecraft:mace'
+                clip = data['animations'][name]
+                self.assertNotIn(name, data['ysm_fallback_animations'])
+                self.assertEqual(clip['loop'], 'hold_on_last_frame')
+                frames = [dict(time=t,items=[dict(id='minecraft:'+item,category=category)]) for t in (0,.25,.75,2,4,5,6)]
+                r = json.loads(subprocess.check_output([EXE,'--player-animations',pack,json.dumps(dict(frames=frames))]))
+                self.assertEqual(r['expression_failures'], 0)
+                layers = [f['controllers']['coded']['player.hold_mainhand'] for f in r['frames']]
+                self.assertTrue(all(s['animation'] == name and s['cycle'] == 0 for s in layers))
+                for s in layers[-3:]:
+                    self.assertAlmostEqual(s['sample_time'], clip['animation_length'])
+
+    def test_unset_binary_origin_uses_container_only_for_loop_compatibility(self):
+        clip = {'loop': 'hold_on_last_frame', 'animation_length': .75,
+                'bones': {'blade': {'position': {'0': [0,0,0], '.75': [8,0,0]}}}}
+        items = [{'id': 'minecraft:diamond_sword', 'category': 'sword'}]
+        for version, origin, hold in [(18,0,False), (19,0,True), (27,0,True), (32,18,False), (32,31,True)]:
+            with self.subTest(container=version, origin=origin):
+                frames = self.run_frames({'hold_mainhand:sword':clip},
+                    [dict(time=t,items=items) for t in (0,.25,.75,1,3,6)], origin=origin, container=version)
+                self.assertEqual(frames[-1]['pose']['blade']['position'][0] == 8, hold)
 
     def test_origin_version_boundary_selects_authored_or_legacy_hold_loop(self):
         clip = {'animation_length': 1, 'bones': {'arm': {'position': ['q.anim_time', 0, 0]}},

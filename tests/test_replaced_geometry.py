@@ -39,13 +39,13 @@ class ReplacedGeometryTests(unittest.TestCase):
             self.assertGreaterEqual(drawable, 120)
         self.assertEqual(len(load('minecraft:arrow')['one_sided_parts']), 89)
 
-    def build(self, bones, description=None, visual=False, kind='vehicle'):
+    def build(self, bones, description=None, visual=False, kind='vehicle', entity=None):
         geometry = {'format_version': '1.12.0', 'minecraft:geometry': [{
             'description': dict({'identifier': 'geometry.authored', 'texture_width': 2, 'texture_height': 2},
                                 **(description or {})), 'bones': bones}]}
         animation = {'animations': {'ground': {'bones': {'Head': {
             'position': ["ysm.bone_transparency('Head',0)", 0, 0]}}}}} if visual else {'animations': {}}
-        entity = 'arrow' if kind == 'projectile' else 'boat'
+        entity = entity or ('arrow' if kind == 'projectile' else 'minecart')
         section = 'projectiles' if kind == 'projectile' else 'vehicles'
         return self.invoke({section: [self.entry(match=[entity])]}, {'kind': kind, 'entity_type': entity},
                            {'target.json': json.dumps(geometry).encode(),
@@ -68,6 +68,18 @@ class ReplacedGeometryTests(unittest.TestCase):
         self.assertEqual(bones[-1], {'name': pitch, 'parent': yaw, 'pivot': [0, 0, 0]})
         self.assertNotIn(yaw, report['body_bones'])
         self.assertNotIn(pitch, report['body_bones'])
+
+    def test_only_boats_wrap_all_authored_roots_in_the_heading_carrier(self):
+        for entity in ('boat','chest_boat','horse','pig','minecart'):
+            with self.subTest(entity=entity):
+                r = self.build([{'name':'a'}, {'name':'b'}, {'name':'c','parent':'a'}], entity=entity)
+                bones = r['geometry']['minecraft:geometry'][0]['bones']
+                expected = entity in ('boat','chest_boat')
+                self.assertEqual(bool(r['boat_yaw_carrier']), expected)
+                self.assertEqual(len(bones), 3 + expected)
+                self.assertEqual(bones[2]['parent'], bones[0]['name'])
+                for root in bones[:2]:
+                    self.assertEqual(root.get('parent', ''), r['boat_yaw_carrier'])
 
     def test_vehicle_geometry_does_not_receive_projectile_orientation_carriers(self):
         report = self.build([{'name': 'Root'}])

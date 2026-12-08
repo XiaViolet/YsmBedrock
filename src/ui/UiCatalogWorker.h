@@ -44,42 +44,7 @@ inline std::filesystem::path pathOf(std::string const& text) {
 
 // Full-resolution decoration is kept by the large preview. The ten visible thumbnails must fit the card cache.
 inline std::shared_ptr<TextureImage const> decoration(std::shared_ptr<TextureImage const> source) {
-    if (!source || !source->width || !source->height ||
-        source->rgba.size() != std::size_t(source->width) * source->height * 4) return {};
-    auto sw = source->width, sh = source->height;
-    double scale = std::min({1., double(2 * width) / sw, double(2 * height) / sh});
-    auto w = std::max(1u, unsigned(std::lround(sw * scale)));
-    auto h = std::max(1u, unsigned(std::lround(sh * scale)));
-    if (w == sw && h == sh && source->encoded.empty()) return source;
-    TextureImage item{source->path, w, h, {}, {}, "RGBA"};
-    if (w == sw && h == sh) {
-        item.rgba = source->rgba;
-        return std::make_shared<TextureImage const>(std::move(item));
-    }
-    item.rgba.resize(std::size_t(w) * h * 4);
-    // Integrate each texel's covered area in premultiplied alpha so transparent borders cannot tint fine lettering.
-    for (unsigned y = 0; y < h; ++y) {
-        auto top = y * sh, bottom = top + sh;
-        for (unsigned x = 0; x < w; ++x) {
-            auto left = x * sw, right = left + sw;
-            std::uint64_t alpha = 0, rgb[3]{};
-            for (auto sy = top / h; sy * h < bottom; ++sy) {
-                auto dy = std::min(bottom, (sy + 1) * h) - std::max(top, sy * h);
-                for (auto sx = left / w; sx * w < right; ++sx) {
-                    auto dx = std::min(right, (sx + 1) * w) - std::max(left, sx * w);
-                    auto pixel = &source->rgba[(std::size_t(sy) * sw + sx) * 4];
-                    auto weight = std::uint64_t(dx) * dy * pixel[3];
-                    alpha += weight;
-                    for (int c = 0; c < 3; ++c) rgb[c] += weight * pixel[c];
-                }
-            }
-            auto pixel = &item.rgba[(std::size_t(y) * w + x) * 4];
-            auto area = std::uint64_t(sw) * sh;
-            pixel[3] = static_cast<unsigned char>((alpha + area / 2) / area);
-            if (alpha) for (int c = 0; c < 3; ++c) pixel[c] = static_cast<unsigned char>((rgb[c] + alpha / 2) / alpha);
-        }
-    }
-    return std::make_shared<TextureImage const>(std::move(item));
+    return fitRgbaImage(std::move(source), 2 * width, 2 * height);
 }
 
 inline std::shared_ptr<TextureImage const> render(ModelPack const& pack, PreviewDepthRenderer& renderer,

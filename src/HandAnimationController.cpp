@@ -72,7 +72,9 @@ HandAnimationController::HandAnimationController(Json const& animations) {
     auto version = animations.value("ysm_origin_version", Json(""));
     if (version.is_number_unsigned()) {
 
-        authoredHandLoop = version.get<std::uint32_t>() >= 19;
+        auto origin = version.get<std::uint32_t>();
+        // Some modern exporters leave historical provenance unset. The wire identity still uses the raw zero.
+        authoredHandLoop = origin >= 19 || (origin == 0 && animations.value("ysm_binary_container_version", 0u) >= 19);
     } else authoredHandLoop = usesFileHandLoop(version.get<std::string>());
     for (auto const& name : animations.value("ysm_fallback_animations", Json::array()))
         fallbackClips.insert(name.get<std::string>());

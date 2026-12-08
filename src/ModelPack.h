@@ -88,9 +88,11 @@ struct ModelPack {
     std::string renderKey() const;
     ModelTexture const& currentTexture() const { return textures.at(selectedTexture); }
     bool selectTexture(std::string const& name);
+    bool isCatalogCard() const { return catalogCard; }
     std::optional<std::uint32_t> binaryOriginVersion() const { return legacyOriginVersion; }
 private:
     std::shared_ptr<std::filesystem::path> voiceSource;
+    bool catalogCard = false;
     enum class LoadPurpose { Full, Card, CardWithArtwork };
     static ModelPack loadImpl(std::filesystem::path const& source, bool roomInput,
         std::map<std::string, std::filesystem::path>* directoryMembers, LoadPurpose purpose = LoadPurpose::Full);

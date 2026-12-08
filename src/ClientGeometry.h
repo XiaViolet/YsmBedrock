@@ -56,9 +56,9 @@ struct ClientGeometry {
     std::map<std::string, std::vector<std::string>> unmappedHandLocators;
     std::string headLocator;
     std::string bodyRoot;
-    std::string projectileYawCarrier, projectilePitchCarrier;
+    std::string projectileYawCarrier, projectilePitchCarrier, boatYawCarrier;
     static ClientGeometry build(ModelPack const& pack);
-    static ClientGeometry buildTarget(ReplacedModelTarget const& target);
+    static ClientGeometry buildTarget(ReplacedModelTarget const& target, bool boat);
     Json report() const;
 };
 }

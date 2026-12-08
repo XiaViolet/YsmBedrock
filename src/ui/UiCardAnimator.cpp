@@ -4,7 +4,7 @@
 #include <future>
 
 namespace ysm {
-UiCardAnimator::UiCardAnimator() : wakeEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+UiCardAnimator::UiCardAnimator(std::size_t budget) : residentBudget(budget), wakeEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
 void UiCardAnimator::notifyFrame() {
     lastFrameAt.store(seconds(), std::memory_order_relaxed);
     frameSeq.fetch_add(1, std::memory_order_release);
@@ -64,7 +64,7 @@ void UiCardAnimator::run() {
         bool changed = false;
         for (std::size_t i = 0; i < images.size(); ++i) {
             auto it = findSlot(jobs[i].serial);
-            if (it == slots.end() || it->interactionRevision != jobs[i].interactionRevision)
+            if (it == slots.end() || !it->active || it->interactionRevision != jobs[i].interactionRevision)
                 continue;
             auto& image = images[i];
             if (!it->card.tiles) {
@@ -72,6 +72,7 @@ void UiCardAnimator::run() {
                 image.rgba.resize(image.width * 180 * 4);
             }
             image.path = it->card.source;
+            it->imageTime = jobs[i].imageTime;
             it->image = std::make_shared<TextureImage const>(std::move(image));
             changed = true;
         }
@@ -119,29 +120,38 @@ void UiCardAnimator::run() {
                     actor.used = now;
                     actors.emplace(slot->serial, std::move(actor));
                     slot->active = true;
-                    std::size_t resident = 0;
-                    for (auto const& [id, item] : actors) resident += item.bytes;
-                    while (resident > (256u << 20) && actors.size() > 1) {
-                        auto victim = actors.end();
-                        for (auto a = actors.begin(); a != actors.end(); ++a)
-                            if (a->first != slot->serial &&
-                                (victim == actors.end() || a->second.used < victim->second.used))
-                                victim = a;
-                        resident -= victim->second.bytes;
-                        auto evicted = findSlot(victim->first);
-                        if (evicted != slots.end()) {
-                            evicted->active = false;
-                            evicted->retry = now + 3.;
-                        }
-                        retiredLoads.push_back(std::move(victim->second));
-                        actors.erase(victim);
-                        ++evictions;
+                    if (slot->image) {
+                        // Resume at the displayed pose; time spent evicted or loading is not animation time.
+                        slot->start = now - slot->imageTime;
+                        slot->state = {};
+                        slot->state.update(slot->card.hover, slot->card.focus, slot->imageTime);
+                        slot->nextDue = 0.;
                     }
                 }
             } catch (std::exception const&) {
                 if (slot != slots.end()) slot->failed = true;
             }
             it = loads.erase(it);
+        }
+        std::size_t resident = 0;
+        for (auto const& [id, actor] : actors) resident += actor.bytes;
+        while (resident > residentBudget && actors.size() > 1) {
+            auto victim = actors.end();
+            for (auto it = actors.begin(); it != actors.end(); ++it) {
+                auto slot = findSlot(it->first);
+                // Give each card a first thumbnail and protect both pointer and keyboard interaction.
+                if (slot == slots.end() || !slot->image || slot->card.hover || slot->card.focus || slot->nextDue == 0.) continue;
+                if (victim == actors.end() || it->second.used < victim->second.used) victim = it;
+            }
+            if (victim == actors.end()) break;
+            auto slot = findSlot(victim->first);
+            slot->active = false;
+            slot->suspended = true;
+            ++slot->interactionRevision;
+            resident -= victim->second.bytes;
+            retiredLoads.push_back(std::move(victim->second));
+            actors.erase(victim);
+            ++evictions;
         }
         if (!retiredLoads.empty()) {
             // Large rigs from an obsolete page can finish loading after the next page opens.
@@ -152,7 +162,7 @@ void UiCardAnimator::run() {
         if (stop || seen != revision) continue;
         for (auto& slot : slots) {
             if (loads.size() >= 3) break;
-            if (slot.failed || slot.retry > now || actors.contains(slot.serial) || loads.contains(slot.serial))
+            if (slot.failed || slot.suspended || actors.contains(slot.serial) || loads.contains(slot.serial))
                 continue;
             try {
                 loads.emplace(slot.serial, std::async(std::launch::async, [card = slot.card, root = library] {
@@ -221,10 +231,7 @@ void UiCardAnimator::run() {
         bool immediate = false;
         for (auto& s : slots) {
             if (s.failed) continue;
-            if (!actors.contains(s.serial)) {
-                if (s.retry > now) next = std::min(next, s.retry);
-                continue;
-            }
+            if (!actors.contains(s.serial)) continue;
             if (driven) {
                 if (!dueOnBeat && !needsImmediate(s)) continue;
             } else {
@@ -233,6 +240,7 @@ void UiCardAnimator::run() {
             }
             if (ringFull && !needsImmediate(s)) continue;
             jobs.push_back(s);
+            jobs.back().imageTime = now - s.start;
             immediate |= needsImmediate(s);
             if (jobs.size() == (s.card.tiles ? 4u : 10u)) break;
         }

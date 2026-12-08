@@ -228,6 +228,7 @@ Json descriptor(legacy::LegacyModel const& model) {
 void writeModel(legacy::LegacyModel const& model, Writer const& out) {
     if (!model.player) throw std::runtime_error("Legacy YSM has no player model");
     auto manifest = descriptor(model);
+    manifest["ysm_binary_container_version"] = model.version;
     if (model.export_info)
         manifest["export"] = {{"timestamp", model.export_info->timestamp}, {"extra", model.export_info->extra}};
     if (!model.info.hash.empty()) {

@@ -15,6 +15,20 @@ inline double sourcePlayerRenderYOffset(bool crouching, bool worldBody) {
     return worldBody ? 0.01 - (crouching ? 0.125 : 0.0) : 0.0;
 }
 
+// Bedrock 1.26.60.05: a boat reporting yaw 0 moves east (+X), which is player/Java yaw -90.
+inline constexpr float boatYawOffset = -90.f;
+inline float vehicleHeading(float yaw, bool boat) {
+    return boat ? yaw + boatYawOffset : yaw;
+}
+
+inline float boatHeading(float previous, float current, float alpha) {
+    auto t = std::isfinite(alpha) ? std::clamp(alpha, 0.f, 1.f) : 0.f;
+    return vehicleHeading(previous + std::remainder(current - previous, 360.f) * t, true);
+}
+inline float boatCarrierYaw(float heading, float renderBodyYaw) {
+    return std::remainder(heading - renderBodyYaw, 360.f);
+}
+
 struct ProjectileBlockContact {
     bool embedded = false;
     std::array<double, 3> position{};

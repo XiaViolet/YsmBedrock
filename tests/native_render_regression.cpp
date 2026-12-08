@@ -5,6 +5,7 @@
 #include "ShieldBlockReaction.h"
 #include "IndexedBodyPose.h"
 #include "ClientGeometry.h"
+#include "RenderSpace.h"
 #include "LocatorRules.h"
 #include "SkinPublication.h"
 
@@ -245,6 +246,10 @@ void skinPublication() {
 }
 
 int main() {
+    require(boatHeading(0, 0, 1) == -90.f && boatHeading(90, 90, 1) == 0.f, "east and south motor tests on 1.26.60.05");
+    require(boatHeading(179, -179, .5f) == 90.f && boatCarrierYaw(90, -90) == 180.f,
+        "interpolate across the wrap and remove the renderer body yaw");
+    require(vehicleHeading(37, false) == 37, "other vehicle headings are unchanged");
     for (double invalid : {0., std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
         for (unsigned axis = 0; axis < 3; ++axis) {
             Triple scale{1, -1, .7};

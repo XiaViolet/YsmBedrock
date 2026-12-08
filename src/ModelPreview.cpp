@@ -111,9 +111,9 @@ std::uint64_t ModelPreview::poseDigest(Pose const& bones, BoneVisuals const& vis
 
     return hash ? hash : 1;
 }
-static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool cutout);
+static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool cutout, bool compact);
 ModelPreview::ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSampler const> bodySampler)
-    : geometry(std::make_shared<Json const>(source.mainGeometry)), controllerDocument(std::make_shared<Json const>(source.controllers)),
+    : geometry(source.isCatalogCard() ? nullptr : std::make_shared<Json const>(source.mainGeometry)), controllerDocument(std::make_shared<Json const>(source.controllers)),
       catalogClip(source.descriptor.at("properties").value("preview_animation", std::string{})), textures(source.textures),
       background(source.previewBackground), foreground(source.previewForeground),
       thumbnailImage(source.thumbnail ? source.thumbnail : source.icon),
@@ -121,9 +121,9 @@ ModelPreview::ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSam
       forceCutout(source.descriptor.at("properties").value("all_cutout", false)),
       catalogFixedRotation(field(source.descriptor.at("properties"), "disable_preview_rotation") == true),
       catalogWidthScale(source.widthScale), catalogHeightScale(source.heightScale),
-      sampler(bodySampler ? std::move(bodySampler) : std::make_shared<AnimationSampler const>(source.bodyAnimations(), *geometry)),
+      sampler(bodySampler ? std::move(bodySampler) : std::make_shared<AnimationSampler const>(source.bodyAnimations(), source.mainGeometry)),
       controllers(source.controllers,ControllerPolicy::SourcePackage) {
-    rigGeometry = bakeRig(geometry->at("minecraft:geometry").at(0), forceCutout);
+    rigGeometry = bakeRig(source.mainGeometry.at("minecraft:geometry").at(0), forceCutout, source.isCatalogCard());
     evaluation.expressions.physics=std::make_shared<MolangPhysics>();
     auto fields=controllers.roamingFields(*sampler,false,RoamingLimit::LocalOnly);auto uiFields=ModelUiBindings(source.descriptor).roamingFields();fields.insert(uiFields.begin(),uiFields.end());
     previewFields = std::move(fields);
@@ -147,11 +147,11 @@ std::size_t documentBytes(Json const& value) {
 }
 }
 std::size_t ModelPreview::cardStateBytes(bool ownsAssets) const {
-    auto const& bones = geometry->at("minecraft:geometry").at(0).at("bones");
-    // Each actor owns controller and pose state. Tile actors share the model's immutable geometry, tracks and skins.
-    auto bytes = sizeof(*this) + bones.size() * 2048 + documentBytes(*controllerDocument);
+    // Budget the two pose maps (preview and controller) with their tree links. Tile actors share immutable assets.
+    constexpr auto poseNodeBytes = sizeof(Pose::value_type) + 3 * sizeof(void*);
+    auto bytes = sizeof(*this) + rigGeometry->bones.size() * 2 * poseNodeBytes;
     if (ownsAssets) {
-        bytes += rigGeometry->approxBytes() + documentBytes(*geometry) + documentBytes(*controllerDocument) + sampler->compiledTrackBytes();
+        bytes += rigGeometry->approxBytes() + (geometry ? documentBytes(*geometry) : 0) + documentBytes(*controllerDocument) + sampler->compiledTrackBytes();
         for (auto const& skin : textures) if (skin.uv) bytes += skin.uv->rgba.capacity();
     }
     return bytes;
@@ -432,7 +432,7 @@ struct GeometryFaces {
     }
 };
 
-static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool cutout) {
+static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool cutout, bool compact) {
     auto rig = std::make_shared<PreviewRigGeometry>();
     auto const& src = model.at("bones");
     std::map<std::string, std::size_t> byName;
@@ -468,6 +468,9 @@ static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool
     static TextureImage const unused{};
     faces.append(model, {}, {}, glm::dmat4(1), unused, false, cutout, nullptr, nullptr, {}, nullptr, nullptr,
                  rig.get());
+    // A card never appends vertices after baking. Release vector growth slack before admitting it to the page.
+    if (compact && (rig->vertices.capacity() - rig->vertices.size()) * sizeof(PreviewRigVertex) > (1u << 20))
+        rig->vertices.shrink_to_fit();
     return rig;
 }
 
@@ -611,6 +614,7 @@ std::vector<GunArmVertex> gunArmVertices(ClientGeometry const& geometry, bool le
 GeometryFaces ModelPreview::collect(std::string const& clip, double time, PreviewCamera const& view,
     std::size_t texture, PreviewPose const* live, PreviewShoulders shoulders, PreviewHandGrips* grips) const {
     GeometryFaces geometryFrame;
+    if (!geometry) return geometryFrame;
     auto& [faces, low, high] = geometryFrame;
     auto const& image=*textures[std::min(texture,textures.size()-1)].uv;
     auto const& model=geometry->at("minecraft:geometry").at(0);
@@ -721,6 +725,7 @@ PreviewMesh ModelPreview::meshInFrame(std::string const& clip, double time, Prev
 }
 GeometryFaces ModelPreview::collectLibrary(std::string const& clip, double time, PreviewCamera const& view,
     TextureImage const& skin, std::size_t texture) const {
+    if (!geometry) return {};
     auto pose = samplePose(clip, time, texture, &view);
 
     auto root = glm::scale(glm::dmat4(1), glm::dvec3(-1)) * rotate({view.pitch, 0, 0}) * rotate({0, view.yaw, 0});
@@ -743,7 +748,7 @@ PreviewMesh ModelPreview::meshInLibrary(std::string const& clip, double time, Pr
 }
 
 PreviewMesh ModelPreview::meshInCatalogCard(std::size_t texture, PreviewPose const& pose, float width, float height) const {
-    if (textures.empty()) return {};
+    if (!geometry || textures.empty()) return {};
     auto skin = textures[std::min(texture, textures.size() - 1)].uv;
     if (!skin) return {};
     namespace card = ui::catalogProjection;

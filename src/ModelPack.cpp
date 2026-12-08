@@ -233,7 +233,7 @@ bool ModelPack::isSourceDirectory(std::filesystem::path const& path) {
 
 namespace {
 constexpr std::uint32_t legacyCacheMagic = 0x59334D56u;
-constexpr std::uint32_t legacyCacheVersion = 2;
+constexpr std::uint32_t legacyCacheVersion = 3;
 constexpr std::uint64_t legacyCacheLimit = 256u << 20;
 
 constexpr std::uint64_t legacyCacheWriteLimit = 64u << 20;
@@ -1254,6 +1254,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     Source input(source, roomInput);
     mark("archive_open_ms", totalStarted);
     ModelPack result;
+    result.catalogCard = card;
     auto sectionStarted = std::chrono::steady_clock::now();
     result.descriptor = readManifest(input, &result.warnings);
     mark("manifest_ms", sectionStarted);
@@ -1370,6 +1371,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
         auto uv = texturePath(item);
         ModelTexture texture;
         texture.uv = input.image(uv, !card);
+        if (card) texture.uv = fitRgbaImage(texture.uv, 1024, 1024);
 
         texture.name = fixedName.empty() ? textureRules::textureGroupName(uv) : fixedName;
         if (texture.name.empty()) throw std::runtime_error("Empty texture group name: " + uv);
@@ -1418,7 +1420,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     reserveObject(result.animations, animations.size());
     double animationNormalizeMs = 0, animationWaitMs = 0;
     for (auto const& [group, path] : animations.items()) {
-        if (card && (group == "arm" || group == "fp_arm")) continue;
+        if (card && group != "main" && group != "extra") continue;
         if (path.is_null()) continue;
         auto name = javaString(path);
         if (!name) throw std::runtime_error("Invalid player animation file map");
@@ -1742,6 +1744,8 @@ Json ModelPack::bodyAnimations() const {
     }
     result["ysm_merge_multiline_expr"] = descriptor.at("properties").value("merge_multiline_expr", false);
     result["ysm_legacy_molang"] = true;
+    if (legacyOriginVersion)
+        result["ysm_binary_container_version"] = descriptor.value("ysm_binary_container_version", 0u);
     result["ysm_origin_version"] = legacyOriginVersion ? Json(*legacyOriginVersion)
         : Json(descriptor.at("properties").value("originVer", ""));
     result["ysm_functions"] = functions;

@@ -6,6 +6,8 @@ import math
 import pathlib
 import subprocess
 import unittest
+import tempfile
+import zipfile
 
 from test_import import EXE, SAMPLE
 
@@ -51,6 +53,28 @@ class RenderSpaceTests(unittest.TestCase):
         basis = [self.engine['cases']['position_' + axis][12:15] for axis in 'xyz']
         model = [sum(logical[a] * basis[a][r] for a in range(3)) for r in range(3)]
         return [-model[0], -model[1], model[2]]
+
+    def test_measured_boat_headings_and_wine_fox_seats_share_one_axis(self):
+        # 1.26.60.05 rider moving forward. In both captures the generic render body yaw was zero.
+        samples = [(0, 0, .3787, 0), (90, 0, 0, .1453)]
+        pack = pathlib.Path(__file__).resolve().parents[1] / 'assets/ysm-wine-fox.zip'
+        with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(pack) as archive:
+            rig = pathlib.Path(tmp) / 'boat.json'
+            rig.write_bytes(archive.read('models/boat.json'))
+            frames = pathlib.Path(tmp) / 'seats.json'
+            for raw, body, dx, dz in samples:
+                heading = math.degrees(math.atan2(-dx, dz))
+                row, = self.invoke([dict(yaw=raw, render_body_yaw=body, boat=True)])
+                self.assertAlmostEqual(row['vehicle_heading'], heading)
+                body_matrix = multiply(rotate('y', 180-body), BASIS)
+                native = multiply(multiply(body_matrix, rotate('y', row['boat_carrier'])), BASIS)
+                self.assert_matrix_equal(native, rotate('y', 180-heading))
+                frames.write_text(json.dumps([dict(seat=i, yaw=raw, boat=True, bones={}, custom_player=False) for i in (0,1)]))
+                seats = json.loads(subprocess.check_output([EXE, '--passenger-locators', rig, frames]))
+                length = math.hypot(dx, dz)
+                for matrix, z in zip(seats, (9,21)):
+                    self.assertAlmostEqual(matrix[12], -dx / length * z / 16, places=5)
+                    self.assertAlmostEqual(matrix[14], -dz / length * z / 16, places=5)
 
     def test_replicated_ground_waits_for_the_visible_projectile_to_reach_the_block(self):
         # The recorded Alice shots stayed at their release position after the

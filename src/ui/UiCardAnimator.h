@@ -64,6 +64,7 @@ public:
             return source == other.source && texture == other.texture && tiles == other.tiles && roomFile == other.roomFile && spec == other.spec && origin == other.origin && stamp == other.stamp && roomDigest == other.roomDigest && roomSize == other.roomSize;
         }
     };
+    explicit UiCardAnimator(std::size_t residentBudget = 512u << 20);
     static UiCardAnimator& instance() { static UiCardAnimator animator; return animator; }
     void notifyFrame();
     void setDisplayRefreshHz(int hz) {
@@ -76,10 +77,12 @@ public:
     void show(std::vector<Card> const& cards, int quality, std::filesystem::path const& root = {}, int fps = 0) {
         std::scoped_lock lock(mutex);
         auto now = seconds();
-        bool changed = slots.size() != cards.size() || fpsLimit != fps || level != quality || library != root;
+        const bool pageChanged = library != root || cards.size() != slots.size() ||
+            !std::equal(cards.begin(), cards.end(), slots.begin(), [](auto const& c, auto const& s) { return c.same(s.card); });
+        bool changed = pageChanged || fpsLimit != fps || level != quality;
         if (!changed) {
             for (std::size_t i = 0; i < cards.size(); ++i)
-                if (!slots[i].card.same(cards[i]) || slots[i].card.hover != cards[i].hover ||
+                if (slots[i].card.hover != cards[i].hover ||
                     slots[i].card.focus != cards[i].focus) { changed = true; break; }
         }
         if (!changed) return;
@@ -89,10 +92,11 @@ public:
             Slot slot;
             if (found != slots.end() && library == root) slot = std::move(*found);
             else { slot.serial = ++serial; slot.start = now; }
+            if (pageChanged || card.hover || card.focus) slot.suspended = false;
             if (card.hover != slot.card.hover || card.focus != slot.card.focus) {
                 slot.state.update(card.hover, card.focus, now - slot.start);
                 ++slot.interactionRevision;
-                slot.nextDue = 0.; slot.retry = 0.;
+                slot.nextDue = 0.;
                 if (card.hover || card.focus) slot.failed = false;
             }
             slot.card = card;
@@ -117,8 +121,13 @@ public:
     Json diagnostics() {
         std::scoped_lock lock(mutex);
         std::size_t active = 0, failed = 0;
-        for (auto const& slot : slots) { active += slot.active; failed += slot.failed; }
-        return {{"visible", slots.size()}, {"active", active}, {"failed", failed},
+        Json paused = Json::array();
+        for (auto const& slot : slots) {
+            active += slot.active;
+            failed += slot.failed;
+            if (slot.suspended) paused.push_back(slot.card.source);
+        }
+        return {{"suspended_sources", std::move(paused)}, {"visible", slots.size()}, {"active", active}, {"failed", failed},
                 {"display_refresh_hz", displayHz}, {"target_fps", menuPreviewFps(fpsLimit, displayHz, level)},
                 {"frame_driven", recentFrame(seconds())}, {"evictions", evictions}, {"updates", version()}, {"loading",loading}, {"batches",batches},
                 {"last_batch_ms",lastBatchMs}, {"avg_pose_ms",poseSamples ? poseMs/poseSamples : 0.},
@@ -128,7 +137,7 @@ public:
     static std::string dots() { return std::string(1 + static_cast<int>(std::fmod(seconds() * 4., 3.)), '.'); }
     ~UiCardAnimator();
 private:
-    UiCardAnimator();
+    const std::size_t residentBudget;
     void wake();
     std::atomic<std::uint64_t> frameSeq{0};
     std::atomic<double> lastFrameAt{-1.};
@@ -142,9 +151,9 @@ private:
     struct Slot {
         Card card;
         std::uint64_t serial = 0, interactionRevision = 0;
-        double start = 0., nextDue = 0., retry = 0.;
+        double start = 0., nextDue = 0., imageTime = 0.;
         cardart::Interaction state;
-        bool active = false, failed = false;
+        bool active = false, failed = false, suspended = false;
         std::shared_ptr<TextureImage const> image;
     };
     struct Actor {

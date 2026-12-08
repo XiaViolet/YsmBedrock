@@ -87,6 +87,11 @@ static MolangValue projectileOwner(Actor const* owner) {
     return MolangValue("projectile_owner", std::move(values));
 }
 
+static float interpolatedBoatHeading(Actor const& actor, float alpha) {
+    auto const& rotation = *actor.mBuiltInComponents->mActorRotationComponent;
+    return boatHeading(rotation.mRotPrev->y, rotation.mRot->y, alpha);
+}
+
 struct TargetPlayback {
     ClientGeometry geometry;
     AnimationSampler sampler;
@@ -106,7 +111,7 @@ struct TargetPlayback {
     ReplacedAnimationInput inputSnapshot;
     Json projectileSnapshot;
     Json nativePoseSnapshot;
-    float projectileYaw = 0, projectilePitch = 0;
+    float projectileYaw = 0, projectilePitch = 0, boatYaw = 0;
     std::weak_ptr<DataDrivenModel> model;
     bool forceCutout;
     bool visualMaterials;
@@ -183,7 +188,13 @@ struct TargetPlayback {
         input.renderPosition = {position.x + (interpolated.x - nativePosition.x), position.y + (interpolated.y - nativePosition.y),
             position.z + (interpolated.z - nativePosition.z)};
         input.velocity = {velocity.x, velocity.y, velocity.z};
-        input.yaw = input.viewYaw = input.bodyYaw = actor.getRotation().y;
+        auto yaw = actor.getRotation().y;
+        if (!geometry.boatYawCarrier.empty()) {
+            yaw = interpolatedBoatHeading(actor, static_cast<float>(alpha));
+            // A southbound boat reported rotation 90 but render body yaw 0; a fixed carrier alone loses turns.
+            boatYaw = boatCarrierYaw(yaw, actor.getInterpolatedBodyYaw(static_cast<float>(std::clamp(alpha, 0., 1.))));
+        }
+        input.yaw = input.viewYaw = input.bodyYaw = yaw;
         input.headPitch = -actor.getRotation().x;
         input.onGround = actor.isOnGround();
         input.onFire = actor.isOnFire();
@@ -260,7 +271,7 @@ struct TargetPlayback {
             if (!std::all_of(bones.begin(), bones.end(), [&](auto const& bone) {
                 auto name = bone.mName->getString();
                 return geometry.bodyBones.contains(name) || geometry.opacityParts.contains(name)
-                    || name == geometry.projectileYawCarrier || name == geometry.projectilePitchCarrier;
+                    || name == geometry.projectileYawCarrier || name == geometry.projectilePitchCarrier || name == geometry.boatYawCarrier;
             })) continue;
             for (auto& bone : bones) {
                 auto name = bone.mName->getString();
@@ -277,6 +288,8 @@ struct TargetPlayback {
                         {"previous_matrix", std::move(columns)}};
                 }
                 for (int channel = 0; channel < 3; ++channel) *transform[channel] = *baseline[channel];
+                // The native XY basis reflection reverses the carrier's Y rotation in world space.
+                if (name == geometry.boatYawCarrier) transform[1]->y += boatYaw;
                 if (name == geometry.projectileYawCarrier) transform[1]->y += projectileYaw;
                 if (name == geometry.projectilePitchCarrier) transform[1]->z += projectilePitch;
                 auto logical = geometry.bodyBones.find(name);
@@ -676,7 +689,8 @@ std::optional<glm::mat4> NativeReplacedResources::passengerTransform(
         auto p = a.getInterpolatedPosition(alpha);
         return glm::vec3(p.x, p.y + a.getFeetPos().y - a.getPosition().y, p.z);
     };
-    auto matrix = passengerLocator(ctx, seat, vehicle.getInterpolatedBodyYaw(alpha), feet(vehicle) - feet(rider), customPlayer);
+    auto yaw = entry.playback->geometry.boatYawCarrier.empty() ? vehicle.getInterpolatedBodyYaw(alpha) : interpolatedBoatHeading(vehicle, alpha);
+    auto matrix = passengerLocator(ctx, seat, yaw, feet(vehicle) - feet(rider), customPlayer);
     if (!matrix) return {};
     ++entry.playback->passengerDraws;
     entry.playback->lastPassengerSeat = seat;
@@ -1265,7 +1279,8 @@ std::shared_ptr<DataDrivenModel> NativeReplacedResources::resolveModel(Actor& ac
     Json report{{"target", target->id}, {"entity", actor.getActorIdentifier().mCanonicalName->getString()},
         {"actor_id", key.second}, {"stage", "model_preparation"}};
     try {
-        auto built = ClientGeometry::buildTarget(*target);
+        bool boat = actor.hasType(ActorType::BoatRideable) || actor.hasType(ActorType::ChestBoatRideable);
+        auto built = ClientGeometry::buildTarget(*target, boat);
         auto bytes = built.document.dump();
         auto name = "geometry.ysm_bedrock.target_" + contentSha256(std::span(
             reinterpret_cast<unsigned char const*>(bytes.data()), bytes.size())).substr(0, 24);

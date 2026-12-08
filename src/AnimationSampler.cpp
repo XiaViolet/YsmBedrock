@@ -356,7 +356,10 @@ std::shared_ptr<AnimationSampler::Compiled const> AnimationSampler::compile(Json
                 };
                 if (data.is_object()) {
                     if (data.contains("pre") || data.contains("post")) append(0, data);
-                    else for (auto const& [stamp, value] : data.items()) append(timestamp(stamp), value);
+                    else {
+                        track.keys.reserve(data.size());
+                        for (auto const& [stamp, value] : data.items()) append(timestamp(stamp), value);
+                    }
                 } else append(0, data);
                 if (track.keys.empty()) continue;
                 std::sort(track.keys.begin(), track.keys.end(), [](auto const& a, auto const& b) { return a.time < b.time; });

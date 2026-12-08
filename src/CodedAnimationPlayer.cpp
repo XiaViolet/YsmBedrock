@@ -282,6 +282,6 @@ void CodedAnimationPlayer::observe(AnimationSampler const& sampler, Pose& pose, 
 Json CodedAnimationPlayer::report() const {
     char const* state = phase == Phase::Idle ? "idle" : phase == Phase::Beginning ? "beginning" : phase == Phase::Running ? "running" : "ending";
     return {{"animation", name}, {"phase", state}, {"entered", entered}, {"generation", generation},
-        {"finished", finished}, {"ending_at", endingAt}, {"cycle", eventCycle}, {"paused", lastCommand == CodedPlayState::Pause}};
+        {"finished", finished}, {"ending_at", endingAt}, {"sample_time", sampledTime}, {"cycle", eventCycle}, {"paused", lastCommand == CodedPlayState::Pause}};
 }
 }
