@@ -586,7 +586,8 @@ class ControllerTests(unittest.TestCase):
     def test_legacy_timeline_annotations_leave_nested_instructions_intact(self):
         clip = {'loop': True, 'timeline': {'0': [
             "['髪の動き';", 'v.a=1;', '[;', " '注释：ysm.bone_rot('hat').x'; ",
-            'v.a+=2;', '];', 'v.a*=3;', '];',
+            '  头发垂直速度物理;  ', 'v.a+=2;', '玩家x坐标增量物理', '];',
+            "v.message='中文=;';", 'v.a*=3;', '];',
         ]}}
         controllers = {'player.main': {'states': {'default': {'animations': ['a']}}}}
         for merge in (True, False):
@@ -594,6 +595,19 @@ class ControllerTests(unittest.TestCase):
                 frame, = self.invoke(controllers, {'a': clip}, [{'time': 0}],
                                      legacy_paths=True, merge_multiline=merge)
                 self.assertEqual(frame['variables']['variable.a'], 9)
+                self.assertEqual(frame['variables']['variable.message'], '中文=;')
+
+    def test_legacy_non_finite_literals_keep_channel_and_controller_expressions(self):
+        clip = {'loop': True, 'bones': {'root': {'position': [
+            'NaN + 2', '-Infinity + 3', '4 + Infinity']}}}
+        controllers = {'player.main': {'states': {'default': {
+            'on_entry': 'v.number=Infinity + 5;', 'animations': ['a'],
+        }}}}
+        frame, = self.invoke(controllers, {'a': clip}, [{'time': 0}], legacy_paths=True)
+        self.assertEqual(frame['pose']['root']['position'], [2, 3, 4])
+        self.assertEqual(frame['variables']['variable.number'], 5)
+        error = self.invoke(controllers, {'a': clip}, [{'time': 0}], succeeds=False)
+        self.assertIn('Non-finite literal', error)
 
     def test_first_running_update_after_long_blend_does_not_replay_flushed_instructions(self):
         controller = {'states': {'default': {'animations': ['once'], 'blend_transition': 1}}}

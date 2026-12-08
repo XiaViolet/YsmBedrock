@@ -794,6 +794,8 @@ struct AnimationControllers::Impl {
 };
 AnimationControllers::AnimationControllers(Json const& document, ControllerPolicy policy) : impl(std::make_unique<Impl>()) {
     auto definitions = document.value("animation_controllers", Json::object());
+    auto dialect = document.value("ysm_legacy_molang", document.value("ysm_legacy_variable_paths", false))
+        ? MolangDialect::Legacy : MolangDialect::Strict;
     if (!definitions.is_object() || definitions.size() > 512) throw std::runtime_error("Invalid controller definitions");
     for (auto const& [name, source] : definitions.items()) {
         if (name.empty() || !source.is_object()) throw std::runtime_error("Invalid controller name");
@@ -808,7 +810,7 @@ AnimationControllers::AnimationControllers(Json const& document, ControllerPolic
             state.builtin = stateName == "ysm-builtin";
             if (stateName.starts_with("ysm-entry-")) state.child = stateName.substr(10);
             auto compile = [&](std::string const& text, std::string const& field) {
-                try { return MolangProgram(text); }
+                try { return MolangProgram(text, dialect); }
                 catch (std::runtime_error const& error) {
                     if (policy == ControllerPolicy::Strict) throw;
                     ++impl->compileErrors;

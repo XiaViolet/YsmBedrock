@@ -40,10 +40,11 @@ void MolangProgram::Impl::compileFrame() {
 
 class MolangParser : public MolangLexer {
     std::size_t depth = 0;
+    MolangDialect dialect;
 public:
     std::vector<MolangNode> nodes;
     bool complex = false;
-    explicit MolangParser(std::string text) : MolangLexer(std::move(text)) {}
+    MolangParser(std::string text, MolangDialect dialect) : MolangLexer(std::move(text)), dialect(dialect) {}
     bool take(char const* symbol) {
         if (kind == TokenKind::Symbol && token == symbol) { next(); return true; }
         return false;
@@ -227,7 +228,10 @@ public:
         }
         if (name == "break") return add({MolangKind::Break, 0, "", {}});
         if (name == "continue") return add({MolangKind::Continue, 0, "", {}});
-        if (name == "nan" || name == "infinity") fail("Non-finite literal");
+        if (name == "nan" || name == "infinity") {
+            if (dialect == MolangDialect::Strict) fail("Non-finite literal");
+            return add({MolangKind::Number, 0.0, "", {}});
+        }
         if (!take("(")) {
             auto first = name.find('.');
             auto end = first == std::string::npos ? first : name.find('.', first + 1);
@@ -252,9 +256,9 @@ public:
     }
 };
 
-MolangProgram::MolangProgram(std::string const& source, bool compileFunctionFrame) {
+MolangProgram::MolangProgram(std::string const& source, MolangDialect dialect, bool compileFunctionFrame) {
     if (source.size() > 1024 * 1024) throw std::runtime_error("Molang source budget exceeded");
-    MolangParser parser(source);
+    MolangParser parser(source, dialect);
     auto root = parser.sequence(false);
     if (!parser.complex && parser.nodes.size() == 1 && parser.nodes.front().kind == MolangKind::Number) {
         literalValue = parser.nodes.front().value;

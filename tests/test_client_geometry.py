@@ -1,5 +1,6 @@
 """Check the body/hand boundary and texture-coordinate conversion."""
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -228,6 +229,44 @@ class ClientGeometryTests(unittest.TestCase):
             native = self.inspect(path)['geometry']['minecraft:geometry'][0]['bones']
             cube = next(b for b in native if b.get('cubes'))['cubes'][0]
             self.assertEqual(cube['uv'], {**faces, 'south': {'uv': [256-128/width, 128/height], 'uv_size': [0, 0]}})
+
+    @unittest.skipUnless(os.environ.get('YSM_TEST_KIPFEL_PACKED'), 'requires the original Kipfel .ysm')
+    def test_packed_player_shells_keep_their_body_and_arm_owners(self):
+        report = self.inspect(os.environ['YSM_TEST_KIPFEL_PACKED'])
+        bones = {bone['name']: bone for bone in report['geometry']['minecraft:geometry'][0]['bones']}
+        expected = {'cat': 10, 'leftfish': 3, 'rightfish': 3, 'LeftLeg': 3, 'Leftfinger2': 2,
+                    'Rightfinger2': 2, 'eyemask': 1, 'smoke': 1, 'Leftfinger': 1, 'Rightfinger': 1}
+        actual = {}
+        for part in report['one_sided_parts']:
+            owner = report['opacity_parts'].get(part, part)
+            if owner in report['arm_bones']:
+                self.assertEqual(report['arm_parts'][part], report['arm_parts'][owner])
+                continue
+            name = report['body_bones'][owner]
+            mesh = bones[part]['poly_mesh']
+            count, remainder = divmod(len(mesh['polys']), 6)
+            self.assertEqual(remainder, 0)
+            actual[name] = actual.get(name, 0) + count
+        self.assertEqual(actual, expected)
+
+    @unittest.skipUnless(os.environ.get('YSM_TEST_KIPFEL_PACKED'), 'requires the original Kipfel .ysm')
+    def test_packed_player_only_insets_zero_width_or_height_at_the_texture_edge(self):
+        report = self.inspect(os.environ['YSM_TEST_KIPFEL_PACKED'])
+        meshes = [bone['poly_mesh'] for bone in report['geometry']['minecraft:geometry'][0]['bones']
+                  if 'poly_mesh' in bone]
+        inset = 0
+        ordinary_boundary = 0
+        for mesh in meshes:
+            self.assertTrue(mesh['normalized_uvs'])
+            for face in mesh['polys']:
+                for axis in (0, 1):
+                    coords = {mesh['uvs'][corner[2]][axis] for corner in face}
+                    if coords & {0, 1}:
+                        self.assertGreater(len(coords), 1)
+                        ordinary_boundary += 1
+                    if coords in ({0.5 / 512}, {1 - 0.5 / 512}):
+                        inset += 1
+        self.assertEqual((inset, ordinary_boundary), (148, 275))
 
     def test_player_and_projectile_split_only_closed_cubes_with_signed_extent(self):
         faces = {key: {'uv': [0, 0], 'uv_size': [1, 1]} for key in ('east', 'west', 'north', 'south', 'up', 'down')}

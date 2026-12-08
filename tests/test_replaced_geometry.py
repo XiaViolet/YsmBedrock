@@ -11,6 +11,15 @@ class ReplacedGeometryTests(unittest.TestCase):
     invoke = fixtures.ReplacedTargetTests.invoke
     entry = staticmethod(fixtures.ReplacedTargetTests.entry)
 
+    @unittest.skipUnless(os.environ.get('YSM_TEST_INCOMPLETE_REPLACEMENT'), 'requires a packed model with an incomplete target')
+    def test_packed_incomplete_replacement_preserves_player(self):
+        report = json.loads(subprocess.check_output([
+            str(EXE), os.environ['YSM_TEST_INCOMPLETE_REPLACEMENT']], encoding='utf-8'))
+        self.assertGreater(report['main_bones'], 0)
+        self.assertTrue(report['textures'])
+        self.assertIn('Skipped 1 incomplete legacy replacement entries: projectiles', report['warnings'])
+        self.assertEqual(report['replaced_targets'], [])
+
     @unittest.skipUnless(os.environ.get('YSM_TEST_ALICE_PACKED'), 'requires the original Alice .ysm')
     def test_packed_alice_projectile_shells(self):
         def load(entity):

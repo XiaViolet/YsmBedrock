@@ -67,6 +67,7 @@ struct ModelPack {
     double widthScale = 0.7, heightScale = 0.7;
     bool individualBoneMaterials = false;
     bool boneTransparency = false;
+    bool packedV3Geometry = false;
     PbrEncoding pbrEncoding = PbrEncoding::OldPbr;
     static bool isSourceDirectory(std::filesystem::path const& path);
     static ModelPack load(std::filesystem::path const& source);

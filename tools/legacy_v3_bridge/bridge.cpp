@@ -284,8 +284,9 @@ void writeModel(legacy::LegacyModel const& model, Writer const& out) {
     for (auto const& [key, data] : model.common.user_functions) out.text("functions/" + key + ".molang", data.value);
     for (auto const& [key, data] : model.common.languages) out.json("lang/" + key + ".json", object(data.value.entries));
     auto replaced = [&](auto const& targets, char const* kind) {
+        std::size_t skipped = 0;
         for (auto const& source : targets) {
-            if (!source.geo || !source.texture) throw std::runtime_error("Incomplete legacy entity replacement");
+            if (!source.geo || !source.texture) { ++skipped; continue; }
             auto base = std::string(kind) + "/" + std::to_string(files[kind].size());
             Json entry{{"match", source.match}, {"model", out.json(base + "/geometry.json", geometry(source.geo->value))},
                 {"texture", out.texture(base, "main", *source.texture)}};
@@ -293,6 +294,7 @@ void writeModel(legacy::LegacyModel const& model, Writer const& out) {
             if (source.controller) entry["animation_controllers"] = Json::array({out.json(base + "/controller.json", controllers(source.controller->value))});
             files[kind].push_back(std::move(entry));
         }
+        if (skipped) manifest["legacy_v3_skipped_replacements"][kind] = skipped;
     };
     replaced(model.vehicles, "vehicles");
     replaced(model.projectiles, "projectiles");

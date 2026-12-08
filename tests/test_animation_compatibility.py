@@ -114,9 +114,7 @@ class AnimationCompatibilityTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         report = json.loads(run.stdout)
         self.assertEqual(report['expression_failures'], 0)
-        self.assertEqual(report['compile_diagnostics'], [
-            'pre_parallel1 ' + bone + ': Molang at 4: Non-finite literal'
-            for bone in ['Red_Knot', 'gold_bar', 'gold_bar2', 'Chest_red_knot']])
+        self.assertEqual(report['compile_diagnostics'], [])
         return report['frames']
 
     def test_missing_walk_in_real_package_uses_the_default_stride(self):
