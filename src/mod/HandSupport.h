@@ -5,7 +5,7 @@
 namespace ysm {
 
 inline unsigned equipmentMask(Actor const& actor, AttachableSlotIndex slot, RenderParams const& params, bool firstPerson) {
-    return firstPerson ? 1u : Mod::getInstance().handDrawMask(actor, slot, params.mActorRenderData && params.mActorRenderData->mIsInUI);
+    return firstPerson ? 1u : Mod::getInstance().handDrawMask(actor, slot, UiRenderContextTracker::isActive() || (params.mActorRenderData && params.mActorRenderData->mIsInUI));
 }
 
 inline void prepareEquipmentGrip(ItemStack const& item, AttachableSlotIndex slot, RenderParams& params,

@@ -33,6 +33,12 @@ public:
     IndexedBodyPose& operator=(IndexedBodyPose const&) = delete;
     Pose const& values() const { return pose; }
     BonePose const* at(std::size_t slot) const { return slot < slots.size() ? slots[slot] : nullptr; }
+    BonePose const* forBinding(std::string const& source, std::size_t bodySlot,
+                               Pose const* overridePose) const {
+        if (!overridePose) return at(bodySlot);
+        auto found = overridePose->find(source);
+        return found == overridePose->end() ? nullptr : &found->second;
+    }
     void clear() { slots.clear(); pose.clear(); }
     void replace(Pose&& next, BodyPoseLayout const& layout) {
         slots.resize(layout.names.size());

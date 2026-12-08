@@ -684,7 +684,7 @@ struct AnimationControllers::Impl {
                 if (!applies) continue;
                 ClipPose transitionSample;
                 auto& sampled = blending && !ending ? transitionSample : playback.lastRaw;
-                if (!ending) sampler.sampleRawClip(sampled, pose, choice.name, clipTime, context);
+                if (!ending) sampler.sampleRawClip(sampled, pose, choice.name, clipTime, context, blending);
                 accumulate(instance.output, sampled, weight,
                     ending ? time - playback.endingAt : 0, fadeToLower ? &endingProgress : nullptr);
             }
@@ -754,7 +754,7 @@ struct AnimationControllers::Impl {
             }
             double weight = sampler.blendWeight(choice.name, clock, context);
             ClipPose sampled;
-            if (!ending) sampler.sampleRawClip(sampled, pose, choice.name, clock, context);
+            if (!ending) sampler.sampleRawClip(sampled, pose, choice.name, clock, context, blending);
             accumulate(output, ending ? playback.lastRaw : sampled, weight,
                 ending ? instance.lastTime - playback.endingAt : 0, fadeToLower ? &endingProgress : nullptr);
         }
@@ -932,7 +932,7 @@ std::size_t AnimationControllers::compileFailures() const { return impl->compile
 Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::string const& base,
     double baseTime, double time, AnimationEvaluation& evaluation, HandInput const& input,
     std::span<AnimationLayer const> handLayers, std::string const& extra, double extraTime, bool guiPreview,
-    ExtraPlayback playback, std::optional<std::uint64_t> extraSerial) {
+    ExtraPlayback playback, std::optional<std::uint64_t> extraSerial, std::span<AnimationLayer const> catalogLayers) {
     if (!std::isfinite(time) || !std::isfinite(baseTime) || !std::isfinite(extraTime)
         || time < 0 || baseTime < 0 || extraTime < 0) throw std::runtime_error("Invalid player animation time");
     if (impl->playerTime == time) {
@@ -1040,6 +1040,13 @@ Pose AnimationControllers::samplePlayer(AnimationSampler const& sampler, std::st
     impl->coded(std::string(stages::playerCap), cap, sampler, time, result, evaluation,
         extraRequested ? std::span<AnimationLayer const>(&selected, 1) : std::span<AnimationLayer const>{}, 0, false, {},
         extraRequested && !guiPreview ? &playingExtra : nullptr);
+    // Java runs the two catalog controllers between cap and parallel. A stopped player fades back to the lower pose.
+    if (guiPreview) for (auto name : {"player.gui_hover", "player.gui_focus"}) {
+        auto found = std::ranges::find(catalogLayers, name, &AnimationLayer::timelineId);
+        if (found != catalogLayers.end()) stage(name, {&*found, 1});
+        else if (auto channel = impl->fallbacks.find(name); channel != impl->fallbacks.end()
+            && (channel->second.player.active() || channel->second.overridden)) stage(name, {});
+    }
     multi(Groups::Parallel);
     impl->armor(stages::player, sampler, time, result, evaluation, input);
     sampler.resetUndriven(result, time, impl->poseHistory);

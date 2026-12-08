@@ -99,6 +99,19 @@ inline glm::mat4 javaHandAtGrip(glm::mat4 const& grip) {
     return glm::rotate(hand, glm::radians(-90.f), {1,0,0});
 }
 
+inline glm::mat4 actorPixelSpace(glm::mat4 const& actorTransform) {
+    return glm::scale(actorTransform, glm::vec3(1.f / 16.f));
+}
+
+// Keep the engine's authored block/JSON display relative to the old wrist, including any transform
+// already applied by HumanoidAdditionalRendering before ItemInHandRenderer::renderItem.
+inline glm::mat4 remountItem(glm::mat4 const& pixels, glm::mat4 const& previous, glm::mat4 const& entry) {
+    // Native inventory draws may already carry this wrist. Keep their display exactly, even at large UI coordinates.
+    if (pixels == previous) return entry;
+    if (addonGripPosition(previous, false)) return pixels * glm::affineInverse(previous) * entry;
+    return glm::scale(javaHandAtGrip(pixels), glm::vec3(16.f));
+}
+
 inline glm::mat4 javaItemDisplay(glm::mat4 const& grip, bool left, glm::vec3 translation,
     glm::vec3 rotation, float scale = 1.f) {
     auto hand = javaHandAtGrip(grip);
@@ -112,15 +125,6 @@ inline glm::mat4 javaItemDisplay(glm::mat4 const& grip, bool left, glm::vec3 tra
 
 inline glm::mat4 hudItemFromWorld(glm::mat4 const& grip, glm::mat4 const& worldItem) {
     return grip * glm::rotate(glm::mat4(1.f), glm::radians(-180.f), {0,0,1}) * glm::affineInverse(grip) * worldItem;
-}
-
-inline std::optional<glm::mat4> handLocatorInWorld(glm::vec3 feetRelativeToCamera, float bodyYaw, glm::mat4 grip) {
-    if (!addonGripPosition(grip, false)) return {};
-    grip[3] = glm::vec4(glm::vec3(grip[3]) / 16.f, 1.f);
-    auto root = glm::translate(glm::mat4(1.f), feetRelativeToCamera);
-    root = glm::rotate(root, glm::radians(180.f - bodyYaw), {0,1,0});
-    root = glm::translate(root, {0,1.5f,0});
-    return glm::rotate(root, glm::radians(180.f), {0,0,1}) * grip;
 }
 
 inline glm::mat4 taczStackAtGrip(glm::mat4 const& worldGrip) {
@@ -227,16 +231,41 @@ inline glm::mat4 tridentAtGrip(glm::mat4 const& grip, bool left, bool throwing) 
     return builtinItemMesh(item);
 }
 
-inline glm::mat4 spyglassAtGrip(glm::mat4 const& grip) {
+inline glm::mat4 spyglassAtGrip(glm::mat4 const& grip, bool left = false) {
 
-    return slotRootAtGrip(grip, {-1,0,6}, {180,-90,0}, {1,1,1});
+    return slotRootAtGrip(grip, {left ? 1.f : -1.f,0,6}, {180,left ? 90.f : -90.f,0}, {1,1,1});
 }
 
 inline std::optional<glm::mat4> spyglassSlotParent(glm::mat4 const& grip, glm::vec3 position,
-    glm::vec3 rotation, glm::vec3 scale) {
-    auto item = spyglassAtGrip(grip);
+    glm::vec3 rotation, glm::vec3 scale, bool left = false) {
+    auto item = spyglassAtGrip(grip, left);
 
     return slotParentForPose(item, position, rotation, scale);
+}
+
+inline bool usesSpyglassSlotBone(std::string_view source) {
+    // Vanilla packs spell the same Molang predicate with either query prefix and hand.
+    std::string expression;
+    for (unsigned char c : source)
+        if (!std::isspace(c)) expression += static_cast<char>(std::tolower(c));
+    if (expression.ends_with(';')) expression.pop_back();
+    for (size_t pos = 0; (pos = expression.find("query.", pos)) != expression.npos; ++pos)
+        expression.replace(pos, 6, "q.");
+    std::string_view tail(expression);
+    if (!tail.starts_with("q.item_slot_to_bone_name(q.")) return false;
+    tail.remove_prefix(sizeof("q.item_slot_to_bone_name(q.") - 1);
+    for (std::string_view hand : {"main_hand", "off_hand"}) {
+        if (!tail.starts_with(hand)) continue;
+        tail.remove_prefix(hand.size());
+        if (!tail.starts_with("_item_use_duration>")) return false;
+        tail.remove_prefix(sizeof("_item_use_duration>") - 1);
+        for (std::string_view zero : {"0.0f", "0.0", "0"}) {
+            if (!tail.starts_with(zero)) continue;
+            auto slots = tail.substr(zero.size());
+            return slots == "?'head':'main_hand')" || slots == "?'head':'off_hand')";
+        }
+    }
+    return false;
 }
 
 inline bool usesEquipmentSlotBone(std::string_view source) {

@@ -3,21 +3,27 @@
 #include "AnimationSampler.h"
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <map>
 #include <set>
 
 namespace ysm {
+inline bool drawableLocatorScale(Triple const& scale) {
+    return std::ranges::all_of(scale, [](double axis) { return std::isfinite(axis) && axis != 0.; });
+}
+
 class HandVisibilityByPass {
     std::array<std::atomic<unsigned>, 2> masks{};
 public:
     explicit HandVisibilityByPass(std::array<unsigned, 2> declared) {
 
-        std::array<unsigned, 2> primary{declared[0] & 1u, declared[1] & 1u};
+        std::array<unsigned, 2> primary{declared[0] & -declared[0], declared[1] & -declared[1]};
         update(false, primary);
         update(true, primary);
     }
     static bool inventoryPass(bool nativeUi, bool uiContext, bool inGame, bool remote) {
-        return nativeUi || (uiContext && !inGame && !remote);
+        // In a level both native paper dolls display the live owner, including in first person.
+        return !inGame && !remote && (nativeUi || uiContext);
     }
     void update(bool inventory, std::array<unsigned, 2> hands) {
         masks[inventory].store(hands[0] | (hands[1] << 8), std::memory_order_relaxed);

@@ -153,7 +153,7 @@ void CodedAnimationPlayer::process(AnimationSampler const& sampler, AnimationLay
 
     if (stopped) { assign(pose, output); return; }
     if (!ending) {
-        sampler.sampleRawClip(raw, pose, name, clock, context);
+        sampler.sampleRawClip(raw, pose, name, clock, context, beginning);
     }
     output.clear();
     output.reserve(raw.size());
@@ -230,7 +230,7 @@ void CodedAnimationPlayer::observe(AnimationSampler const& sampler, Pose& pose, 
     bool beginning = phase == Phase::Beginning && lastTime - entered < beginningLength;
     double weight = sampler.blendWeight(name, sampledTime, context);
     ClipPose sampled;
-    if (!ending) sampler.sampleRawClip(sampled, pose, name, sampledTime, context);
+    if (!ending) sampler.sampleRawClip(sampled, pose, name, sampledTime, context, beginning);
     double alpha = beginning ? std::clamp((lastTime - entered) / beginningLength, 0.0, 1.0) : 1;
     if (beginning && !blendPoints.empty()) {
         auto right = blendPoints.upper_bound(lastTime - entered);

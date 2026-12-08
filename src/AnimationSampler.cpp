@@ -271,7 +271,14 @@ std::shared_ptr<AnimationSampler::Compiled const> AnimationSampler::compile(Json
         auto loop = source.value("loop", Json(false));
         clip.explicitOnce = source.contains("loop") && loop == false;
         clip.loop = loop.is_boolean() && loop.get<bool>();
-        clip.hold = loop.is_string() && loop.get<std::string>() == "hold_on_last_frame";
+        if (loop.is_string()) {
+            auto value = loop.get<std::string>();
+            std::erase_if(value, [](unsigned char c) { return std::isspace(c); });
+            std::ranges::transform(value, value.begin(), [](unsigned char c) { return std::tolower(c); });
+            clip.hold = value == "hold_on_last_frame";
+            clip.loop = value == "true" || value == "loop";
+            clip.explicitOnce = value == "false";
+        }
         if (source.contains("blend_weight")) clip.weight = compile(source["blend_weight"], 1, name + " blend_weight");
         if (source.contains("timeline")) for (auto const& [stamp, commands] : source["timeline"].items()) {
             Event event{timestamp(stamp), {}};
@@ -465,7 +472,7 @@ void AnimationSampler::layer(Pose& pose, std::string const& name, double time, M
     }
 }
 void AnimationSampler::sampleRawClip(ClipPose& sampled, Pose const& lower,
-    std::string const& name, double time, MolangContext& context) const {
+    std::string const& name, double time, MolangContext& context, bool transitionEntry) const {
     sampled.clear();
     MolangActionScope permission(context, false);
     auto clipPointer = findClip(name);
@@ -495,7 +502,9 @@ void AnimationSampler::sampleRawClip(ClipPose& sampled, Pose const& lower,
             if (!channels.values[channel]) continue;
             if (!input) input = &context.queries["this"];
             auto& output = poseChannel(target, channel);
-            output = channels.values[channel]->sample(time, context, *input, output, channel == 2 ? 1 : 0);
+            auto const& track = *channels.values[channel];
+            output = transitionEntry ? track.keys.front().pre.sample(context, *input, output, channel == 2 ? 1 : 0)
+                                     : track.sample(time, context, *input, output, channel == 2 ? 1 : 0);
             target.driven[channel] = true;
             anyDriven = true;
         }

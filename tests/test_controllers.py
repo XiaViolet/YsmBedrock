@@ -253,6 +253,24 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn('variable.started', frames[2]['variables'])
         self.assertEqual(frames[4]['variables']['variable.started'], 1)
 
+    def test_transition_samples_pre_until_running_starts_at_post(self):
+        ctrl = {'states': {'default': {'animations': ['a'], 'transitions': [{'next': 'q.go'}]},
+                           'next': {'animations': ['b'], 'blend_transition': 1}}}
+        b = {'loop': True, 'bones': {'root': {'position': {'0': {'pre': [20,0,0], 'post': [90,0,0]}}}}}
+        frames = self.invoke({'player.main': ctrl}, {'a': self.clip(10), 'b': b},
+                             [dict(time=t, queries={'q.go': t >= 1}) for t in (0, 1, 1.5, 2)])
+        self.assertEqual([f['pose']['root']['position'][0] for f in frames], [10, 10, 15, 90])
+
+    def test_case_insensitive_authored_loop_strings(self):
+        ctrl = {'player.main': {'states': {'default': {'animations': ['a']}}}}
+        def run(loop):
+            clip = self.clip('q.anim_time', loop=loop, animation_length=1)
+            frames = self.invoke(ctrl, {'a': clip}, [dict(time=t) for t in (0, .5, 1, 1.25, 1.5)])
+            return [frame['pose'] for frame in frames]
+        for spelling, equivalent in [(' Hold_On_Last_Frame ', 'hold_on_last_frame'), (' TRUE ', True),
+                                     ('LOOP', True), (' FaLsE ', False)]:
+            self.assertEqual(run(spelling), run(equivalent))
+
     def test_segmented_blend_values_describe_remaining_source_weight(self):
         controller = {'states': {'default': {'animations': ['a'], 'transitions': [{'next': 'q.go'}]},
                                  'next': {'animations': ['b'], 'blend_transition': {'0': 1, '0.5': 0.75, '1': 0}}}}

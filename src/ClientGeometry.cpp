@@ -147,7 +147,7 @@ std::array<unsigned, 2> ClientGeometry::visibleHandMasks(Pose const& pose) const
             if (!(masks[side] & (1u << i))) continue;
             for (auto const& bone : handLocatorChains[side][i]) {
                 auto it = pose.find(bone);
-                if (it != pose.end() && it->second.scale == Triple{}) {
+                if (it != pose.end() && !drawableLocatorScale(it->second.scale)) {
                     masks[side] &= ~(1u << i);
                     break;
                 }
@@ -216,7 +216,7 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
             auto& ignored = result.unmappedHandLocators[nativeName];
             for (auto const& name : group.unmapped) ignored.emplace_back(name);
         }
-        if (!group.primary) continue;
+        if (group.copies.empty()) continue;
         auto const hand = side == locatorRules::HandSide::Left ? 1u : 0u;
         auto& mask = result.handDrawMasks[hand];
         auto& chains = result.handLocatorChains[hand];
@@ -305,10 +305,8 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
         auto bodySection = background ? ArmSection{} : armSection(bodySource, partName);
         auto handSection = handSource ? armSection(*handSource, partName) : ArmSection{};
 
-        bool const useHand = !handSection.bones.empty() && (!bodySection.drawable ||
-            (handSection.drawable && std::any_of(bodySection.bones.begin(), bodySection.bones.end(), [&](auto const& entry) {
-                return hasArmMesh(*entry.second) && !handSection.bones.contains(entry.first);
-            })));
+        // The Java first-person entity renders the authored arm target, even if the body has sleeves too.
+        bool const useHand = handSection.drawable || (!bodySection.drawable && !handSection.bones.empty());
         if (!useHand && !bodySection.drawable) continue;
         auto const& section = useHand ? handSection : bodySection;
         auto const& selected = section.bones;

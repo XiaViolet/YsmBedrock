@@ -58,18 +58,23 @@ static auto equipmentFrame(std::vector<BoneOrientation>& bones, std::string_view
     return frame;
 }
 bool firstPersonEquipmentPass(RenderParams const& params, bool firstPerson) {
-    return firstPerson && !(params.mActorRenderData && params.mActorRenderData->mIsInUI)
+    return firstPerson && !UiRenderContextTracker::isActive() && !(params.mActorRenderData && params.mActorRenderData->mIsInUI)
         && params.mShadowContext != ShadowContext::ShadowOnly && params.mShadowContext != ShadowContext::PlayerShadowMapOnly;
 }
 HeldItemBoneScope::HeldItemBoneScope(RenderParams& params, std::string_view hand, unsigned copy, bool firstPerson, ItemStack const& stack) {
     if (firstPerson || hand.empty()) return;
     auto* component = params.mRootAnimationComponent ? params.mRootAnimationComponent : params.mAnimationComponent;
+    bind(component, hand, copy, !copy && stack.mItem && !stack.mItem->mFullName->getString().starts_with("minecraft:"));
+}
+HeldItemBoneScope::HeldItemBoneScope(AnimationComponent& component, std::string_view hand, unsigned copy) {
+    bind(&component, hand, copy, false);
+}
+void HeldItemBoneScope::bind(AnimationComponent* component, std::string_view hand, unsigned copy, bool custom) {
     auto* client = component ? component->tryGetClient() : nullptr;
     if (!client) return;
     std::string destination = ysm::locatorRules::attachableGripBone(hand, copy);
     Impl pending{client, {}, {}};
     std::optional<glm::mat4> equipment;
-    bool custom = !copy && stack.mItem && !stack.mItem->mFullName->getString().starts_with("minecraft:");
     for (auto& [hierarchy, bones] : *component->mBoneOrientations) {
         auto wrist = std::find_if(bones.begin(), bones.end(), [&](auto const& bone) { return bone.mName->getString() == destination; });
         if (wrist == bones.end()) continue;
@@ -222,7 +227,7 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
             bool shieldRoot = shield && expression && name == "shield";
             bool poleRoot = trident && expression && name == "pole";
             bool scopeRoot = spyglass && expression && name == "spyglass"
-                && bone.mBoneBindingExpression->getExpressionString() == "q.item_slot_to_bone_name(q.main_hand_item_use_duration > 0.0f ? 'head' : 'main_hand')";
+                && usesSpyglassSlotBone(bone.mBoneBindingExpression->getExpressionString());
             auto sprite = rangedModel && name == rightItem
                 ? rangedSpriteFromNative(*rangedModel, hierarchy, bow) : std::nullopt;
             if (hand && expression) {
@@ -263,7 +268,7 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
                 bool left = slot == AttachableSlotIndex::OffhandItem;
                 std::optional<glm::mat4> parent;
                 if (sprite) parent = slotParentForPose(rangedSpriteAtGrip(grip, bow, left) * *sprite, position, rotation, scale);
-                else if (scopeRoot) parent = spyglassSlotParent(grip, position, rotation, scale);
+                else if (scopeRoot) parent = spyglassSlotParent(grip, position, rotation, scale, left);
                 else {
                     bool usingItem = usingEquipmentSlot(actor, slot, params);
                     auto itemPose = poleRoot ? tridentAtGrip(grip, left, usingItem) : shieldAtGrip(grip, left, usingItem);
@@ -550,9 +555,7 @@ bool NativeRenderBindings::bind(RenderParams& params, NativeTextureSet const& te
     }
     if (!prepared && texture) impl->models.push_back(model);
 
-    auto shadow = params.mShadowContext;
-    return FirstPersonRenderScope::isActive() && shadow != ShadowContext::ShadowOnly
-        && shadow != ShadowContext::PlayerShadowMapOnly;
+    return firstPersonEquipmentPass(params, FirstPersonRenderScope::isActive());
 }
 Json NativeRenderBindings::report(RenderParams& params) const {
     Json result = {{"hand_visibility_bindings", impl->visibility.size()}, {"original_texture_sizes", impl->originalTextureSizes}};

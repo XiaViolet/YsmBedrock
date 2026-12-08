@@ -586,7 +586,7 @@ class UiTests(unittest.TestCase):
 
     def test_catalog_frames_hide_alternate_parts_in_real_pixels(self):
         events = [dict(time=0), dict(time=.25), dict(time=.5, hover=True),
-                  dict(time=.75, hover=True, focus=True), dict(time=1), dict(time=1.15), dict(time=1.4)]
+                  dict(time=.75, hover=True, focus=True), dict(time=1), dict(time=1.15), dict(time=1.4), dict(time=1.6)]
         def measure(path, tile=False, skip_static=False):
             result = subprocess.check_output([EXE, '--catalog-frames', path,
                 json.dumps(dict(tile=tile, events=events, skip_static=skip_static))], encoding='utf-8', timeout=30)
@@ -639,8 +639,9 @@ class UiTests(unittest.TestCase):
                     else:
                         self.assertEqual(hidden['first'], hashes[0])
                         self.assertEqual(hashes[0], hashes[-1])
-                        self.assertEqual(hashes[4], hashes[5])
-                        self.assertEqual(len({hashes[i] for i in (1,2,3,4)}), 4)
+                        self.assertNotEqual(hashes[4], hashes[5])  # Focus releases over three ticks onto hover_fadeout.
+                        self.assertEqual(len({hashes[i] for i in (1,2,3,5)}), 4)
+                        self.assertEqual(hashes[3], hashes[4])  # First stop sample retains the focused pose.
                         self.assertNotEqual(measure(fixed)['first'], hidden['first'])
 
     def test_catalog_direct_children_flat_filters_and_pack_search(self):
@@ -782,15 +783,16 @@ class UiTests(unittest.TestCase):
         (folder / 'animation.json').write_text(json.dumps(dict(animations=clips)))
         events = [dict(time=0), dict(time=.1,hover=True), dict(time=.2,hover=True),
                   dict(time=.25,sample=False), dict(time=.3,hover=True,sample=False), dict(time=.45,hover=True),
-                  dict(time=.5), dict(time=.72), dict(time=.79), dict(time=.81), dict(time=.9,hover=True)]
+                  dict(time=.5), dict(time=.72), dict(time=.79), dict(time=.81), dict(time=.88), dict(time=1.01), dict(time=1.25), dict(time=1.3,hover=True)]
         r = json.loads(subprocess.check_output([EXE,'--catalog-frames',folder,json.dumps(dict(events=events))]))
-        idle, first, held, second, fade, tail, held_tail, after, third = [f['rgba'] for f in r['frames']]
+        idle, first, held, second, fade, tail, held_tail, released, mid, settling, after, third = [f['rgba'] for f in r['frames']]
         self.assertEqual(first, held)
         self.assertNotEqual(first, second)
         self.assertNotEqual(second, third)
         self.assertNotEqual(fade, tail)
         self.assertEqual(tail, held_tail)
-        self.assertNotEqual(tail, after)
+        self.assertEqual(tail, released)
+        self.assertNotIn(mid, (released, after))
         self.assertEqual(idle, after)
 
     def test_card_targets_and_antialiased_artwork(self):

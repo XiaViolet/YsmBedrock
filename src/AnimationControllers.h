@@ -31,7 +31,8 @@ public:
     Pose samplePlayer(AnimationSampler const& sampler, std::string const& base, double baseTime, double time,
         AnimationEvaluation& evaluation, HandInput const& input, std::span<AnimationLayer const> handLayers,
         std::string const& extra, double extraTime, bool guiPreview = false,
-        ExtraPlayback playback = ExtraPlayback::Local, std::optional<std::uint64_t> extraSerial = {});
+        ExtraPlayback playback = ExtraPlayback::Local, std::optional<std::uint64_t> extraSerial = {},
+        std::span<AnimationLayer const> catalogLayers = {});
     Pose sampleFirstPerson(AnimationSampler const& sampler, double time, AnimationEvaluation& evaluation,
         HandInput const& input);
     Pose sampleReplaced(AnimationSampler const& sampler, ReplacedModelKind kind, double time,

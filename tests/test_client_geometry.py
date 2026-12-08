@@ -10,6 +10,23 @@ from test_import import EXE, SAMPLE
 
 
 class ClientGeometryTests(unittest.TestCase):
+    def test_captured_wine_fox_world_and_paper_doll_share_the_actor_pixel_basis(self):
+        source = pathlib.Path(__file__).parent / 'fixtures/wine_fox_hand_stack_26_60_05.json'
+        traces = json.loads(source.read_text())
+        cases = [traces['world_torch'], traces['inventory_stairs']]
+        world, doll = json.loads(subprocess.check_output([EXE, '--hand-slot-bindings', json.dumps(cases)]))
+        for i, expected in enumerate(cases[1]['mesh_root']):
+            self.assertAlmostEqual(doll['root'][i], expected, delta=.001)
+        # The UI caller already bound rightitem to the YSM locator. Retargeting must not apply it twice.
+        self.assertEqual(doll['item'], cases[1]['entry'])
+        # Measured native torch centre in wrist pixels. The 0.7-scale wine fox wrist replaces
+        # the unit Steve wrist; the item must preserve this local point through the actor rotation.
+        def point(matrix, xyz):
+            return [sum(matrix[4*c+r]*v for c,v in enumerate([*xyz,1])) for r in range(3)]
+        expected = point(world['root'], point(cases[0]['target'], [5,3,-3]))
+        for actual, wanted in zip(world['item'][12:15], expected):
+            self.assertAlmostEqual(actual, wanted, places=4)
+
     def test_default_item_renderer_uses_tool_mace_and_cube_display(self):
         identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
         ids = ['minecraft:diamond_sword', 'minecraft:mace', 'minecraft:stone',
@@ -274,18 +291,39 @@ class ClientGeometryTests(unittest.TestCase):
         self.assertEqual(native['__ysm_world_leftitem']['pivot'], [3, 15, 2])
         self.assertEqual(len(report['body_bones']), 6)
 
-    def test_official_hand_copies_require_the_exact_primary_and_accept_gaps_up_to_eight(self):
+    def test_numbered_grips_fill_free_slots_after_reserving_the_legacy_bits(self):
         def locator(name):
             return {'name': name, 'parent': 'root', 'pivot': [0, 15, 0]}
         with tempfile.TemporaryDirectory() as directory:
             bones = [{'name': 'root'}]
             bones.extend(locator('RightHandLocator' + suffix) for suffix in ('', '1', '2', '4', '8', '9', '17'))
-            bones.extend(locator('LeftHandLocator' + suffix) for suffix in ('1', '2', '3'))
+            bones.extend(locator('LeftHandLocator' + suffix) for suffix in ('0', '1', '2', '3'))
             report = self.inspect(self.fixture(directory, [], body_bones=bones))
-        self.assertEqual(report['hand_draw_masks'], [1 + 2 + 8 + 128, 0])
-        self.assertEqual(report['item_locators'], {'rightitem': 'RightHandLocator'})
+        self.assertEqual(report['hand_draw_masks'], [191, 15])
+        self.assertEqual(report['item_locators'], {'rightitem': 'RightHandLocator', 'leftitem': 'LeftHandLocator0'})
+        self.assertEqual(report['body_bones']['__ysm_leftitem4'], 'LeftHandLocator1')
         for suffix in ('2', '4', '8'):
             self.assertEqual(report['body_bones']['__ysm_rightitem' + suffix], 'RightHandLocator' + suffix)
+
+    def test_bundled_fox_hand_masks_across_authored_weapon_and_form_changes(self):
+        assets = pathlib.Path(__file__).resolve().parents[1] / 'assets'
+        def masks(pack, frames):
+            result = json.loads(subprocess.check_output([EXE, '--player-animations', pack, json.dumps(dict(frames=frames))]))
+            self.assertEqual(result['expression_failures'], 0)
+            rows = []
+            for frame in result['frames']:
+                scales = {bone: p['scale'] for bone, p in frame['pose'].items() if p['scale'] != [1, 1, 1]}
+                rows.append(json.loads(subprocess.check_output([EXE, '--hand-masks', pack, json.dumps(scales)])))
+            return rows
+        magic = assets / 'ysm-magical-wine-fox.zip'
+        frames = [dict(time=i + t, items=[dict(id='minecraft:'+item, category=category)])
+                  for i, (item, category) in enumerate([('diamond_sword','sword'), ('bow','bow'), ('torch','block')])
+                  for t in (0, .4)]
+        self.assertEqual([row[0] for row in masks(magic, frames)[1::2]], [0, 0, 1])
+        wine = assets / 'ysm-wine-fox.zip'
+        self.assertTrue({'fox1','fox2','main1','main2'} <= set(self.inspect(wine)['arm_bones'].values()))
+        frames = [dict(time=t, extra='extra0', extra_time=t) for t in (0, .4, 1.22, 1.3, 1.55)]
+        self.assertEqual(masks(wine, frames), [[1,1], [1,1], [2,2], [2,2], [2,2]])
 
     def test_hidden_primary_and_numbered_locators_are_independent_in_the_render_pose(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -295,7 +333,7 @@ class ClientGeometryTests(unittest.TestCase):
                 {'name': 'RightHandLocator3', 'parent': 'root'}])
             for scales, expected in [({}, 5), ({'grip': [0,0,0]}, 4),
                                      ({'RightHandLocator3': [0,0,0]}, 1), ({'root': [0,0,0]}, 0),
-                                     ({'grip': [-1,0,1]}, 5)]:
+                                     ({'grip': [-1,0,1]}, 4), ({'grip': [-1,1,1]}, 5)]:
                 out = subprocess.check_output([str(EXE), '--hand-masks', str(path), json.dumps(scales)])
                 self.assertEqual(json.loads(out), [expected, 0])
             passes = [{'inventory': False, 'draw': True},
@@ -493,7 +531,7 @@ class ClientGeometryTests(unittest.TestCase):
         geometry = report['geometry']['minecraft:geometry'][0]['bones']
         mapped = {report['arm_bones'][b['name']]: b for b in geometry if b['name'] in report['arm_bones']}
         self.assertEqual(set(mapped), {'LeftArm', 'RightArm'})
-        self.assertEqual(mapped['LeftArm']['cubes'][0]['size'], [4, 7, 2])
+        self.assertEqual(mapped['LeftArm']['cubes'][0]['size'], [2, 7, 2])
         self.assertEqual(mapped['RightArm']['cubes'][0]['size'], [3, 7, 2])
         self.assertIn('Staff', report['body_bones'].values())
 

@@ -174,30 +174,25 @@ double ModelPreview::catalogFadeSeconds() const {
 }
 PreviewPose ModelPreview::catalogPose(std::size_t texture, double time, bool tile, double hoverStart,
                                        double fadeStart, double focusStart) const {
-    auto base = samplePose(tile || catalogClip.empty() ? "idle" : catalogClip, time, texture, nullptr, false);
-    PreviewPose pose{base.bones, base.visuals};
-    std::vector<AnimationLayer> layers;
-    auto layer = [&](char const* clip, double start, double& previousStart, AnimationLoop loop) {
-        if (start < 0) {
-            if (previousStart >= 0) evaluation.timelineCursors.erase(std::string("catalog:") + clip);
-            previousStart = -1;
-            return;
+    std::array<AnimationLayer, 2> layers;
+    std::size_t count = 0;
+    auto select = [&](char const* stage, char const* clip, double start, double& previous, AnimationLoop loop) {
+        if (start >= 0 && sampler->hasClip(clip)) {
+            AnimationLayer request{clip, std::max(0., time - start), false, stage};
+            request.restart = start != previous;
+            request.seekOnStart = true;
+            request.loop = loop;
+            layers[count++] = std::move(request);
         }
-        if (!sampler->hasClip(clip)) return;
-        AnimationLayer item{clip, std::max(0., time - start), false, std::string("catalog:") + clip};
-        item.restart = previousStart != start;
-        item.loop = loop;
-        previousStart = start;
-        layers.push_back(std::move(item));
+        previous = start;
     };
     bool fading = !tile && hoverStart < 0 && fadeStart >= 0 && time - fadeStart < catalogFadeSeconds();
-    layer("hover", tile ? -1 : hoverStart, lastHoverStart, AnimationLoop::Loop);
-    layer("hover_fadeout", fading ? fadeStart : -1, lastFadeStart, AnimationLoop::Hold);
-    layer("focus", tile ? -1 : focusStart, lastFocusStart, AnimationLoop::Loop);
-    if (!layers.empty()) {
-        sampler->applyLayers(pose.bones, layers, time, evaluation);
-        pose.visuals = evaluation.expressions.boneVisuals;
-    }
+    select("player.gui_hover", "hover", tile ? -1 : hoverStart, lastHoverStart, AnimationLoop::Loop);
+    select("player.gui_hover", "hover_fadeout", fading ? fadeStart : -1, lastFadeStart, AnimationLoop::Hold);
+    select("player.gui_focus", "focus", tile ? -1 : focusStart, lastFocusStart, AnimationLoop::Loop);
+    auto base = samplePose(tile || catalogClip.empty() ? "idle" : catalogClip, time, texture, nullptr, false,
+                           std::span(layers).first(count));
+    PreviewPose pose{base.bones, base.visuals};
     // Default controllers also drive vanilla bones absent from the author's geometry. They cannot move this card.
     auto filter = [&](auto& values) {
         auto name = rigGeometry->sortedBoneNames.begin();
@@ -218,7 +213,7 @@ PreviewMesh ModelPreview::catalogFrame(std::size_t texture, double time, bool ti
 }
 Json ModelPreview::report() const {return {{"expression_failures",evaluation.expressions.failures},{"diagnostics",evaluation.expressions.diagnostics},{"pose",AnimationSampler::report(lastPose)}};}
 PreviewPoseView ModelPreview::samplePose(std::string const& clip, double time, std::size_t texture,
-    PreviewCamera const* inventoryView, bool computeDigest) const {
+    PreviewCamera const* inventoryView, bool computeDigest, std::span<AnimationLayer const> catalogLayers) const {
     auto& context = evaluation.expressions;
     context.queries["query.life_time"] = time;
     context.queries["query.anim_time"] = time;
@@ -237,7 +232,8 @@ PreviewPoseView ModelPreview::samplePose(std::string const& clip, double time, s
     HandInput input;
     input.enabled = true;
 
-    lastPose = controllers.samplePlayer(*sampler, "", 0, time, evaluation, input, {}, clip.empty() ? "idle" : clip, time, true);
+    lastPose = controllers.samplePlayer(*sampler, "", 0, time, evaluation, input, {}, clip.empty() ? "idle" : clip, time, true,
+        ExtraPlayback::Local, {}, catalogLayers);
     context.soundCues.clear();
     context.particleCues.clear();
     if (computeDigest) lastPoseDigest = poseDigest(lastPose, context.boneVisuals);
@@ -416,13 +412,10 @@ struct GeometryFaces {
         if (grips) {
             for (std::size_t side = 0; side < grips->slots.size(); ++side) {
                 auto locator = locatorRules::handLocatorName(locatorRules::handSides[side]);
-                if (!byName.contains(std::string(locator))) continue;
-                for (auto const& [name, bone] : byName) {
-                    auto copy = locatorRules::mappedGripCopy(name, locator);
-                    if (!copy) continue;
-                    auto pivot = sourcePoint(triple(field(*bone, "pivot")));
-                    auto slot = *copy ? *copy - 1 : 0;
-                    grips->slots[side][slot] = glm::mat4(glm::translate(transformRoot * world(name), pivot));
+                for (auto entry : locatorRules::handGripGroup(locator, byName).copies) {
+                    std::string name(entry.bone);
+                    auto pivot = sourcePoint(triple(field(*byName.at(name), "pivot")));
+                    grips->slots[side][entry.maskBit()] = glm::mat4(glm::translate(transformRoot * world(name), pivot));
                 }
             }
         }

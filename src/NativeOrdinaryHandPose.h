@@ -12,7 +12,7 @@ struct NativeOrdinaryHandPose {
     OrdinaryHandModel kind;
     glm::mat4 matrix;
     bool portrait = false;
-    bool applied = false;
+    bool keepNativeDisplay = false;
 
     class Scope {
         NativeOrdinaryHandPose* previous;

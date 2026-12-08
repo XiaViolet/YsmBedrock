@@ -84,7 +84,8 @@ public:
     PreviewMesh catalogFrame(std::size_t texture, double time, bool tile, double hoverStart,
                              double fadeStart, double focusStart) const;
     PreviewPoseView samplePose(std::string const& clip, double time, std::size_t texture,
-        PreviewCamera const* inventoryView = nullptr, bool computeDigest = true) const;
+        PreviewCamera const* inventoryView = nullptr, bool computeDigest = true,
+        std::span<AnimationLayer const> catalogLayers = {}) const;
     PreviewMesh meshInLibrary(std::string const& clip, double time, PreviewCamera const& view, std::size_t texture) const;
     TextureImage renderInLibrary(std::string const& clip, double time, PreviewCamera const& view,
         std::size_t texture, unsigned width, unsigned height) const;

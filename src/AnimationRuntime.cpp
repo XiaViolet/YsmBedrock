@@ -953,10 +953,7 @@ public:
         current = data->state;
         seconds = data->stateTime;
         auto const& pose = inventory ? observedPose : data->cachedPose.values();
-        if (!firstPerson) {
-            auto masks = data->geometry.visibleHandMasks(pose);
-            data->visibleHands.update(inventory, masks);
-        }
+        data->visibleHands.update(inventory, data->geometry.visibleHandMasks(pose));
         std::size_t applied = 0;
         std::size_t transparentParts = 0;
         Json nativeArms = Json::object();
@@ -1041,13 +1038,9 @@ public:
                 }
                 if (binding.carrier) *value[2] = *baseline[2];
                 BonePose const* transform = nullptr;
-                if (binding.source && !binding.staticBackground && !(firstPerson && binding.arm)) {
-                    if (!binding.arm && !inventory) transform = data->cachedPose.at(binding.bodySlot);
-                    else {
-                        auto const& sourcePose = binding.arm ? data->cachedArmPose : observedPose;
-                        auto found = sourcePose.find(*binding.source);
-                        if (found != sourcePose.end()) transform = &found->second;
-                    }
+                if (binding.source && !binding.staticBackground) {
+                    auto* overridePose = binding.arm ? &data->cachedArmPose : inventory ? &observedPose : nullptr;
+                    transform = data->cachedPose.forBinding(*binding.source, binding.bodySlot, overridePose);
                 }
                 if (transform) {
                     auto const& p = *transform;

@@ -1783,6 +1783,14 @@ int wmain(int argc, wchar_t** argv) {
                 return glm::make_mat4(input.get<std::array<float,16>>().data());
             };
             for (auto const& test : cases) {
+                if (test.contains("actor_transform")) {
+                    auto root = ysm::actorPixelSpace(matrix(test.at("actor_transform")));
+                    auto placed = ysm::remountItem(root * matrix(test.at("target")), root * matrix(test.at("wrist")),
+                                                  matrix(test.at("entry")));
+                    results.push_back({{"root", std::vector<float>(&root[0][0], &root[0][0] + 16)},
+                                       {"item", std::vector<float>(&placed[0][0], &placed[0][0] + 16)}});
+                    continue;
+                }
                 if (test.contains("ordinary")) {
                     auto kind = ysm::ordinaryHandModel(test.at("ordinary").get<std::string>(), test.value("block", false), test.value("hand_equipped", false));
                     if (kind == ysm::OrdinaryHandModel::None) results.push_back(nullptr);
@@ -1811,7 +1819,7 @@ int wmain(int argc, wchar_t** argv) {
                 if (test.contains("spyglass_channels")) {
                     auto const& local = test.at("spyglass_channels");
                     auto channel = [&](char const* key) { return glm::make_vec3(local.at(key).get<std::array<float,3>>().data()); };
-                    auto parent = ysm::spyglassSlotParent(matrix(test.at("target")), channel("position"), channel("rotation"), channel("scale"));
+                    auto parent = ysm::spyglassSlotParent(matrix(test.at("target")), channel("position"), channel("rotation"), channel("scale"), test.value("left", false));
                     if (parent) results.push_back(std::vector<float>(glm::value_ptr(*parent), glm::value_ptr(*parent) + 16));
                     else results.push_back(nullptr);
                     continue;

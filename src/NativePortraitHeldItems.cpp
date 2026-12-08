@@ -121,7 +121,7 @@ std::vector<SpyglassFace> loadSpyglassMesh(ResourcePackManager const& packs) {
     return {};
 }
 
-bool drawSpyglass(BaseActorRenderContext& context, ItemInHandRenderer& renderer, glm::mat4 const& grip) {
+bool drawSpyglass(BaseActorRenderContext& context, ItemInHandRenderer& renderer, glm::mat4 const& grip, bool offhand) {
     auto group = context.mClientInstance.getTextureGroup();
     auto const& material = renderer.mMatAlphaBlock.get();
     if (!group || !material.mRenderMaterialInfoPtr || !material.mRenderMaterialInfoPtr->mPtr) return false;
@@ -147,7 +147,7 @@ bool drawSpyglass(BaseActorRenderContext& context, ItemInHandRenderer& renderer,
     auto& screen = context.mScreenContext;
     auto matrix = screen.camera.worldMatrixStack->push(false);
     matrix.stack->_isDirty = true;
-    matrix.mat->_m = hudItemFromWorld(grip, spyglassAtGrip(grip));
+    matrix.mat->_m = hudItemFromWorld(grip, spyglassAtGrip(grip, offhand));
     auto& tessellator = screen.tessellator;
     tessellator.begin({}, mce::PrimitiveMode::QuadList, static_cast<int>(cache.mesh.size() * 4), false);
     tessellator.color(1.f, 1.f, 1.f, 1.f);
@@ -183,7 +183,7 @@ std::size_t drawHand(BaseActorRenderContext& context, ItemInHandRenderer& render
 
         auto hand = glm::scale(grip, glm::vec3(modelPixelsPerBlock));
         if (!addonGripPosition(hand, false)) continue;
-        if (spyglass && drawSpyglass(context, renderer, grip)) {
+        if (spyglass && drawSpyglass(context, renderer, grip, offhand)) {
             ++submitted;
             continue;
         }
@@ -198,7 +198,7 @@ std::size_t drawHand(BaseActorRenderContext& context, ItemInHandRenderer& render
         NativeOrdinaryHandPose pose{item.mItem.get(), kind,
             kind != OrdinaryHandModel::None ? hudItemFromWorld(grip, ordinaryItemAtGrip(grip, kind, offhand)) : hand,
             true};
-        NativeOrdinaryHandPose::Scope apply(kind != OrdinaryHandModel::None ? &pose : nullptr);
+        NativeOrdinaryHandPose::Scope apply(&pose);
 
         renderer.renderItem(context, player, item, false, heldUiFlags, false, !offhand);
         ++submitted;

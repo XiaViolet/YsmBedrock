@@ -192,38 +192,30 @@ struct GripCopy {
 
 struct GripGroup {
 
-    bool primary = false;
     std::vector<GripCopy> copies;
     std::vector<std::string_view> unmapped;
 };
 
-inline GripGroup handGripGroup(std::string_view locator, std::span<std::string const> boneNames) {
+template<class Range>
+inline GripGroup handGripGroup(std::string_view locator, Range const& names) {
     GripGroup group;
-    for (auto const& bone : boneNames) {
-        if (!isLocatorBone(bone, locator)) continue;
-        auto copy = mappedGripCopy(bone, locator);
-        if (!copy) {
-            group.unmapped.emplace_back(bone);
-            continue;
-        }
-        if (!*copy) {
-            if (group.primary) group.unmapped.emplace_back(bone);
-            else {
-                group.primary = true;
-                group.copies.push_back({0, bone});
-            }
-            continue;
-        }
-        bool duplicate = std::ranges::any_of(group.copies, [copy](GripCopy const& entry) {
-            return entry.copy == *copy;
-        });
-        if (duplicate) group.unmapped.emplace_back(bone);
-        else group.copies.push_back({*copy, bone});
-    }
-    if (!group.primary) {
+    unsigned used = 0;
+    auto assign = [&](unsigned copy, std::string_view name) {
+        GripCopy entry{copy, name};
+        used |= 1u << entry.maskBit();
+        group.copies.push_back(entry);
+    };
+    auto candidates = locatorGroupIn(locator, names);
+    for (auto name : candidates)
+        if (auto copy = mappedGripCopy(name, locator)) assign(*copy, name);
 
-        for (auto const& entry : group.copies) group.unmapped.emplace_back(entry.bone);
-        group.copies.clear();
+    // Reserve the published bit assignments first. Extra suffixes must map identically in the HUD and native rig.
+    std::ranges::sort(candidates);
+    for (auto name : candidates) {
+        if (mappedGripCopy(name, locator)) continue;
+        if (used == 255u) { group.unmapped.push_back(name); continue; }
+        auto bit = static_cast<unsigned>(std::countr_one(used));
+        assign(bit ? bit + 1 : 0, name);
     }
     std::ranges::sort(group.copies, {}, &GripCopy::copy);
     return group;

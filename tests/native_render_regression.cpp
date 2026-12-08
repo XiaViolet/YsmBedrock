@@ -4,6 +4,8 @@
 #include "HandSlotBinding.h"
 #include "ShieldBlockReaction.h"
 #include "IndexedBodyPose.h"
+#include "ClientGeometry.h"
+#include "LocatorRules.h"
 #include "SkinPublication.h"
 
 #include <algorithm>
@@ -243,6 +245,37 @@ void skinPublication() {
 }
 
 int main() {
+    for (double invalid : {0., std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            Triple scale{1, -1, .7};
+            scale[axis] = invalid;
+            require(!drawableLocatorScale(scale), "zero or nonfinite locator axis hides its descendants");
+        }
+    require(drawableLocatorScale({-1, .7, 1}), "mirrored hand stays visible");
+    std::vector<std::string> suffixOnly{"RightHandLocator2", "RightHandLocator1"};
+    auto numbered = locatorRules::handGripGroup("RightHandLocator", suffixOnly);
+    require(numbered.copies.size() == 2 && numbered.copies[0].bone == "RightHandLocator1"
+        && numbered.copies[1].maskBit() == 1, "numbered hands work without a bare locator");
+    std::vector<std::string> canonical{"RightHandLocator", "RightHandLocator1"};
+    for (unsigned i = 2; i <= 8; ++i) canonical.push_back("RightHandLocator" + std::to_string(i));
+    auto full = locatorRules::handGripGroup("RightHandLocator", canonical);
+    require(full.copies.size() == 8 && full.unmapped.size() == 1 && full.unmapped[0] == "RightHandLocator1",
+        "unassigned numeric aliases never displace the eight canonical hand slots");
+    for (unsigned bit = 0; bit < full.copies.size(); ++bit)
+        require(full.copies[bit].maskBit() == bit && full.copies[bit].bone == canonical[bit ? bit + 1 : 0],
+            "published hand-mask assignments are stable");
+    HandVisibilityByPass visibility({3, 1});
+    visibility.update(false, {2, 0});
+    for (bool remote : {true, false}) for (bool nativeUI : {true, false})
+        require(visibility.get(HandVisibilityByPass::inventoryPass(nativeUI, true, true, remote), false) == 2,
+                "in-level native paper doll sees the refreshed world mask");
+    require(usesSpyglassSlotBone(" Query.Item_Slot_To_Bone_Name( q.OFF_HAND_ITEM_USE_DURATION > 0 ? 'head' : 'off_hand' );")
+        && usesSpyglassSlotBone("q.item_slot_to_bone_name(query.main_hand_item_use_duration>0.0f?'head':'main_hand')")
+        && !usesSpyglassSlotBone("q.item_slot_to_bone_name('head')"), "scope bindings match both authored hand slots");
+    auto rightScope = spyglassAtGrip(glm::mat4(1), false);
+    auto leftScope = spyglassAtGrip(glm::mat4(1), true);
+    require(rightScope[3].x == -leftScope[3].x && rightScope[3].z == leftScope[3].z
+        && std::abs(rightScope[0].z + leftScope[0].z) < 1e-6f, "offhand spyglass mirrors position and rotation");
     textureResidency();
     skinPublication();
     ShieldBlockReaction reaction;
@@ -262,14 +295,12 @@ int main() {
     ysmGrip[3] = glm::vec4(*palm, 1.f);
     require(ysm::addonGripPosition(ysmGrip, false) == palm, "authored grip already carries its pivot");
     auto smallGrip = glm::scale(ysmGrip, {0.7f, 0.8f, 0.9f});
-    auto wrist = handLocatorInWorld({}, 180.f, smallGrip);
-    auto movedWrist = handLocatorInWorld({3,4,-7}, 180.f, smallGrip);
-    auto turnedWrist = handLocatorInWorld({}, 90.f, smallGrip);
-    require(wrist && movedWrist && turnedWrist && !handLocatorInWorld({}, 0.f, glm::mat4(0)),
-        "only a drawable hand supplies a world item pose");
-    auto gun = taczStackAtGrip(*wrist);
-    auto moved = taczStackAtGrip(*movedWrist);
-    auto turned = taczStackAtGrip(*turnedWrist);
+    auto wrist = glm::scale(actorPixelSpace(glm::mat4(1)) * smallGrip, glm::vec3(16.f));
+    auto movedWrist = glm::translate(glm::mat4(1), {3,4,-7}) * wrist;
+    auto turnedWrist = glm::rotate(glm::mat4(1), glm::radians(90.f), {0,1,0}) * wrist;
+    auto gun = taczStackAtGrip(wrist);
+    auto moved = taczStackAtGrip(movedWrist);
+    auto turned = taczStackAtGrip(turnedWrist);
     require(glm::length(glm::vec3(moved[3] - gun[3]) - glm::vec3(3,4,-7)) < 1.e-5f,
         "gun follows its actor exactly once in camera-relative space");
     auto yaw = glm::rotate(glm::mat4(1.f), glm::radians(90.f), {0,1,0});
@@ -277,12 +308,25 @@ int main() {
         require(glm::length(turned[axis] - yaw * gun[axis]) < 1.e-5f, "gun and animated palm turn together");
     for (bool left : {false, true}) {
         for (auto kind : {OrdinaryHandModel::Tool, OrdinaryHandModel::Mace, OrdinaryHandModel::Generated, OrdinaryHandModel::Block}) {
-            auto held = ordinaryItemAtGrip(*wrist, kind, left);
-            auto heldTurned = ordinaryItemAtGrip(*turnedWrist, kind, left);
+            auto held = ordinaryItemAtGrip(wrist, kind, left);
+            auto heldTurned = ordinaryItemAtGrip(turnedWrist, kind, left);
             for (int axis = 0; axis < 4; ++axis)
                 require(glm::length(heldTurned[axis] - yaw * held[axis]) < 1.e-5f,
                     "each stock item must rotate about the same animated hand");
         }
+    }
+    auto root = glm::rotate(glm::translate(glm::mat4(1), {3,4,5}), .72f, glm::normalize(glm::vec3(1,2,3)));
+    auto torch = glm::scale(glm::translate(glm::mat4(1), {1,2,-3}), glm::vec3(.375f));
+    auto original = root * shoulder;
+    auto desired = root * smallGrip;
+    auto attached = remountItem(desired, original, original * torch);
+    for (int i = 0; i < 4; ++i)
+        require(glm::length(attached[i] - (desired * torch)[i]) < 1e-5f, "noncube display inherits tilted actor and animated grip exactly once");
+    for (bool charge : {false, true}) {
+        auto channels = glm::vec3(0, 0, charge ? 45 : 0);
+        if (usesAnimatedLanceRoll(charge, channels)) channels.z = 0;
+        auto lance = slotRootAtGrip(desired, {}, channels, {1,1,1});
+        require(lance == desired, "authored spear charge and rest preserve scaled wine fox grip");
     }
     auto aimed = ysm::nativeEquipmentAtGrip(shoulder, smallGrip);
     require(aimed && (*aimed)[3] == smallGrip[3] && glm::length((*aimed)[1] - shoulder[1] * 0.8f) < 1.e-5f,
@@ -314,6 +358,13 @@ int main() {
     second.replace(Pose(next), body);
     first.replace(std::move(next), body);
     require(!first.at(body.slot("Eye")) && first.at(body.slot("Hair"))->position[2] == 3, "replaced pose slots");
+    Pose arms, inventory;
+    arms["Hair"].position[2] = -12;
+    inventory["Hair"].position[2] = 7;
+    require(first.forBinding("Hair", body.slot("Hair"), &arms)->position[2] == -12
+        && first.forBinding("Hair", body.slot("Hair"), nullptr)->position[2] == 3
+        && first.forBinding("Hair", body.slot("Hair"), &inventory)->position[2] == 7,
+        "authored arm, live body and independent inventory read their own cached poses");
     first.clear();
     require(!first.at(body.slot("Hair")) && second.at(body.slot("Hair"))->position[2] == 3, "independent player poses");
     std::array<BoneVisual, 6> materials{};

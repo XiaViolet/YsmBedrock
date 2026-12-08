@@ -65,7 +65,8 @@ LL_TYPE_INSTANCE_HOOK(RenderAttachableNoChecksHook, ll::memory::HookPriority::No
     auto mask = equipmentMask(actor, slot, params, firstPerson);
     if (!mask) return;
     bool ysmCharge = slot == AttachableSlotIndex::CarriedItem && !firstPerson
-        && !(params.mActorRenderData && params.mActorRenderData->mIsInUI) && Mod::getInstance().drivesLanceCharge(actor);
+        && !UiRenderContextTracker::isActive() && !(params.mActorRenderData && params.mActorRenderData->mIsInUI)
+        && Mod::getInstance().drivesLanceCharge(actor);
     auto draw = [&] { origin(item, slot, params, actor); };
     auto drawGrip = [&](unsigned copy) { drawAtAttachableGrip(params, slot, item, actor, copy, firstPerson, ysmCharge, draw); };
     auto hand = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : slot == AttachableSlotIndex::CarriedItem ? "rightitem" : "";

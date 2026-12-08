@@ -2,32 +2,9 @@
 #include "mod/RenderSupport.h"
 #include "mod/HandSupport.h"
 #include "NativeOrdinaryHandPose.h"
+#include "LocatorRules.h"
 
 namespace ysm {
-
-static std::optional<glm::mat4> worldHandSocket(BaseActorRenderContext& context, Actor& actor, bool left, unsigned copy) {
-    auto* rig = actor.getAnimationComponent().tryGetClient();
-    if (!rig || !context.mImpl || copy > 8) return {};
-    static constexpr std::string_view names[][9] = {
-        {"__ysm_world_rightitem", {}, "__ysm_rightitem2", "__ysm_rightitem3", "__ysm_rightitem4", "__ysm_rightitem5", "__ysm_rightitem6", "__ysm_rightitem7", "__ysm_rightitem8"},
-        {"__ysm_world_leftitem", {}, "__ysm_leftitem2", "__ysm_leftitem3", "__ysm_leftitem4", "__ysm_leftitem5", "__ysm_leftitem6", "__ysm_leftitem7", "__ysm_leftitem8"}
-    };
-    auto name = names[left][copy];
-    static thread_local std::array<std::array<int, 9>, 2> indices{};
-    auto& cachedIndex = indices[left][copy];
-    for (auto const& [_, bones] : *rig->mBoneOrientations) {
-        auto* grip = namedPoseBone(bones, name, cachedIndex, [](auto const& bone) -> decltype(auto) {
-            return bone.mName->getString();
-        });
-        if (!grip) continue;
-        auto position = actor.getInterpolatedPosition(context.mFrameAlpha);
-        auto camera = *context.mImpl->mCameraPosition;
-        glm::vec3 relative(position.x - camera.x,
-            position.y + (actor.getFeetPos().y - actor.getPosition().y) - camera.y, position.z - camera.z);
-        return handLocatorInWorld(relative, actor.getInterpolatedBodyYaw(context.mFrameAlpha), *grip->mMatrix->_m);
-    }
-    return {};
-}
 
 LL_TYPE_INSTANCE_HOOK(OrdinaryItemHook, ll::memory::HookPriority::Highest, ItemInHandRenderer,
     &ItemInHandRenderer::renderItem, void, BaseActorRenderContext& context, Actor& actor, ItemStack const& item,
@@ -38,60 +15,84 @@ LL_TYPE_INSTANCE_HOOK(OrdinaryItemHook, ll::memory::HookPriority::Highest, ItemI
     auto& mod = Mod::getInstance();
     if (!(bits & static_cast<unsigned>(ItemContextFlags::InHand)) || (bits & static_cast<unsigned>(ItemContextFlags::FirstPersonPass))
         || !item.mItem || !mod.hasPlayerModel(actor)) return draw();
-    auto const& id = item.mItem->mFullName->getString();
+    bool ui = (bits & static_cast<unsigned>(ItemContextFlags::UIPass)) || UiRenderContextTracker::isActive();
+    if (auto* saved = isolate.suspended(); ui && saved && saved->portrait && saved->item == item.mItem.get()) {
+        NativeOrdinaryHandPose::Scope portrait(saved);
+        return draw();
+    }
+    if (!ui && !(bits & static_cast<unsigned>(ItemContextFlags::WorldPass))) return draw();
     auto slot = mainHand ? AttachableSlotIndex::CarriedItem : AttachableSlotIndex::OffhandItem;
-    if (bits & static_cast<unsigned>(ItemContextFlags::UIPass)) {
-        if (id.starts_with("minecraft:") && !mod.handDrawMask(actor, slot, true)) return;
-        auto* pose = isolate.suspended();
-        NativeOrdinaryHandPose::Scope portrait(pose && pose->portrait && pose->item == item.mItem.get() ? pose : nullptr);
-        return draw();
-    }
-    if (!(bits & static_cast<unsigned>(ItemContextFlags::WorldPass))) return draw();
-    if (mainHand && tacz::enabled() && tacz::usesNativeGunSocket(id)) {
-        auto mask = mod.handDrawMask(actor, slot, false);
-        if (!mask) return;
-        if (auto grip = worldHandSocket(context, actor, false, defaultAttachableGrip(actor, slot, mask))) {
-            auto& stack = context.mScreenContext.camera.worldMatrixStack.get();
-            struct RestoreStack {
-                MatrixStack& stack;
-                glm::mat4 previous;
-                ~RestoreStack() { *stack.getTop()._m = previous; }
-            } restoreStack{stack, *stack.top()._m};
-            *stack.getTop()._m = taczStackAtGrip(*grip);
-            return draw();
-        }
-        return draw();
-    }
-    if (fromJson || asIs || !id.starts_with("minecraft:")) return draw();
-    auto mask = mod.handDrawMask(actor, slot, false);
+    auto mask = mod.handDrawMask(actor, slot, ui);
     if (!mask) return;
+    auto* frame = ActorDrawScope::frame;
+    bool scoped = frame && frame->data.mActor == &actor;
+    auto& component = scoped ? static_cast<AnimationComponent&>(frame->data.mAnimationComponent) : actor.getAnimationComponent();
+    auto* rig = component.tryGetClient();
+    if (!rig) return draw();
+    auto const hand = mainHand ? "rightitem" : "leftitem";
+    auto const& id = item.mItem->mFullName->getString();
+    bool gun = mainHand && tacz::enabled() && tacz::usesNativeGunSocket(id);
     auto kind = ordinaryHandModel(id, item.mBlock != nullptr, item.mItem->isHandEquipped());
-    if (kind == OrdinaryHandModel::None) return draw();
-    bool drawn = false;
-    for (unsigned visible = mask & 0xffu; visible; visible &= visible - 1) {
-        unsigned bit = static_cast<unsigned>(std::countr_zero(visible));
-        if (auto grip = worldHandSocket(context, actor, !mainHand, bit ? bit + 1 : 0)) {
-            auto pixels = glm::scale(*grip, glm::vec3(1.f / 16.f));
-            NativeOrdinaryHandPose pose{item.mItem.get(), kind, ordinaryItemAtGrip(pixels, kind, !mainHand)};
+    auto& stack = context.mScreenContext.camera.worldMatrixStack.get();
+    // 1.26.60 WorldPass and native UIPass push the hand display on top of the actor transform.
+    // The parent is in blocks: multiplying it by 1/16 reproduces the body mesh's pixel-space matrix
+    // even when the world item is submitted outside ActorDrawScope. The top already includes the old wrist.
+    if (stack.stack->size() < 2) return;
+    auto modelPixels = actorPixelSpace(*(*stack.stack)[stack.stack->size() - 2]._m);
+    auto entry = *stack.top()._m;
+    static const auto names = [] {
+        std::array<std::array<std::string, 8>, 2> result;
+        for (unsigned side = 0; side < 2; ++side)
+            for (unsigned i = 0; i < 8; ++i)
+                result[side][i] = locatorRules::attachableGripBone(side ? "leftitem" : "rightitem", i ? i + 1 : 0);
+        return result;
+    }();
+    static thread_local std::array<std::array<int, 9>, 2> cachedSlots{};
+    auto& indices = cachedSlots[!mainHand];
+    bool found = false;
+    for (auto const& [_, bones] : *rig->mBoneOrientations) {
+        auto byName = [](auto const& bone) -> decltype(auto) { return bone.mName->getString(); };
+        auto const* wrist = namedPoseBone(bones, hand, indices.back(), byName);
+        if (!wrist) continue;
+        glm::mat4 nativeBone = *wrist->mMatrix->_m;
+        for (unsigned visible = mask & 255u; visible; visible &= visible - 1) {
+            auto bit = static_cast<unsigned>(std::countr_zero(visible));
+            auto copy = bit ? bit + 1 : 0;
+            auto const* bone = namedPoseBone(bones, names[!mainHand][bit], indices[bit], byName);
+            if (!bone) continue;
+            found = true;
+            auto grip = *bone->mMatrix->_m;
+            if (!addonGripPosition(grip, false)) continue;
+            HeldItemBoneScope binding(component, hand, copy);
+            auto pixels = modelPixels * grip;
+            auto nativePixels = modelPixels * nativeBone;
+            auto placed = stack.push(false);
+            placed.stack->_isDirty = true;
+            *placed.mat->_m = gun ? taczStackAtGrip(glm::scale(pixels, glm::vec3(16.f)))
+                                  : remountItem(pixels, nativePixels, entry);
+            NativeOrdinaryHandPose pose{item.mItem.get(), kind, ordinaryItemAtGrip(pixels, kind, !mainHand),
+                                        false, gun || asIs || fromJson || kind == OrdinaryHandModel::None};
             NativeOrdinaryHandPose::Scope apply(&pose);
             draw();
-
-            if (!pose.applied) return;
-            drawn = true;
         }
+        if (found) return; // A collapsed locator is an authored hide, even if no draw was submitted.
     }
-    if (!drawn) draw();
+    draw();
 }
+
 LL_TYPE_INSTANCE_HOOK(OrdinaryTransformHook, ll::memory::HookPriority::Normal, ItemInHandRenderer,
     &ItemInHandRenderer::_applyDefaultItemTransforms, void, MatrixStack::MatrixStackRef& world,
     ItemStack const& item, bool inHand, BlockType const* block, BlockShape shape, ItemRenderCall const* call,
     float heldScale, bool fromJson) {
     origin(world, item, inHand, block, shape, call, heldScale, fromJson);
     auto* pose = NativeOrdinaryHandPose::current;
-    if (!pose || pose->item != item.mItem.get() || !inHand || fromJson || (!pose->portrait && heldScale != 1.f)) return;
-    if (pose->kind == OrdinaryHandModel::Block && (!block || shape != BlockShape::Block)) return;
-    *world.mat->_m = pose->matrix;
-    pose->applied = true;
+    if (!pose || pose->item != item.mItem.get() || !inHand || fromJson || pose->keepNativeDisplay
+        || pose->kind == OrdinaryHandModel::None) return;
+    // Stairs, fences and slabs inherit Java block/block display. Bedrock-specific meshes
+    // (torch, cross, rows, chest, etc.) retain their native local transform on the new wrist.
+    if (pose->kind == OrdinaryHandModel::Block && block && shape != BlockShape::Block
+        && shape != BlockShape::Stairs && shape != BlockShape::Fence && shape != BlockShape::BlockHalf) return;
+    *world.mat->_m = glm::scale(pose->matrix, glm::vec3(pose->portrait ? 1.f : heldScale));
 }
 LL_TYPE_INSTANCE_HOOK(FirstPersonHook, ll::memory::HookPriority::Highest, ItemInHandRenderer,
     &ItemInHandRenderer::renderFirstPerson, void, BaseActorRenderContext& context, Matrix const& projection, ItemContextFlags flags) {
@@ -109,7 +110,7 @@ LL_TYPE_INSTANCE_HOOK(FirstPersonHook, ll::memory::HookPriority::Highest, ItemIn
 }
 
 bool usingEquipmentSlot(Actor const& actor, AttachableSlotIndex slot, RenderParams const& params) {
-    return !(params.mActorRenderData && params.mActorRenderData->mIsInUI)
+    return !UiRenderContextTracker::isActive() && !(params.mActorRenderData && params.mActorRenderData->mIsInUI)
         && Mod::getInstance().usingHand(actor) == (slot == AttachableSlotIndex::OffhandItem ? 1 : 0);
 }
 

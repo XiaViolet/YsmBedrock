@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <string_view>
+class AnimationComponent;
 class RenderParams;
 class ItemStack;
 class Actor;
@@ -36,7 +37,9 @@ void drawAtAttachableGrip(RenderParams& params, AttachableSlotIndex slot, ItemSt
 class HeldItemBoneScope {
     struct Impl;
     std::unique_ptr<Impl> impl;
+    void bind(AnimationComponent* component, std::string_view hand, unsigned copy, bool equipmentFrame);
 public:
+    HeldItemBoneScope(AnimationComponent& component, std::string_view hand, unsigned copy);
     HeldItemBoneScope(RenderParams& params, std::string_view hand, unsigned copy, bool firstPerson, ItemStack const& item);
     bool bound() const;
     ~HeldItemBoneScope();

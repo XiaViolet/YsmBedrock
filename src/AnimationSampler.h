@@ -179,7 +179,7 @@ public:
     void advanceEvents(std::span<AnimationLayer const> layers, double time, AnimationEvaluation& evaluation) const;
     void sampleClip(Pose& pose, AnimationLayer const& selected, MolangContext& context) const;
     void sampleRawClip(ClipPose& sampled, Pose const& lower, std::string const& name,
-        double time, MolangContext& context) const;
+        double time, MolangContext& context, bool transitionEntry = false) const;
     double blendWeight(std::string const& name, double time, MolangContext& context) const;
     Triple blendRotation(std::string const& bone, Triple const& begin, Triple const& end, double progress) const {
         auto found = compiled->initialRotations.find(bone);

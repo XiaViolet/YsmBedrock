@@ -133,7 +133,8 @@ try {
     $fixtures = @('MeshCoordinateLab.zip','SignedCubeLab.zip','SignedCubeLabAllCutout.zip','SignedFaceLab.zip',
         'SignedFaceLabAllCutout.zip','UvLabBoneMirror.zip','UvLabBox.zip','UvLabBoxMirror.zip','UvLabCubeMirror.zip',
         'UvLabMissingSize.zip','UvLabPlain.zip','WorldInputs.zip','java_particle_registry_1_20_1.json',
-        'java_particle_registry_1_21_1.json','java_surface_animation.json','native_bone_basis_26_60_05.json','source_rotation_reference.json')
+        'java_particle_registry_1_21_1.json','java_surface_animation.json','native_bone_basis_26_60_05.json','source_rotation_reference.json',
+        'wine_fox_hand_stack_26_60_05.json')
     foreach ($file in $fixtures) { Copy-Item -LiteralPath "$projectRoot/tests/fixtures/$file" -Destination "$source/tests/fixtures" }
     foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Force) {
         if ($file.Name -in 'ysm.json','room-sync.json','bedrock-live.json','server-model-client.json' -or
