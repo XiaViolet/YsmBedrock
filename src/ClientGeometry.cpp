@@ -175,21 +175,51 @@ static void isolateOpacityParts(ClientGeometry& result) {
 }
 std::array<unsigned, 2> ClientGeometry::visibleHandMasks(Pose const& pose) const {
     auto masks = handDrawMasks;
+    auto boneVisible = [&pose](std::string const& bone) {
+        auto it = pose.find(bone);
+        return it == pose.end() || drawableLocatorScale(it->second.scale);
+    };
     for (std::size_t side = 0; side < masks.size(); ++side) {
-        for (unsigned i = 0; i < 8; ++i) {
-            if (!(masks[side] & (1u << i))) continue;
-            for (auto const& bone : handLocatorChains[side][i]) {
-                auto it = pose.find(bone);
-                if (it != pose.end() && !drawableLocatorScale(it->second.scale)) {
-                    masks[side] &= ~(1u << i);
-                    break;
-                }
-            }
+        auto const& chains = handLocatorChains[side];
+        auto const& primary = chains[0];
+        // A clip can hide the held item at the locator while leaving its arm visible.
+        if (redundantHandCopies[side] && !primary.empty()
+            && std::all_of(primary.begin() + 1, primary.end(), boneVisible))
+            masks[side] &= ~redundantHandCopies[side];
+
+        for (unsigned i = 0; i < chains.size(); ++i) {
+            auto bit = 1u << i;
+            if ((masks[side] & bit) && !std::ranges::all_of(chains[i], boneVisible))
+                masks[side] &= ~bit;
         }
     }
     return masks;
 }
 namespace {
+bool shareArmAncestor(locatorRules::HandSide side, std::vector<std::string> const& primary,
+                      std::vector<std::string> const& copy) {
+    std::string_view prefix = side == locatorRules::HandSide::Right ? "Right" : "Left";
+    return std::ranges::any_of(primary, [&](std::string const& bone) {
+        auto name = locatorRules::strippedBoneName(bone);
+        if (!name.starts_with(prefix)) return false;
+        name.remove_prefix(prefix.size());
+        return (name == "Arm" || name == "ForeArm" || name == "Hand")
+            && std::ranges::find(copy, bone) != copy.end();
+    });
+}
+
+using HandCopySlots = std::map<std::string_view, std::pair<unsigned, unsigned>>;
+void removeAnimatedHandCopies(HandCopySlots& copies, Json const& animations) {
+    // Read the authored groups before bodyAnimations() inserts default weapon tracks.
+    for (auto const& group : animations) {
+        for (auto const& clip : group.at("animations")) {
+            if (copies.empty()) return;
+            auto tracks = clip.find("bones");
+            if (tracks == clip.end() || !tracks->is_object()) continue;
+            for (auto const& [name, track] : tracks->items()) copies.erase(name);
+        }
+    }
+}
 struct ArmSection {
     std::map<std::string, Json const*> bones;
     bool drawable = false;
@@ -242,6 +272,7 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
     std::vector<std::string> sourceNames;
     sourceNames.reserve(bones.size());
     for (auto const& bone : bones) sourceNames.push_back(bone.at("name").get<std::string>());
+    HandCopySlots redundantCopies;
     for (auto side : locatorRules::handSides) {
         auto const nativeName = std::string(locatorRules::handNativeName(side));
         auto group = locatorRules::handGripGroup(side, sourceNames);
@@ -265,7 +296,16 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
                 bone = parents.at(bone);
             }
         }
+        if (chains[0].empty() || chains[0].front() != locatorRules::handLocatorName(side)) continue;
+        for (auto const& entry : group.copies) {
+            auto const bit = entry.maskBit();
+            if (entry.copy >= 2 && shareArmAncestor(side, chains[0], chains[bit]))
+                redundantCopies.emplace(entry.bone, std::pair{hand, bit});
+        }
     }
+    if (!redundantCopies.empty()) removeAnimatedHandCopies(redundantCopies, pack.animations);
+    for (auto const& [name, slot] : redundantCopies)
+        result.redundantHandCopies[slot.first] |= 1u << slot.second;
 
     auto const elytraBoneName = std::string(locatorRules::playerLocatorName(locatorRules::PlayerLocator::Elytra));
     auto elytraGroup = locatorRules::locatorGroup(elytraBoneName, sourceNames);
@@ -561,7 +601,8 @@ ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target, bo
 }
 Json ClientGeometry::report() const {
     return {{"geometry", document}, {"body_bones", bodyBones}, {"arm_bones", armBones},
-        {"arm_parts", armParts}, {"arm_carriers", armCarriers}, {"item_locators", itemLocators}, {"hand_draw_masks", handDrawMasks}, {"opacity_parts", opacityParts}, {"one_sided_parts", oneSidedParts},
+        {"arm_parts", armParts}, {"arm_carriers", armCarriers}, {"item_locators", itemLocators}, {"hand_draw_masks", handDrawMasks},
+        {"redundant_hand_copies", redundantHandCopies}, {"opacity_parts", opacityParts}, {"one_sided_parts", oneSidedParts},
         {"first_person_items", firstPersonItems}, {"melee_spear_arms", meleeSpearArms},
         {"head_locator", headLocator}, {"head_locators", headLocators}, {"elytra_locators", elytraLocators},
         {"unmapped_hand_locators", unmappedHandLocators}, {"body_root", bodyRoot},

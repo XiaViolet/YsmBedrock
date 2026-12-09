@@ -376,7 +376,7 @@ int main() {
     materials[1].color = {99, 107, 215};
     materials[2].alpha = 128;
     materials[3].glow = 9;
-    materials[4].cutout = true;
+    materials[4].oneSided = true;
     materials[5].alpha = 0;
     compare({});
     // Exercise both the allocation-free native draw and mixed material submission.

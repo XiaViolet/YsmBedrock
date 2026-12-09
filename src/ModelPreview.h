@@ -45,7 +45,6 @@ class ModelPreview {
 
     std::shared_ptr<TextureImage const> thumbnailImage;
     bool noLighting = false;
-    bool forceCutout = false;
     bool catalogFixedRotation = false;
     double catalogWidthScale = 1.0, catalogHeightScale = 1.0;
     std::shared_ptr<AnimationSampler const> sampler;

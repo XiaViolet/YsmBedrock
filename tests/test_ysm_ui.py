@@ -1318,11 +1318,10 @@ class ModelPreviewTests(unittest.TestCase):
         fixtures = pathlib.Path(__file__).with_name('fixtures')
         with tempfile.TemporaryDirectory() as directory:
             output = pathlib.Path(directory) / 'faces.rgba'
-            for source, south in (('SignedFaceLab.zip', [True, True, False, False]),
-                                  ('SignedFaceLabAllCutout.zip', [False, True, False, False])):
+            for source in ('SignedFaceLab.zip', 'SignedFaceLabAllCutout.zip'):
                 self.preview(fixtures / source, output, {'yaw': 0, 'pitch': 0})
                 pixels = output.read_bytes()
-                for y, expected in [(74, [True, False, True, True]), (149, south)]:
+                for y, expected in [(74, [True, False, True, True]), (149, [True, True, False, False])]:
                     self.assertEqual([pixels[(y * 224 + x) * 4 + 3] != 0 for x in (27, 85, 140, 196)],
                                      expected, (source, y))
 

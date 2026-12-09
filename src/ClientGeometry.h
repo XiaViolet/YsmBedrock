@@ -46,7 +46,7 @@ struct ClientGeometry {
     std::set<std::string> armCarriers;
     std::set<std::string> meleeSpearArms;
     std::map<std::string, std::string> itemLocators;
-    std::array<unsigned, 2> handDrawMasks{};
+    std::array<unsigned, 2> handDrawMasks{}, redundantHandCopies{};
     std::array<std::array<std::vector<std::string>, 8>, 2> handLocatorChains;
     std::array<unsigned, 2> visibleHandMasks(Pose const& pose) const;
     std::map<std::string, std::string> firstPersonItems;

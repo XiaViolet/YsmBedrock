@@ -30,7 +30,7 @@ struct BoneVisual {
     std::array<int, 3> color{255, 255, 255};
     int alpha = 255;
     int glow = -1;
-    bool cutout = false;
+    bool oneSided = false;
     bool operator==(BoneVisual const&) const = default;
 };
 

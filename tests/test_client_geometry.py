@@ -237,6 +237,7 @@ class ClientGeometryTests(unittest.TestCase):
         expected = {'cat': 10, 'leftfish': 3, 'rightfish': 3, 'LeftLeg': 3, 'Leftfinger2': 2,
                     'Rightfinger2': 2, 'eyemask': 1, 'smoke': 1, 'Leftfinger': 1, 'Rightfinger': 1}
         actual = {}
+        self.assertEqual(len(report['one_sided_parts']), len(expected))
         for part in report['one_sided_parts']:
             owner = report['opacity_parts'].get(part, part)
             if owner in report['arm_bones']:
@@ -280,6 +281,7 @@ class ClientGeometryTests(unittest.TestCase):
                      {'name': 'Negative', 'parent': 'Mixed', 'cubes': [cube([-2, -3, -4], [0, 0])]}]
             path = self.fixture(directory, [], body_bones=bones)
             descriptor = json.loads((path / 'ysm.json').read_text())
+            descriptor['properties'] = {'all_cutout': True}
             descriptor['files']['projectiles'] = {'minecraft:trident': {
                 'model': 'main.json', 'texture': 'texture.png'}}
             (path / 'ysm.json').write_text(json.dumps(descriptor))
@@ -296,6 +298,22 @@ class ClientGeometryTests(unittest.TestCase):
                 self.assertEqual(native[part]['parent'], names['Mixed'])
                 self.assertEqual(native[part]['pivot'], [1, 2, 3])
                 self.assertEqual(report['opacity_parts'][part], names['Mixed'])
+
+    def test_all_cutout_keeps_ordinary_preview_cubes_two_sided(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.fixture(directory, [], body_bones=[
+                {'name': 'ordinary', 'cubes': [{'origin': [0, 0, 0], 'size': [2, 3, 4], 'uv': [8, 8]}]},
+                {'name': 'signed', 'cubes': [{'origin': [6, 0, 0], 'size': [-2, 3, 4], 'uv': [8, 8]}]}])
+            descriptor = json.loads((path / 'ysm.json').read_text())
+            args = [EXE, '--preview-mesh', path, json.dumps({'clip': 'idle', 'times': [0]})]
+            ordinary, = json.loads(subprocess.check_output(args))
+            descriptor['properties'] = {'all_cutout': True}
+            (path / 'ysm.json').write_text(json.dumps(descriptor))
+            cutout, = json.loads(subprocess.check_output(args))
+        self.assertTrue(cutout['valid'])
+        self.assertGreater(cutout['vertices'], 36)
+        self.assertLess(cutout['vertices'], 72)
+        self.assertEqual(cutout, ordinary)
 
     def test_first_person_polygon_positions_follow_arm_pivot_and_preserve_uvs(self):
         for normalized in (False, True):
@@ -389,6 +407,96 @@ class ClientGeometryTests(unittest.TestCase):
             self.assertEqual(bones['leftitem']['parent'], 'leftarm')
             self.assertEqual(bones['leftitem']['pivot'], [6, 15, 1])
             self.assertNotIn('__ysm_world_leftitem', bones)
+
+    def test_same_arm_grips_are_suppressed_while_the_primary_arm_is_visible(self):
+        bones = [{'name': 'body'},
+                 {'name': 'RightForeArm4', 'parent': 'body'},
+                 {'name': 'RightHand', 'parent': 'RightForeArm4'},
+                 {'name': 'RightArm2', 'parent': 'RightForeArm4'},
+                 {'name': 'RightArm3', 'parent': 'body'},
+                 {'name': 'RightHandLocator', 'parent': 'RightHand'},
+                 {'name': 'RightHandLocator2', 'parent': 'RightArm2'},
+                 {'name': 'RightHandLocator3', 'parent': 'RightArm3'},
+                 {'name': 'RightHandLocator4', 'parent': 'body'},
+                 {'name': 'LeftHand4', 'parent': 'body'}]
+        bones.extend({'name': f'RightHandLocator{i}', 'parent': 'RightForeArm4'} for i in (5, 6, 7, 8))
+        bones.extend({'name': f'LeftHandLocator{i}', 'parent': 'LeftHand4'} for i in ('', 2, 3, 8))
+        clips = {group: {'authored_' + group: {'bones': {name: {'rotation': [0, 0, 0]}}}}
+                 for group, name in [('extra', 'RightHandLocator5'), ('tac', 'RightHandLocator6'),
+                                     ('arm', 'RightHandLocator7'), ('main', 'RightHandLocator8'),
+                                     ('fp_arm', 'LeftHandLocator3')]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.fixture(directory, [], clips, bones)
+            report = self.inspect(path)
+            self.assertEqual(report['hand_draw_masks'], [255, 135])
+            self.assertEqual(report['redundant_hand_copies'], [2, 130])
+            merged = self.inspect(path, '--animation-sets')['body']['animations']
+            self.assertIn('RightHandLocator2', merged['hold_mainhand$minecraft:mace']['bones'])
+            for scales, masks in [({}, [253, 5]),
+                                  ({'RightHandLocator': [0, 0, 0]}, [252, 5]),
+                                  ({'RightHand': [0, 0, 0], 'LeftHandLocator': [1, 0, 1]}, [254, 4]),
+                                  ({'RightHand': [0, 0, 0], 'RightArm2': [0, 0, 0]}, [252, 5]),
+                                  ({'RightForeArm4': [0, 0, 0]}, [12, 5]),
+                                  ({'body': [0, 0, 0]}, [0, 0])]:
+                with self.subTest(scales=scales):
+                    out = subprocess.check_output([EXE, '--hand-masks', path, json.dumps(scales)])
+                    self.assertEqual(json.loads(out), masks)
+
+    def test_same_arm_copy_falls_back_for_a_hidden_parent_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.fixture(directory, [], body_bones=[
+                {'name': 'RightArm'},
+                {'name': 'RightForeArm1', 'parent': 'RightArm'},
+                {'name': 'RightForeArm2', 'parent': 'RightArm'},
+                {'name': 'RightHandLocator', 'parent': 'RightForeArm1'},
+                {'name': 'RightHandLocator2', 'parent': 'RightForeArm2'}])
+            for bone, expected in [('RightHandLocator', 0), ('RightForeArm1', 2)]:
+                with self.subTest(bone=bone):
+                    scales = {bone: [0] * 3, 'RightForeArm2': [1] * 3}
+                    out = subprocess.check_output([EXE, '--hand-masks', path, json.dumps(scales)])
+                    self.assertEqual(json.loads(out), [expected, 0])
+
+    def test_numbered_grips_without_an_authored_primary_are_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.fixture(directory, [], body_bones=[
+                {'name': 'RightArm'},
+                {'name': 'RightHandLocator1', 'parent': 'RightArm'},
+                {'name': 'RightHandLocator2', 'parent': 'RightArm'}])
+            self.assertEqual(self.inspect(path)['redundant_hand_copies'], [0, 0])
+            out = subprocess.check_output([EXE, '--hand-masks', path, '{}'])
+            self.assertEqual(json.loads(out), [3, 0])
+
+    @unittest.skipUnless(os.environ.get('YSM_TEST_ACHERON_PACKED'), 'requires the original Acheron .ysm')
+    def test_packed_acheron_has_one_right_grip_during_form_changes(self):
+        path = os.environ['YSM_TEST_ACHERON_PACKED']
+        geometry = self.inspect(path)
+        self.assertEqual(geometry['hand_draw_masks'], [3, 1])
+        self.assertEqual(geometry['redundant_hand_copies'], [2, 0])
+        for hidden, expected in [({}, [1, 1]), ({'RightHandLocator': [0] * 3}, [0, 1]),
+                                 ({'RightHand': [0] * 3}, [2, 1])]:
+            with self.subTest(hidden=hidden):
+                scales = {'RightForeArm2': [1] * 3, **hidden}
+                out = subprocess.check_output([EXE, '--hand-masks', path, json.dumps(scales)])
+                self.assertEqual(json.loads(out), expected)
+        frames = [dict(time=i, variables={'v.roaming.hq': form},
+                       items=[{'id': 'minecraft:stick', 'category': 'none'}])
+                  for i, form in enumerate((0, 1, 0))]
+        sword = [{'id': 'minecraft:diamond_sword', 'category': 'sword'}]
+        frames.extend(dict(time=time, variables={'v.roaming.hq': 1}, items=sword,
+                           swinging_hand=hand, swing_progress=progress)
+                      for time, hand, progress in [(3.0, -1, 0), (3.25, 0, 0), (3.35, 0, 0.35)])
+        replay = json.loads(subprocess.check_output([EXE, '--player-animations', path, json.dumps(dict(frames=frames))]))
+        self.assertEqual(replay['expression_failures'], 0)
+        self.assertEqual(len(replay['frames']), len(frames))
+        for frame, form, expected in zip(replay['frames'], (0, 1, 0, 1, 1, 1), (1, 1, 1, 0, 0, 0)):
+            scales = {bone: channels['scale'] for bone, channels in frame['pose'].items()
+                      if channels['scale'] != [1, 1, 1]}
+            self.assertEqual(frame['pose']['RightForeArm2']['scale'], [form] * 3)
+            if expected == 0:
+                self.assertEqual(scales['RightHandLocator'], [0] * 3)
+                self.assertNotIn('RightHand', scales)
+            out = subprocess.check_output([EXE, '--hand-masks', path, json.dumps(scales)])
+            self.assertEqual(json.loads(out), [expected, 1])
 
     def test_numbered_grip_keeps_its_transform_when_its_own_faces_turn_transparent(self):
         clips = {'main': {'idle': {'bones': {'root': {

@@ -105,25 +105,24 @@ std::uint64_t ModelPreview::poseDigest(Pose const& bones, BoneVisuals const& vis
         hash = digestMixValue(hash, visual.color);
         hash = digestMixValue(hash, visual.alpha);
         hash = digestMixValue(hash, visual.glow);
-        const unsigned char cutout = visual.cutout ? 1 : 0;
-        hash = digestMix(hash, &cutout, sizeof(cutout));
+        const unsigned char oneSided = visual.oneSided ? 1 : 0;
+        hash = digestMix(hash, &oneSided, sizeof(oneSided));
     }
 
     return hash ? hash : 1;
 }
-static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool cutout, bool compact);
+static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool compact);
 ModelPreview::ModelPreview(ModelPack const& source, std::shared_ptr<AnimationSampler const> bodySampler)
     : geometry(source.isCatalogCard() ? nullptr : std::make_shared<Json const>(source.mainGeometry)), controllerDocument(std::make_shared<Json const>(source.controllers)),
       catalogClip(source.descriptor.at("properties").value("preview_animation", std::string{})), textures(source.textures),
       background(source.previewBackground), foreground(source.previewForeground),
       thumbnailImage(source.thumbnail ? source.thumbnail : source.icon),
       noLighting(source.descriptor.at("properties").value("gui_no_lighting", false)),
-      forceCutout(source.descriptor.at("properties").value("all_cutout", false)),
       catalogFixedRotation(field(source.descriptor.at("properties"), "disable_preview_rotation") == true),
       catalogWidthScale(source.widthScale), catalogHeightScale(source.heightScale),
       sampler(bodySampler ? std::move(bodySampler) : std::make_shared<AnimationSampler const>(source.bodyAnimations(), source.mainGeometry)),
       controllers(source.controllers,ControllerPolicy::SourcePackage) {
-    rigGeometry = bakeRig(source.mainGeometry.at("minecraft:geometry").at(0), forceCutout, source.isCatalogCard());
+    rigGeometry = bakeRig(source.mainGeometry.at("minecraft:geometry").at(0), source.isCatalogCard());
     evaluation.expressions.physics=std::make_shared<MolangPhysics>();
     auto fields=controllers.roamingFields(*sampler,false,RoamingLimit::LocalOnly);auto uiFields=ModelUiBindings(source.descriptor).roamingFields();fields.insert(uiFields.begin(),uiFields.end());
     previewFields = std::move(fields);
@@ -162,7 +161,7 @@ std::unique_ptr<ModelPreview> ModelPreview::forkForCard() const {
 ModelPreview::ModelPreview(ModelPreview const& assets, CardCopy)
     : geometry(assets.geometry), controllerDocument(assets.controllerDocument), previewFields(assets.previewFields),
       catalogClip(assets.catalogClip), textures(assets.textures), noLighting(assets.noLighting),
-      forceCutout(assets.forceCutout), catalogFixedRotation(assets.catalogFixedRotation),
+      catalogFixedRotation(assets.catalogFixedRotation),
       catalogWidthScale(assets.catalogWidthScale), catalogHeightScale(assets.catalogHeightScale),
       sampler(assets.sampler), controllers(*controllerDocument, ControllerPolicy::SourcePackage), rigGeometry(assets.rigGeometry) {
     evaluation.expressions.physics = std::make_shared<MolangPhysics>();
@@ -244,7 +243,7 @@ struct GeometryFaces {
     std::vector<Face> faces;
     glm::dvec2 low{std::numeric_limits<double>::max()}, high{std::numeric_limits<double>::lowest()};
     void append(Json const& model, Pose const& pose, BoneVisuals const& visuals, glm::dmat4 const& transformRoot,
-        TextureImage const& skin, bool cullFaces, bool forceCutout, ShoulderMounts* mounts,
+        TextureImage const& skin, bool cullFaces, ShoulderMounts* mounts,
         ClientGeometry const* arms = nullptr, std::string_view carrier = {}, glm::dvec3* palm = nullptr,
         PreviewHandGrips* grips = nullptr, PreviewRigGeometry* bake = nullptr) {
         auto const& bones = model.at("bones");
@@ -352,7 +351,8 @@ struct GeometryFaces {
             double boneInflate = ownerInflate != b.end() && ownerInflate->is_number() ? ownerInflate->get<double>() : 0.0;
             bool boneMirror = b.value("mirror", false);
             for(auto const& cube:*cubes) {
-                bool oneSided = cullFaces && (forceCutout || signedClosedCube(cube, boneInflate)) && visual.alpha == 255 && visual.color == BoneVisual{}.color;
+                bool signedCube = (cullFaces || bake) && signedClosedCube(cube, boneInflate);
+                bool oneSided = cullFaces && signedCube && visual.alpha == 255 && visual.color == BoneVisual{}.color;
                 auto origin=triple(field(cube,"origin")),dimensions=triple(field(cube,"size"));
 
                 auto inflateField = cube.find("inflate");
@@ -389,7 +389,7 @@ struct GeometryFaces {
                     auto u1=u0+uw;
                     if(cubeMirror)std::swap(u0,u1);
                     face.uv[0]={u0,v0};face.uv[1]={u1,v0};face.uv[2]={u1,v0+vh};face.uv[3]={u0,v0+vh};
-                    face.light=f==4?1:f==5?.6:f==1?.94:.8;face.visual=visual;face.image = &skin; face.tw = tw; face.th = th; emit(face, false, bake && (forceCutout || signedClosedCube(cube,boneInflate)));
+                    face.light=f==4?1:f==5?.6:f==1?.94:.8;face.visual=visual;face.image = &skin; face.tw = tw; face.th = th; emit(face, false, signedCube);
                 }
             }
         }
@@ -432,7 +432,7 @@ struct GeometryFaces {
     }
 };
 
-static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool cutout, bool compact) {
+static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool compact) {
     auto rig = std::make_shared<PreviewRigGeometry>();
     auto const& src = model.at("bones");
     std::map<std::string, std::size_t> byName;
@@ -466,7 +466,7 @@ static std::shared_ptr<PreviewRigGeometry const> bakeRig(Json const& model, bool
     std::sort(rig->sortedBoneNames.begin(), rig->sortedBoneNames.end());
     GeometryFaces faces;
     static TextureImage const unused{};
-    faces.append(model, {}, {}, glm::dmat4(1), unused, false, cutout, nullptr, nullptr, {}, nullptr, nullptr,
+    faces.append(model, {}, {}, glm::dmat4(1), unused, false, nullptr, nullptr, {}, nullptr, nullptr,
                  rig.get());
     // A card never appends vertices after baking. Release vector growth slack before admitting it to the page.
     if (compact && (rig->vertices.capacity() - rig->vertices.size()) * sizeof(PreviewRigVertex) > (1u << 20))
@@ -583,7 +583,7 @@ std::vector<GunArmVertex> gunArmVertices(ClientGeometry const& geometry, bool le
     GeometryFaces mesh;
     static TextureImage const unusedSkin{};
     glm::dvec3 palm(std::numeric_limits<double>::quiet_NaN());
-    mesh.append(model, {}, {}, glm::dmat4(1), unusedSkin, false, false, nullptr,
+    mesh.append(model, {}, {}, glm::dmat4(1), unusedSkin, false, nullptr,
         &geometry, left ? "leftarm" : "rightarm", &palm);
 
     auto armPoint = [](glm::dvec3 p) { return glm::vec3(-p.x, 22.0 - p.y, p.z); };
@@ -622,7 +622,7 @@ GeometryFaces ModelPreview::collect(std::string const& clip, double time, Previe
 
     auto camera = rotate({10.0 - view.pitch, 0, 0}) * rotate({0, 180.0 + view.yaw, 0});
     std::array<std::optional<glm::dmat4>, 2> mounts{};
-    geometryFrame.append(model, frame.bones, frame.visuals, camera, image, true, forceCutout,
+    geometryFrame.append(model, frame.bones, frame.visuals, camera, image, true,
         live ? &mounts : nullptr, nullptr, {}, nullptr, live ? grips : nullptr);
     auto playerLow = low, playerHigh = high;
     if (shoulders.model && shoulders.pose) {
@@ -631,7 +631,7 @@ GeometryFaces ModelPreview::collect(std::string const& clip, double time, Previe
             auto start = faces.size();
             auto bodyLow = low, bodyHigh = high;
             try {
-                geometryFrame.append(*shoulders.model, *shoulders.pose, {}, *mounts[side], *shoulders.skins[side], true, false, nullptr);
+                geometryFrame.append(*shoulders.model, *shoulders.pose, {}, *mounts[side], *shoulders.skins[side], true, nullptr);
             } catch (Json::exception const&) {
 
                 faces.resize(start);
@@ -732,7 +732,7 @@ GeometryFaces ModelPreview::collectLibrary(std::string const& clip, double time,
     root = glm::translate(root, glm::dvec3(0, ui::javaLibraryModelLiftBlocks * ui::javaLibraryModelUnitsPerBlock, 0));
     root = glm::scale(root, glm::dvec3(catalogWidthScale, catalogHeightScale, catalogWidthScale));
     GeometryFaces frame;
-    frame.append(geometry->at("minecraft:geometry").at(0), pose.bones, pose.visuals, root, skin, false, forceCutout, nullptr);
+    frame.append(geometry->at("minecraft:geometry").at(0), pose.bones, pose.visuals, root, skin, false, nullptr);
     return frame;
 }
 
@@ -762,7 +762,7 @@ PreviewMesh ModelPreview::meshInCatalogCard(std::size_t texture, PreviewPose con
     root = glm::scale(glm::dmat4(1), glm::dvec3(-1)) * root;
     GeometryFaces geometryFrame;
     geometryFrame.append(geometry->at("minecraft:geometry").at(0), pose.bones, pose.visuals,
-        root, *skin, false, forceCutout, nullptr);
+        root, *skin, false, nullptr);
     constexpr double pixelsPerUnit = card::pixelsPerBlock / card::modelUnitsPerBlock;
 
     auto result = projectFaces(geometryFrame.faces, [&](glm::dvec3 const& p) {

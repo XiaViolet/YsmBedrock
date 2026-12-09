@@ -175,7 +175,6 @@ struct AnimationState {
     ClientGeometry const& geometry;
     NativeRenderBindings bindings;
     bool visualMaterials = false;
-    bool forceCutout = false;
     struct PoseBinding;
     struct VisualPart {
         ModelPart const* part = nullptr;
@@ -316,8 +315,8 @@ struct AnimationState {
         evaluation.expressions.roaming.emplace(std::move(fields), RoamingRole::Producer, RoamingLimit::LocalOnly);
         armEvaluation.expressions.roaming.emplace(armControllers.roamingFields(armSampler, true, RoamingLimit::LocalOnly), RoamingRole::Consumer, RoamingLimit::LocalOnly);
         connectRoamingArm(*evaluation.expressions.roaming, *armEvaluation.expressions.roaming);
-        forceCutout = pack.descriptor.at("properties").value("all_cutout", false);
-        visualMaterials = pack.individualBoneMaterials || forceCutout || !geometry.oneSidedParts.empty();
+        // The base player material already provides two-sided alpha testing.
+        visualMaterials = pack.individualBoneMaterials || !geometry.oneSidedParts.empty();
 
         sampler.bindFunctions(evaluation);
         armSampler.bindFunctions(armEvaluation);
@@ -1771,7 +1770,7 @@ std::span<BoneVisual const> AnimationRuntime::boneVisuals(SkinnedMesh const& mes
                 auto binding = state->poseBinding(name);
                 if (!binding) return false;
                 output = binding->visual ? *binding->visual : BoneVisual{};
-                output.cutout = state->forceCutout || binding->oneSided;
+                output.oneSided = binding->oneSided;
                 return true;
             })) {
                 ++state->visualDrawRecovered;
@@ -1811,7 +1810,7 @@ std::span<BoneVisual const> AnimationRuntime::boneVisuals(SkinnedMesh const& mes
         }
         auto binding = cached[i].binding;
         result[i] = binding && binding->visual ? *binding->visual : BoneVisual{};
-        result[i].cutout = state->forceCutout || (binding && binding->oneSided);
+        result[i].oneSided = binding && binding->oneSided;
     }
     return result;
 }

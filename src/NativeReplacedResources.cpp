@@ -113,7 +113,6 @@ struct TargetPlayback {
     Json nativePoseSnapshot;
     float projectileYaw = 0, projectilePitch = 0, boatYaw = 0;
     std::weak_ptr<DataDrivenModel> model;
-    bool forceCutout;
     bool visualMaterials;
     std::unordered_map<SkinnedMesh const*, std::weak_ptr<SkinnedMesh>> meshes;
     std::uint64_t meshDraws = 0, visualDraws = 0, meshMisses = 0;
@@ -126,8 +125,7 @@ struct TargetPlayback {
     TargetPlayback(ModelPack const& pack, ReplacedModelTarget const& target, ClientGeometry built)
         : geometry(std::move(built)), sampler(pack.targetAnimations(target), target.geometry),
           controllers(target.controllers, ControllerPolicy::SourcePackage), kind(target.kind),
-          forceCutout(pack.descriptor.at("properties").value("all_cutout", false)),
-          visualMaterials(target.individualBoneMaterials || forceCutout || !geometry.oneSidedParts.empty()) {
+          visualMaterials(target.individualBoneMaterials || !geometry.oneSidedParts.empty()) {
         evaluation.expressions.physics = std::make_shared<MolangPhysics>();
         evaluation.expressions.roaming.emplace(controllers.roamingFields(sampler, false, RoamingLimit::LocalOnly), RoamingRole::Consumer, RoamingLimit::LocalOnly);
         for (auto const& bone : geometry.document["minecraft:geometry"][0]["bones"])
@@ -147,7 +145,7 @@ struct TargetPlayback {
             auto const& values = evaluation.expressions.boneVisuals;
             if (auto value = values.find(bone->second); value != values.end()) result = value->second;
         }
-        result.cutout = forceCutout || geometry.oneSidedParts.contains(part);
+        result.oneSided = geometry.oneSidedParts.contains(part);
         return result;
     }
     Json materialReport() const {
