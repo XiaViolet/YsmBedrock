@@ -44,8 +44,12 @@ struct HandInput {
     bool sleeping = false, enabled = true, shieldBlockCooldown = false;
 
     std::optional<tacz::GunState> gun;
-    bool sprinting = false;
+    bool sprinting = false, taczCrawling = false;
     tacz::CrawlPose crawl = tacz::CrawlPose::None;
+    void sampleCrawlPose(bool vanillaCrawling, bool moving) {
+        if (vanillaCrawling || (taczCrawling && gun && items[0].taczGun))
+            crawl = moving ? tacz::CrawlPose::Moving : tacz::CrawlPose::Still;
+    }
     HandItem const& equipment(std::string const& slot) const {
         if (slot == "mainhand") return items[0];
         if (slot == "offhand") return items[1];
@@ -72,7 +76,7 @@ class HandAnimationController {
     bool authoredHandLoop = true;
     bool nativeSpearPose = false;
     bool taczWasReloading = false;
-    int previousGunCooldown = 0;
+    int previousGunCooldown = 0, previousGunMeleeCooldown = 0;
     bool hasGunClips = false;
     bool authoredGunPose = false;
     std::string select(std::string const& prefix, HandItem const& item, bool holding) const;

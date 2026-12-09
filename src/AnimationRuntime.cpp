@@ -175,7 +175,6 @@ struct AnimationState {
     ClientGeometry const& geometry;
     NativeRenderBindings bindings;
     bool visualMaterials = false;
-    bool forceCutout = false;
     struct PoseBinding;
     struct VisualPart {
         ModelPart const* part = nullptr;
@@ -316,8 +315,8 @@ struct AnimationState {
         evaluation.expressions.roaming.emplace(std::move(fields), RoamingRole::Producer, RoamingLimit::LocalOnly);
         armEvaluation.expressions.roaming.emplace(armControllers.roamingFields(armSampler, true, RoamingLimit::LocalOnly), RoamingRole::Consumer, RoamingLimit::LocalOnly);
         connectRoamingArm(*evaluation.expressions.roaming, *armEvaluation.expressions.roaming);
-        forceCutout = pack.descriptor.at("properties").value("all_cutout", false);
-        visualMaterials = pack.individualBoneMaterials || forceCutout || !geometry.oneSidedParts.empty();
+        // The base player material already provides two-sided alpha testing.
+        visualMaterials = pack.individualBoneMaterials || !geometry.oneSidedParts.empty();
 
         sampler.bindFunctions(evaluation);
         armSampler.bindFunctions(armEvaluation);
@@ -472,7 +471,7 @@ static HandItem handItem(ItemStack const& stack, int slot) {
     result.charged = result.category == "crossbow" && stack.mChargedItem && !stack.mChargedItem->isNull();
     return result;
 }
-static HandInput handInput(Player const& player, bool enabled) {
+static HandInput handInput(Player const& player, bool enabled, float frameAlpha) {
     HandInput result;
     result.enabled = enabled;
     result.sleeping = player.isSleeping();
@@ -495,7 +494,7 @@ static HandInput handInput(Player const& player, bool enabled) {
     auto const& main = player.getSelectedItem();
     result.items[0] = handItem(main, player.getSelectedItemSlot());
     result.items[1] = handItem(player.getOffhandSlot(), -1);
-    if (enabled) tacz::readMainhand(result, main, player);
+    if (enabled) tacz::readMainhand(result, main, player, frameAlpha);
     result.items[0].fishing = player.getLevel().fetchEntity(*player.mFishingHookID, false) != nullptr;
     for (auto const& [name, slot] : std::array<std::pair<char const*, SharedTypes::Legacy::ArmorSlot>, 4>{{
         {"head", SharedTypes::Legacy::ArmorSlot::Head}, {"chest", SharedTypes::Legacy::ArmorSlot::Torso},
@@ -811,9 +810,9 @@ public:
             data->inputFrame = data->renderFrames;
             ++data->nativeInputSamples;
             data->pendingBodyWing.reset();
-            auto hands = handInput(*player, data->preview.empty());
-            if (!data->remote && data->preview.empty()) data->gunPublisher.observe(hands.gun, now);
             auto frameAlpha = params.mBaseActorRenderContext ? params.mBaseActorRenderContext->mFrameAlpha : 0.0f;
+            auto hands = handInput(*player, data->preview.empty(), frameAlpha);
+            if (!data->remote && data->preview.empty()) data->gunPublisher.observe(hands.gun, now);
             auto animationNow = data->paused ? data->pauseStarted : now;
             double parallelTime = std::chrono::duration<double>(animationNow - data->created).count();
             auto preHand = FirstPersonRenderScope::isActive() && data->preHandAngles ? &*data->preHandAngles : nullptr;
@@ -846,8 +845,8 @@ public:
             }
             current = nextInput.mainAnimation();
             hands.sprinting = nextInput.onGround && nextInput.sprinting;
-            if (current == "climb") hands.crawl = tacz::CrawlPose::Moving;
-            else if (current == "climbing") hands.crawl = tacz::CrawlPose::Still;
+            hands.sampleCrawlPose(current == "climb" || current == "climbing",
+                nextInput.isMovingHorizontally());
             if (!data->preview.empty()) current = data->preview;
             bool changed = current != data->state;
             if (data->sampledFrame != data->renderFrames && (changed || data->cachedPose.values().empty()
@@ -871,7 +870,14 @@ public:
                     player->getStatusFlag(ActorFlags::BlockedUsingShield) || player->getStatusFlag(ActorFlags::BlockedUsingDamagedShield),
                     player->mBlockedUsingShieldTimeStamp, player->mBlockedUsingDamagedShieldTimeStamp);
                 if (data->remote && hands.items[0].taczGun && tacz::clipsEnabled()) {
-                    if (auto gun = data->gunObserver.sample(hands.items[0].taczGunId, now)) hands.gun = std::move(gun);
+                    if (auto gun = data->gunObserver.sample(hands.items[0].taczGunId, now)) {
+                        if (hands.gun) {
+                            // The room snapshot carries aim, fire and reload. Keep native-only cooldowns.
+                            gun->meleeCooldownMs = hands.gun->meleeCooldownMs;
+                            gun->drawCooldownMs = hands.gun->drawCooldownMs;
+                        }
+                        hands.gun = std::move(gun);
+                    }
                 }
                 data->handInput = std::move(hands);
                 data->logicalTime = parallelTime;
@@ -1176,8 +1182,11 @@ public:
                 "ysm.ground_speed2", "ysm.input_horizontal", "ysm.input_vertical", "ysm.has_mainhand", "ysm.has_offhand",
                 "ysm.has_helmet", "ysm.has_elytra", "ysm.armor_value", "ysm.in_shield_block_cooldown", "ctrl.playing_extra_animation",
                 "query.player_level", "query.distance_from_camera", "query.item_in_use_duration", "ysm.hit_target_id", "ysm.hit_target_type",
+                "ctrl.tac_hold_gun", "ctrl.tac_is_aim", "ctrl.tac_is_fire", "ctrl.tac_is_reload", "ctrl.tac_is_melee", "ctrl.tac_is_draw",
                 "query.is_riding", "query.is_in_water_or_rain"})
                 entityQueries[key] = data->evaluation.expressions.read(key).number();
+            for (auto const* key : {"ctrl.tac_gun_id", "ctrl.tac_gun_type"})
+                entityQueries[key] = data->evaluation.expressions.read(key).string();
             auto frameAlpha = params.mBaseActorRenderContext ? params.mBaseActorRenderContext->mFrameAlpha : 0.0f;
             auto nativeAngles = Json{{"entity", {player->getRotation().x, player->getRotation().y}},
                 {"body_yaw", player->getInterpolatedBodyRot(frameAlpha)},
@@ -1761,7 +1770,7 @@ std::span<BoneVisual const> AnimationRuntime::boneVisuals(SkinnedMesh const& mes
                 auto binding = state->poseBinding(name);
                 if (!binding) return false;
                 output = binding->visual ? *binding->visual : BoneVisual{};
-                output.cutout = state->forceCutout || binding->oneSided;
+                output.oneSided = binding->oneSided;
                 return true;
             })) {
                 ++state->visualDrawRecovered;
@@ -1801,7 +1810,7 @@ std::span<BoneVisual const> AnimationRuntime::boneVisuals(SkinnedMesh const& mes
         }
         auto binding = cached[i].binding;
         result[i] = binding && binding->visual ? *binding->visual : BoneVisual{};
-        result[i].cutout = state->forceCutout || (binding && binding->oneSided);
+        result[i].oneSided = binding && binding->oneSided;
     }
     return result;
 }

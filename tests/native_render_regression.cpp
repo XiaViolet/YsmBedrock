@@ -8,6 +8,7 @@
 #include "RenderSpace.h"
 #include "LocatorRules.h"
 #include "SkinPublication.h"
+#include "TaczCompat.h"
 
 #include <algorithm>
 #include <array>
@@ -246,6 +247,13 @@ void skinPublication() {
 }
 
 int main() {
+    using ysm::tacz::GunIndexAbi;
+    using ysm::tacz::gunIndexAbi;
+    require(gunIndexAbi("1.2.0-beta.2") == GunIndexAbi::Beta2
+        && gunIndexAbi("1.2.0-beta.3") == GunIndexAbi::Beta3,
+        "TaCZ beta.2 and beta.3 must select different gun index layouts");
+    for (auto version : {"", "1.2.0-beta.1", "1.2.0-beta.4", "1.2.0", "1.2.0-beta.3-custom"})
+        require(gunIndexAbi(version) == GunIndexAbi::Unsupported, "Unverified TaCZ builds must use native rendering");
     require(boatHeading(0, 0, 1) == -90.f && boatHeading(90, 90, 1) == 0.f, "east and south motor tests on 1.26.60.05");
     require(boatHeading(179, -179, .5f) == 90.f && boatCarrierYaw(90, -90) == 180.f,
         "interpolate across the wrap and remove the renderer body yaw");
@@ -376,7 +384,7 @@ int main() {
     materials[1].color = {99, 107, 215};
     materials[2].alpha = 128;
     materials[3].glow = 9;
-    materials[4].cutout = true;
+    materials[4].oneSided = true;
     materials[5].alpha = 0;
     compare({});
     // Exercise both the allocation-free native draw and mixed material submission.

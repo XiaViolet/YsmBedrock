@@ -78,11 +78,17 @@ class ModelAudioTests(unittest.TestCase):
         self.assertEqual(result['playing'], result['encoded'])
         self.assertEqual(result['sha256'], '63dbf11be085953b3232710552f049df9465c1a15327cd083ecaa0f726cba86c')
 
-    def test_damaged_recognized_stream_and_duplicate_name(self):
+    def test_damaged_recognized_stream_is_skipped_and_valid_stream_still_loads(self):
         original = self.asset('22_elf', 'atk1.ogg')
         for damaged in [original[:-1], original[:-1] + bytes([original[-1] ^ 1])]:
-            self.run_pack(['a.png'], {'a.png': test_model_textures.png(), 'sounds/a.ogg': damaged},
-                          error='Invalid raw sound sounds/a.ogg')
+            for folder in (False, True):
+                report = self.run_pack(['a.png'], {'a.png': test_model_textures.png(),
+                    'sounds/a.ogg': damaged, 'sounds/b.ogg': original}, folder=folder)
+                self.assertEqual(set(report['sounds']), {'b'})
+                self.assertTrue(any(w.startswith('Skipped corrupt sound sounds/a.ogg: ') for w in report['warnings']))
+
+    def test_duplicate_valid_sound_name_is_rejected(self):
+        original = self.asset('22_elf', 'atk1.ogg')
         self.run_pack(['a.png'], {'a.png': test_model_textures.png(), 'sounds/a.ogg': original,
                                   'sounds/a.bin': original}, error='Duplicate raw sound name: a')
 

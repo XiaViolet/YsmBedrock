@@ -5,7 +5,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 class Actor;
 class ItemStack;
@@ -17,6 +16,12 @@ inline std::atomic<bool> gClips{true};
 inline std::atomic<bool> gArms{true};
 
 enum class Support { Missing, NativePose, StateV1 };
+enum class GunIndexAbi { Unsupported, Beta2, Beta3 };
+inline constexpr GunIndexAbi gunIndexAbi(std::string_view version) {
+    if (version == "1.2.0-beta.2") return GunIndexAbi::Beta2;
+    if (version == "1.2.0-beta.3") return GunIndexAbi::Beta3;
+    return GunIndexAbi::Unsupported;
+}
 
 inline constexpr bool usesNativeGunSocket(std::string_view item) {
     return item == "tacz:modern_kinetic_gun";
@@ -31,7 +36,7 @@ inline bool clipsEnabled() { return gClips.load(std::memory_order_relaxed); }
 
 inline bool armPoseEnabled() { return gArms.load(std::memory_order_relaxed); }
 
-void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor);
+void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor, float frameAlpha = 1.f);
 
 // TaCZ 的 UIPass 纸娃娃分支只有在能读到这把枪的状态时才会接手绘制，
 // 并在栈矩阵上再乘 bedrockToJavaThirdPersonHandTransform()（GunRenderer.cpp:6775-6779、

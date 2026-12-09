@@ -132,6 +132,11 @@ TimelineAnnotation timelineAnnotation(std::string_view line) {
     line = line.substr(start, line.find_last_not_of(" \t\r\n") - start + 1);
     if (line == "[;") return TimelineAnnotation::Open;
     if (line == "];") return TimelineAnnotation::Close;
+    auto label = line;
+    if (label.ends_with(';')) label.remove_suffix(1);
+    if (label.find_first_of("=()[]{}'\".+-*/?:,;!<>%&|") == label.npos
+        && std::ranges::any_of(label, [](unsigned char c) { return c >= 0x80; }))
+        return TimelineAnnotation::Note;
     if (!line.ends_with("';") || line.find(';') != line.size() - 1) return TimelineAnnotation::None;
 
     if (line.starts_with("['") && line.find('\'', 2) == line.size() - 2) return TimelineAnnotation::Open;
@@ -227,7 +232,8 @@ std::shared_ptr<AnimationSampler::Compiled const> AnimationSampler::compile(Json
                 auto const& source = value.get_ref<std::string const&>();
                 auto found = channelPrograms.find(source);
                 if (found != channelPrograms.end()) return found->second;
-                auto program = MolangProgram(legacyMolang ? legacyChannelSource(source) : source);
+                auto program = MolangProgram(legacyMolang ? legacyChannelSource(source) : source,
+                    legacyMolang ? MolangDialect::Legacy : MolangDialect::Strict);
                 controllerActions = controllerActions || program.hasControllerActions();
                 auto names = program.roamingFields();
                 roamingNames.insert(names.begin(), names.end());

@@ -4,5 +4,8 @@
   "version": "0.29.52",
   "type": "native",
   "platform": "client",
+  "optionalDependencies": [
+    { "name": "tacz" }
+  ],
   "description": "YSM models, animation and optional approved server-model synchronization for Bedrock client"
 }

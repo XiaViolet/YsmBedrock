@@ -191,15 +191,17 @@ public:
     }
     ~MolangActionScope() { context.allowActions = previous; }
 };
+enum class MolangDialect { Strict, Legacy };
+
 class MolangProgram {
     friend class MolangFunctionLibrary;
     struct Impl;
     std::shared_ptr<Impl const> impl;
     double literalValue = 0;
-    MolangProgram(std::string const& source, bool compileFunctionFrame);
+    MolangProgram(std::string const& source, MolangDialect dialect, bool compileFunctionFrame);
 public:
     explicit MolangProgram(double value = 0);
-    explicit MolangProgram(std::string const& source);
+    explicit MolangProgram(std::string const& source, MolangDialect dialect = MolangDialect::Strict);
     double const* numericLiteral() const { return impl ? nullptr : &literalValue; }
     MolangValue evaluate(MolangContext& context) const;
     MolangValue evaluate(MolangContext& context, MolangValue const& arguments) const;

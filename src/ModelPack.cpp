@@ -1255,6 +1255,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     mark("archive_open_ms", totalStarted);
     ModelPack result;
     result.catalogCard = card;
+    result.packedV3Geometry = input.packedV3();
     auto sectionStarted = std::chrono::steady_clock::now();
     result.descriptor = readManifest(input, &result.warnings);
     mark("manifest_ms", sectionStarted);
@@ -1262,8 +1263,12 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
     if (restoreExportedArrowTexture(result.descriptor))
         result.warnings.push_back("Recovered arrow texture from YSMParser player texture list: textures/_ARROW_.png");
     auto& properties = result.descriptor.at("properties");
-    if (input.packedV3()) result.legacyOriginVersion = static_cast<std::uint32_t>(
-        std::stoul(properties.at("originVer").get<std::string>()));
+    if (result.packedV3Geometry) {
+        result.legacyOriginVersion = static_cast<std::uint32_t>(std::stoul(properties.at("originVer").get<std::string>()));
+        if (auto skipped = result.descriptor.find("legacy_v3_skipped_replacements"); skipped != result.descriptor.end())
+            for (auto const& [kind, count] : skipped->items())
+                result.warnings.push_back("Skipped " + count.dump() + " incomplete legacy replacement entries: " + kind);
+    }
     auto& wheel = properties["extra_animation"];
     if (wheel.is_null() || (wheel.is_object() && wheel.empty())) {
         wheel = Json::object();
@@ -1466,6 +1471,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
             result.controllers["animation_controllers"][name] = definition;
     }
     mark("controllers_ms", sectionStarted);
+    result.controllers["ysm_legacy_molang"] = true;
     sectionStarted = std::chrono::steady_clock::now();
     auto readTargets = [&](ReplacedModelKind kind, char const* section, bool legacyArrow = false) {
         if (card) return;
@@ -1529,6 +1535,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
                 target.animations = normalizeAnimationDocument(input.json(path), target.id + "/animation", result.warnings);
             if (auto path = resource("controller"); !path.empty())
                 target.controllers = normalizeControllerDocument(input.json(path), target.id + "/controller", result.warnings);
+            target.controllers["ysm_legacy_molang"] = true;
             auto const& animations = target.animations.at("animations");
             auto const& controllers = target.controllers.at("animation_controllers");
             bool arrowEntry = kind == ReplacedModelKind::Vehicle && (animations.contains("air") || animations.contains("fire"))
@@ -1632,7 +1639,10 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
         if (!clip) {
             std::optional<AudioInfo> info;
             try { info = inspectAudio(bytes); }
-            catch (std::runtime_error const& error) { throw std::runtime_error("Invalid raw sound " + path + ": " + error.what()); }
+            catch (std::runtime_error const& error) {
+                result.warnings.push_back("Skipped corrupt sound " + path + ": " + error.what());
+                continue;
+            }
             if (!info) { result.warnings.push_back("Unknown audio: " + path); continue; }
             auto audio = std::make_shared<ModelAudio>();
             audio->info = *info;
@@ -1650,7 +1660,13 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
             } else {
                 audio->encoded = std::move(bytes);
                 if (info->opus) {
-                    audio->wave = decodeOpusWave(*audio, MaxTotal - decodedSoundBytes);
+                    auto budget = MaxTotal - decodedSoundBytes;
+                    (void)opusWaveSize(*info, budget);
+                    try { audio->wave = decodeOpusWave(*audio, budget); }
+                    catch (std::runtime_error const& error) {
+                        result.warnings.push_back("Skipped corrupt sound " + path + ": " + error.what());
+                        continue;
+                    }
                     decodedSoundBytes += audio->wave.size();
                 }
             }
@@ -1697,7 +1713,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
             auto const& text = value.get_ref<std::string const&>();
             if (text.find("ysm.bone_") == std::string::npos) return;
             try {
-                MolangProgram program(text);
+                MolangProgram program(text, MolangDialect::Legacy);
                 result.individualBoneMaterials |= program.hasBoneVisualActions();
                 result.boneTransparency = program.hasBoneTransparency();
             } catch (std::exception const&) {   }
@@ -1714,7 +1730,7 @@ ModelPack ModelPack::loadImpl(std::filesystem::path const& source, bool roomInpu
             if (value.is_string()) try {
                 auto const& text = value.get_ref<std::string const&>();
                 if (text.find("ysm.bone_") == std::string::npos) return;
-                MolangProgram program(text);
+                MolangProgram program(text, MolangDialect::Legacy);
                 target.individualBoneMaterials |= program.hasBoneVisualActions();
                 target.boneTransparency |= program.hasBoneTransparency();
             } catch (std::exception const&) {   }

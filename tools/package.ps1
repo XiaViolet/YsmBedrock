@@ -36,7 +36,7 @@ if ($EquipmentBackend -eq 'compare') { $name += '-compare' }
 $loaderSupport = if ($nativeEquipment) {
     'Requires LeviLamina Client 26.60.13 and the matching runtime data.'
 } else {
-    'The installer accepts LeviLamina Client 26.60.7 through 26.60.13.'
+    'The installer accepts LeviLamina Client 26.60.7 through 26.60.14.'
 }
 $bedrockBootArchive = "$name-BedrockBoot.zip"
 $archives = @("$name.mcmod", "$name-source.zip", "$name-preview.zip", $bedrockBootArchive)

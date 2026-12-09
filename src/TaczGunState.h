@@ -13,13 +13,18 @@ struct GunState {
     bool reloading = false;
     int fireCooldownMs = 0;
     bool shotPulse = false, fromRoom = false, reloadPulse = false;
+    int meleeCooldownMs = 0, drawCooldownMs = 0;
 };
 
 enum class CrawlPose { None, Moving, Still };
 
+inline std::string_view gunFamily(std::string_view type) {
+    return type == "pistol" || type == "rpg" ? type : "rifle";
+}
+
 inline void appendTyped(std::vector<std::string>& out, std::string const& prefix, GunState const& state) {
     if (!state.gunId.empty()) out.push_back(prefix + "$" + state.gunId);
-    std::string_view family = state.type == "pistol" || state.type == "rpg" ? std::string_view(state.type) : "rifle";
+    auto family = gunFamily(state.type);
     auto typed = prefix + ":" + std::string(family);
     out.push_back(typed);
     if (!state.type.empty() && state.type != family) {
@@ -48,7 +53,11 @@ inline std::vector<std::string> useClips(GunState const& state, CrawlPose crawl)
         appendTyped(result, "tac:reload", state);
         return result;
     }
-    if (state.fireCooldownMs <= 0) return result;
+    if (state.meleeCooldownMs > 0) {
+        appendTyped(result, "tac:melee", state);
+        return result;
+    }
+    if (state.fireCooldownMs <= 0 && !state.shotPulse) return result;
     if (crawl == CrawlPose::Still) {
         appendTyped(result, "tac:climbing:fire", state);
     } else if (state.aim > 0.f) {

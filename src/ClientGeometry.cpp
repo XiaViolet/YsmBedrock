@@ -52,12 +52,44 @@ bool signedClosedCube(Json const& cube, double boneInflate) {
     }
     return true;
 }
-static void stabilizeEdgePointUvs(Json& geometry, ModelTexture const& texture) {
+static void stabilizePackedEdgeUvs(Json& mesh, std::array<unsigned, 2> const& pixels) {
+    if (!mesh.value("normalized_uvs", false)) return;
+    auto& uvs = mesh.at("uvs");
+    std::map<std::pair<std::size_t, unsigned>, std::size_t> adjusted;
+    for (auto& face : mesh.at("polys")) {
+        if (face.empty()) continue;
+        auto const first = uvs.at(face.front().at(2).get<std::size_t>()).get<std::array<double, 2>>();
+        unsigned axes = 0;
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            if ((first[axis] == 0 || first[axis] == 1) && std::ranges::all_of(face, [&](Json const& corner) {
+                return uvs.at(corner.at(2).get<std::size_t>()).at(axis) == first[axis];
+            })) axes |= 1u << axis;
+        }
+        if (!axes) continue;
+
+        for (auto& corner : face) {
+            auto index = corner.at(2).get<std::size_t>();
+            auto [entry, inserted] = adjusted.try_emplace({index, axes}, uvs.size());
+            if (inserted) {
+                auto uv = uvs.at(index).get<std::array<double, 2>>();
+                for (unsigned axis = 0; axis < 2; ++axis) if (axes & (1u << axis)) {
+                    double halfTexel = 0.5 / pixels[axis];
+                    uv[axis] = uv[axis] == 0 ? halfTexel : 1 - halfTexel;
+                }
+                uvs.push_back(uv);
+            }
+            corner[2] = entry->second;
+        }
+    }
+}
+static void stabilizeEdgePointUvs(Json& geometry, ModelTexture const& texture, bool packedPlayer = false) {
     if (!texture.uv || !texture.uv->width || !texture.uv->height) return;
     auto const& desc = geometry.at("description");
     std::array dimensions{geometryTextureDimension(desc, "texture_width"), geometryTextureDimension(desc, "texture_height")};
     std::array pixels{texture.uv->width, texture.uv->height};
     for (auto& bone : geometry.at("bones")) {
+        if (packedPlayer) if (auto mesh = bone.find("poly_mesh"); mesh != bone.end())
+            stabilizePackedEdgeUvs(*mesh, pixels);
         auto cubes = bone.find("cubes");
         if (cubes == bone.end()) continue;
         for (auto& cube : *cubes) {
@@ -78,6 +110,7 @@ static void stabilizeEdgePointUvs(Json& geometry, ModelTexture const& texture) {
         }
     }
 }
+static void isolatePackedSurfaces(ClientGeometry& result, TextureImage const* transparentFaces = nullptr);
 static void isolateSignedCubes(ClientGeometry& result) {
     auto& bones = result.document.at("minecraft:geometry").at(0).at("bones");
     Json leaves = Json::array();
@@ -142,21 +175,51 @@ static void isolateOpacityParts(ClientGeometry& result) {
 }
 std::array<unsigned, 2> ClientGeometry::visibleHandMasks(Pose const& pose) const {
     auto masks = handDrawMasks;
+    auto boneVisible = [&pose](std::string const& bone) {
+        auto it = pose.find(bone);
+        return it == pose.end() || drawableLocatorScale(it->second.scale);
+    };
     for (std::size_t side = 0; side < masks.size(); ++side) {
-        for (unsigned i = 0; i < 8; ++i) {
-            if (!(masks[side] & (1u << i))) continue;
-            for (auto const& bone : handLocatorChains[side][i]) {
-                auto it = pose.find(bone);
-                if (it != pose.end() && !drawableLocatorScale(it->second.scale)) {
-                    masks[side] &= ~(1u << i);
-                    break;
-                }
-            }
+        auto const& chains = handLocatorChains[side];
+        auto const& primary = chains[0];
+        // A clip can hide the held item at the locator while leaving its arm visible.
+        if (redundantHandCopies[side] && !primary.empty()
+            && std::all_of(primary.begin() + 1, primary.end(), boneVisible))
+            masks[side] &= ~redundantHandCopies[side];
+
+        for (unsigned i = 0; i < chains.size(); ++i) {
+            auto bit = 1u << i;
+            if ((masks[side] & bit) && !std::ranges::all_of(chains[i], boneVisible))
+                masks[side] &= ~bit;
         }
     }
     return masks;
 }
 namespace {
+bool shareArmAncestor(locatorRules::HandSide side, std::vector<std::string> const& primary,
+                      std::vector<std::string> const& copy) {
+    std::string_view prefix = side == locatorRules::HandSide::Right ? "Right" : "Left";
+    return std::ranges::any_of(primary, [&](std::string const& bone) {
+        auto name = locatorRules::strippedBoneName(bone);
+        if (!name.starts_with(prefix)) return false;
+        name.remove_prefix(prefix.size());
+        return (name == "Arm" || name == "ForeArm" || name == "Hand")
+            && std::ranges::find(copy, bone) != copy.end();
+    });
+}
+
+using HandCopySlots = std::map<std::string_view, std::pair<unsigned, unsigned>>;
+void removeAnimatedHandCopies(HandCopySlots& copies, Json const& animations) {
+    // Read the authored groups before bodyAnimations() inserts default weapon tracks.
+    for (auto const& group : animations) {
+        for (auto const& clip : group.at("animations")) {
+            if (copies.empty()) return;
+            auto tracks = clip.find("bones");
+            if (tracks == clip.end() || !tracks->is_object()) continue;
+            for (auto const& [name, track] : tracks->items()) copies.erase(name);
+        }
+    }
+}
 struct ArmSection {
     std::map<std::string, Json const*> bones;
     bool drawable = false;
@@ -209,6 +272,7 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
     std::vector<std::string> sourceNames;
     sourceNames.reserve(bones.size());
     for (auto const& bone : bones) sourceNames.push_back(bone.at("name").get<std::string>());
+    HandCopySlots redundantCopies;
     for (auto side : locatorRules::handSides) {
         auto const nativeName = std::string(locatorRules::handNativeName(side));
         auto group = locatorRules::handGripGroup(side, sourceNames);
@@ -232,7 +296,16 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
                 bone = parents.at(bone);
             }
         }
+        if (chains[0].empty() || chains[0].front() != locatorRules::handLocatorName(side)) continue;
+        for (auto const& entry : group.copies) {
+            auto const bit = entry.maskBit();
+            if (entry.copy >= 2 && shareArmAncestor(side, chains[0], chains[bit]))
+                redundantCopies.emplace(entry.bone, std::pair{hand, bit});
+        }
     }
+    if (!redundantCopies.empty()) removeAnimatedHandCopies(redundantCopies, pack.animations);
+    for (auto const& [name, slot] : redundantCopies)
+        result.redundantHandCopies[slot.first] |= 1u << slot.second;
 
     auto const elytraBoneName = std::string(locatorRules::playerLocatorName(locatorRules::PlayerLocator::Elytra));
     auto elytraGroup = locatorRules::locatorGroup(elytraBoneName, sourceNames);
@@ -357,7 +430,8 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
             bones.push_back(std::move(bone));
         }
     }
-    stabilizeEdgePointUvs(geometry, pack.currentTexture());
+    stabilizeEdgePointUvs(geometry, pack.currentTexture(), pack.packedV3Geometry);
+    if (pack.packedV3Geometry) isolatePackedSurfaces(result);
     if (pack.boneTransparency) isolateOpacityParts(result);
     isolateSignedCubes(result);
     return result;
@@ -422,12 +496,14 @@ static bool emptyPackedFace(Json const& mesh, Json const& face, TextureImage con
             if (texture.rgba[(std::size_t(y) * texture.width + x) * 4 + 3]) return false;
     return true;
 }
-static void isolatePackedProjectileSurfaces(ClientGeometry& result, ModelTexture const& texture) {
+static void isolatePackedSurfaces(ClientGeometry& result, TextureImage const* transparentFaces) {
     auto& bones = result.document.at("minecraft:geometry").at(0).at("bones");
     Json leaves = Json::array();
     for (auto& bone : bones) {
         auto mesh = bone.find("poly_mesh");
         if (mesh == bone.end()) continue;
+        auto name = bone.at("name").get<std::string>();
+        if (!result.bodyBones.contains(name) && !result.armBones.contains(name)) continue;
         auto& faces = mesh->at("polys");
         std::vector<bool> culled(faces.size());
         std::size_t count = 0;
@@ -440,10 +516,10 @@ static void isolatePackedProjectileSurfaces(ClientGeometry& result, ModelTexture
                 i += 6;
             } else ++i;
         }
-        if (texture.uv) {
+        if (transparentFaces) {
             std::size_t write = 0;
             for (std::size_t i = 0; i < faces.size(); ++i) {
-                if (emptyPackedFace(*mesh, faces[i], *texture.uv)) {
+                if (emptyPackedFace(*mesh, faces[i], *transparentFaces)) {
                     if (culled[i]) --count;
                     continue;
                 }
@@ -460,8 +536,7 @@ static void isolatePackedProjectileSurfaces(ClientGeometry& result, ModelTexture
             }
         }
         if (!count) continue;
-        auto name = bone.at("name").get<std::string>();
-        if (count == faces.size()) {
+        if (count == faces.size() && !bone.contains("cubes") && !bone.contains("texture_meshes")) {
             result.oneSidedParts.insert(name);
             continue;
         }
@@ -469,12 +544,18 @@ static void isolatePackedProjectileSurfaces(ClientGeometry& result, ModelTexture
         for (auto const& [key, value] : mesh->items()) if (key != "polys") outer[key] = value;
         for (std::size_t i = 0; i < faces.size(); ++i)
             (culled[i] ? inverted : ordinary).push_back(std::move(faces[i]));
-        faces = std::move(ordinary);
+        if (ordinary.empty()) bone.erase(mesh);
+        else faces = std::move(ordinary);
         outer["polys"] = std::move(inverted);
         auto leaf = "__ysm_packed_surface_" + std::to_string(leaves.size());
-        leaves.push_back({{"name", leaf}, {"parent", name}, {"pivot", bone.at("pivot")}, {"poly_mesh", std::move(outer)}});
+        Json part{{"name", leaf}, {"parent", name}, {"pivot", bone.value("pivot", Json::array({0, 0, 0}))},
+            {"poly_mesh", std::move(outer)}};
+        for (auto key : {"neverRender", "material"}) if (bone.contains(key)) part[key] = bone.at(key);
+        leaves.push_back(std::move(part));
         result.oneSidedParts.insert(leaf);
-        result.opacityParts[leaf] = name;
+        auto owner = result.opacityParts.find(name);
+        result.opacityParts[leaf] = owner == result.opacityParts.end() ? name : owner->second;
+        if (auto arm = result.armParts.find(name); arm != result.armParts.end()) result.armParts[leaf] = arm->second;
     }
     for (auto& leaf : leaves) bones.push_back(std::move(leaf));
 }
@@ -495,7 +576,7 @@ ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target, bo
         if (bone.contains("parent")) bone["parent"] = renamed.at(bone.at("parent").get<std::string>());
     }
     if (target.kind == ReplacedModelKind::Projectile) {
-        if (target.packedV3Geometry) isolatePackedProjectileSurfaces(result, target.texture);
+        if (target.packedV3Geometry) isolatePackedSurfaces(result, target.texture.uv.get());
 
         result.projectileYawCarrier = "__ysm_projectile_yaw";
         result.projectilePitchCarrier = "__ysm_projectile_pitch";
@@ -520,7 +601,8 @@ ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target, bo
 }
 Json ClientGeometry::report() const {
     return {{"geometry", document}, {"body_bones", bodyBones}, {"arm_bones", armBones},
-        {"arm_parts", armParts}, {"arm_carriers", armCarriers}, {"item_locators", itemLocators}, {"hand_draw_masks", handDrawMasks}, {"opacity_parts", opacityParts}, {"one_sided_parts", oneSidedParts},
+        {"arm_parts", armParts}, {"arm_carriers", armCarriers}, {"item_locators", itemLocators}, {"hand_draw_masks", handDrawMasks},
+        {"redundant_hand_copies", redundantHandCopies}, {"opacity_parts", opacityParts}, {"one_sided_parts", oneSidedParts},
         {"first_person_items", firstPersonItems}, {"melee_spear_arms", meleeSpearArms},
         {"head_locator", headLocator}, {"head_locators", headLocators}, {"elytra_locators", elytraLocators},
         {"unmapped_hand_locators", unmappedHandLocators}, {"body_root", bodyRoot},

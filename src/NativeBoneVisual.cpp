@@ -144,7 +144,7 @@ MaterialVariants tintMaterial(MaterialVariants const& source, bool translucent) 
     }
     return result;
 }
-MaterialVariants cutoutMaterial(MaterialVariants const& source) {
+MaterialVariants oneSidedMaterial(MaterialVariants const& source) {
     auto result = source;
     for (auto* target : {&*result.mSkinningMaterialPtr, &*result.mSkinningColorMaterialPtr}) {
         auto info = target->mRenderMaterialInfoPtr;
@@ -258,7 +258,7 @@ void drawBoneVisuals(SkinnedMesh& mesh, ScreenContext& screen, SortedMeshDrawLis
         restore.shader.dirty = true;
         auto selected = visual.alpha < 255 || visual.color != BoneVisual{}.color
             ? tintMaterial(material, visual.alpha < 255) : material;
-        if (visual.cutout && visual.alpha == 255 && visual.color == BoneVisual{}.color) selected = cutoutMaterial(selected);
+        if (visual.oneSided && visual.alpha == 255 && visual.color == BoneVisual{}.color) selected = oneSidedMaterial(selected);
         ScopedBoneLight light(screen, visual.glow);
         ScopedBoneTint tint(screen, visual);
 

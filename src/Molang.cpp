@@ -13,7 +13,7 @@
 namespace ysm {
 
 MolangProgram::MolangProgram(double value) : literalValue(value) {}
-MolangProgram::MolangProgram(std::string const& source) : MolangProgram(source, false) {}
+MolangProgram::MolangProgram(std::string const& source, MolangDialect dialect) : MolangProgram(source, dialect, false) {}
 
 MolangValue MolangProgram::evaluate(MolangContext& context) const {
     try {
@@ -73,7 +73,7 @@ MolangFunctionLibrary::MolangFunctionLibrary(std::vector<std::pair<std::string, 
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         auto separator = name.find('@');
         MolangProgram program;
-        try { program = MolangProgram(source, true); }
+        try { program = MolangProgram(source, MolangDialect::Strict, true); }
         catch (std::exception const& error) { diagnostics.push_back("Function " + rawName + ": " + error.what()); }
         if (separator != 0) {
             auto callable = name.substr(0, separator);

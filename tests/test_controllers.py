@@ -43,6 +43,47 @@ class ControllerTests(unittest.TestCase):
     def state(frame, name='player.main'):
         return frame['controllers']['states'][name]['state']
 
+    def test_tacz_controller_queries_follow_the_current_held_item_and_state(self):
+        gun_id = 'test:gun'
+        item = {'id': 'tacz:modern_kinetic_gun', 'tacz_gun': True, 'tacz_gun_id': gun_id}
+        flags = dict(type='rpg', gun_id=gun_id, aim=1, fire_cooldown_ms=90, reloading=True,
+                     melee_cooldown_ms=200, draw_cooldown_ms=100)
+        animations = {'idle': {'loop': True, 'bones': {
+            'action': {
+                'position': ['ctrl.tac_is_aim', 'ctrl.tac_is_fire', 'ctrl.tac_is_reload'],
+                'scale': ['ctrl.tac_hold_gun', 'ctrl.tac_is_melee', 'ctrl.tac_is_draw'],
+            },
+            'family': {
+                'position': ["ctrl.tac_gun_type=='rifle'", "ctrl.tac_gun_type=='pistol'", "ctrl.tac_gun_type=='rpg'"],
+                'scale': ["ctrl.tac_gun_id=='test:gun'", "ctrl.tac_gun_id==''", "ctrl.tac_gun_type==''"],
+            },
+        }}}
+        inputs = [
+            dict(items=[item], tacz_state=flags),
+            dict(items=[item], tacz_state=dict(type='sniper', shot_pulse=True)),
+            dict(items=[item], tacz_state=dict(type='smg')),
+            dict(items=[item], tacz_state=dict(type='pistol')),
+            dict(items=[item]),
+            dict(items=[{'id': 'minecraft:stick'}], tacz_state=flags),
+            dict(items=[]),
+        ]
+        frames = [dict(inputs[0], time=0)]
+        frames.extend(dict(row, time=(i + 1) / 10) for i, row in enumerate(inputs))
+        frames = self.invoke({}, animations, frames, player=True)[1:]
+
+        def channels(frame, bone):
+            pose = frame['pose'][bone]
+            return pose['position'], pose['scale']
+
+        self.assertEqual([channels(f, 'action') for f in frames], [
+            ([1, 1, 1], [1, 1, 1]), ([0, 1, 0], [1, 0, 0]), ([0, 0, 0], [1, 0, 0]),
+            ([0, 0, 0], [1, 0, 0]), ([0, 0, 0], [1, 0, 0]), ([0, 0, 0], [0, 0, 0]), ([0, 0, 0], [0, 0, 0]),
+        ])
+        self.assertEqual([channels(f, 'family') for f in frames], [
+            ([0, 0, 1], [1, 0, 0]), ([1, 0, 0], [1, 0, 0]), ([1, 0, 0], [1, 0, 0]),
+            ([0, 1, 0], [1, 0, 0]), ([0, 0, 0], [1, 0, 1]), ([0, 0, 0], [0, 1, 1]), ([0, 0, 0], [0, 1, 1]),
+        ])
+
     def test_java_gun_fire_stage_and_locomotion_coexist_with_authored_controllers(self):
         clips = {name: self.clip(i) for i, name in enumerate(
             ('idle', 'tac:idle', 'tac:hold:rifle', 'tac:hold:fire:rifle', 'authored_fire'))}
@@ -545,7 +586,8 @@ class ControllerTests(unittest.TestCase):
     def test_legacy_timeline_annotations_leave_nested_instructions_intact(self):
         clip = {'loop': True, 'timeline': {'0': [
             "['髪の動き';", 'v.a=1;', '[;', " '注释：ysm.bone_rot('hat').x'; ",
-            'v.a+=2;', '];', 'v.a*=3;', '];',
+            '  头发垂直速度物理;  ', 'v.a+=2;', '玩家x坐标增量物理', '];',
+            "v.message='中文=;';", 'v.a*=3;', '];',
         ]}}
         controllers = {'player.main': {'states': {'default': {'animations': ['a']}}}}
         for merge in (True, False):
@@ -553,6 +595,19 @@ class ControllerTests(unittest.TestCase):
                 frame, = self.invoke(controllers, {'a': clip}, [{'time': 0}],
                                      legacy_paths=True, merge_multiline=merge)
                 self.assertEqual(frame['variables']['variable.a'], 9)
+                self.assertEqual(frame['variables']['variable.message'], '中文=;')
+
+    def test_legacy_non_finite_literals_keep_channel_and_controller_expressions(self):
+        clip = {'loop': True, 'bones': {'root': {'position': [
+            'NaN + 2', '-Infinity + 3', '4 + Infinity']}}}
+        controllers = {'player.main': {'states': {'default': {
+            'on_entry': 'v.number=Infinity + 5;', 'animations': ['a'],
+        }}}}
+        frame, = self.invoke(controllers, {'a': clip}, [{'time': 0}], legacy_paths=True)
+        self.assertEqual(frame['pose']['root']['position'], [2, 3, 4])
+        self.assertEqual(frame['variables']['variable.number'], 5)
+        error = self.invoke(controllers, {'a': clip}, [{'time': 0}], succeeds=False)
+        self.assertIn('Non-finite literal', error)
 
     def test_first_running_update_after_long_blend_does_not_replay_flushed_instructions(self):
         controller = {'states': {'default': {'animations': ['once'], 'blend_transition': 1}}}

@@ -47,6 +47,7 @@ struct EntityQueryInput {
     std::optional<double> elytraRotationZ;
     bool emulateElytra = false, elytraEquipped = false, renderElytraLayer = true;
     std::uint64_t renderFrame = 0;
+    bool isMovingHorizontally() const;
     std::string mainAnimation() const;
     void setHeadAngles(double rawPitch, double interpolatedBodyYaw, double interpolatedHeadYaw);
     void setBedrockWeather(double rainStrength, double lightningStrength);

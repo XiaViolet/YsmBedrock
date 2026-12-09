@@ -40,6 +40,11 @@ MolangValue blockQueryResult(std::string_view blockId, std::span<MolangValue con
     return requireAll ? 1.0 : 0.0;
 }
 
+bool EntityQueryInput::isMovingHorizontally() const {
+    return walkAnimationSpeed ? std::abs(static_cast<float>(*walkAnimationSpeed)) > 0.05f
+        : std::hypot(velocity[0], velocity[2]) * 20 > 0.1;
+}
+
 std::string EntityQueryInput::mainAnimation() const {
 
     if (passenger) return {};
@@ -47,8 +52,7 @@ std::string EntityQueryInput::mainAnimation() const {
     if (riptide) return "riptide";
     if (sleeping) return "sleep";
     if (swimming) return "swim";
-    bool moving = walkAnimationSpeed ? std::abs(static_cast<float>(*walkAnimationSpeed)) > 0.05f
-        : std::hypot(velocity[0], velocity[2]) * 20 > 0.1;
+    bool moving = isMovingHorizontally();
     if (crawling) return moving ? "climb" : "climbing";
     if (onClimbable) return velocity[1] > 0 ? "ladder_up" : velocity[1] < 0 ? "ladder_down" : "ladder_stillness";
     if (flying) return "fly";
