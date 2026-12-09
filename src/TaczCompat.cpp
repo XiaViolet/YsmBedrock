@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include "ll/api/mod/NativeMod.h"
 #include "ll/api/service/Bedrock.h"
 #include "mc/client/game/ClientInstance.h"
 #include "mc/client/player/LocalPlayer.h"
@@ -18,6 +19,8 @@
 #include <tacz/api/entity/IGunOperator.h>
 
 namespace ysm::tacz {
+std::string readBeta3GunType(FARPROC lookup, std::string_view id);
+
 namespace {
 constexpr std::string_view gunKey = "GunId";
 constexpr std::size_t maxGunIdLength = 128;
@@ -25,10 +28,11 @@ constexpr std::size_t maxGunIdLength = 128;
 namespace api = ::tacz::api;
 constexpr wchar_t moduleName[] = L"tacz.dll";
 constexpr char isKeepingExport[] = "?isKeeping@KeepingItemRenderer@other@client@api@tacz@@SA_NXZ";
-// The names come from the Windows x64 client import library. Inline SDK helpers have no imports.
-constexpr char const* stateExports[] = {
+// The gun index export name survived the beta.3 return layout change.
+constexpr char getGunIndexExport[] =
     "?getCommonGunIndex@TimelessAPI@api@tacz@@SA?AV?$optional@UCommonGunIndexView@api@tacz@@@std@@"
-        "AEBUResourceLocation@23@@Z",
+    "AEBUResourceLocation@23@@Z";
+constexpr char const* stateExports[] = {
     "?getSynAimingProgress@IGunOperator@entity@api@tacz@@QEBAMXZ",
     "?getSynReloadState@IGunOperator@entity@api@tacz@@QEBA?AVReloadState@234@XZ",
     "?getSynShootCoolDown@IGunOperator@entity@api@tacz@@QEBA_JXZ",
@@ -42,7 +46,9 @@ constexpr char const* stateExports[] = {
 
 struct Probe {
     HMODULE module = nullptr;
-    bool hasKeeping = false, hasStateApi = false;
+    GunIndexAbi abi = GunIndexAbi::Unsupported;
+    FARPROC gunIndex = nullptr;
+    bool hasKeeping = false;
 };
 
 Probe probe() {
@@ -55,19 +61,29 @@ Probe probe() {
     if (!GetModuleHandleExW(0, moduleName, &loaded)) return cached = {};
 
     Probe result{loaded};
-    result.hasKeeping = GetProcAddress(loaded, isKeepingExport) != nullptr;
-    result.hasStateApi = std::ranges::all_of(stateExports, [loaded](char const* name) {
-        return GetProcAddress(loaded, name) != nullptr;
-    });
-    // Once resolved, delay imports retain addresses for the lifetime of YSM. Keep the
-    // verified provider resident from the probe through the first call and subsequent calls.
-    if (result.hasKeeping || result.hasStateApi) {
+    auto mod = ll::mod::NativeMod::getByHandle(loaded);
+    if (mod && mod->getManifest().name == "tacz") {
+        auto const& version = mod->getManifest().version;
+        if (version) result.abi = gunIndexAbi(version->to_string());
+        if (result.abi != GunIndexAbi::Unsupported) {
+            result.hasKeeping = GetProcAddress(loaded, isKeepingExport) != nullptr;
+            if (std::ranges::all_of(stateExports, [loaded](char const* name) {
+                return GetProcAddress(loaded, name) != nullptr;
+            })) result.gunIndex = GetProcAddress(loaded, getGunIndexExport);
+        }
+    }
+    // Delay imports and the versioned query both keep addresses into this provider.
+    if (result.hasKeeping || result.gunIndex) {
         HMODULE pinned = nullptr;
-        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, moduleName, &pinned)) {
-            result.hasKeeping = result.hasStateApi = false;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                               reinterpret_cast<LPCWSTR>(loaded), &pinned)) {
+            result.hasKeeping = false;
+            result.gunIndex = nullptr;
         }
     }
     FreeLibrary(loaded);
+    // The DLL may be visible before its manifest is registered.
+    if (!mod) return result;
     return cached = result;
 }
 
@@ -75,12 +91,18 @@ __declspec(noinline) bool isKeeping() {
     return api::client::other::KeepingItemRenderer::isKeeping();
 }
 
-__declspec(noinline) void readSdkState(HandInput& input, std::string id, Actor const& actor, float frameAlpha) {
-    std::string type;
-    if (auto location = api::ResourceLocation::parse(id)) {
-        if (auto index = api::TimelessAPI::getCommonGunIndex(*location)) type = std::move(index->type);
-    }
+std::string readGunType(Probe const& bridge, std::string_view id) {
+    if (bridge.abi == GunIndexAbi::Beta3) return readBeta3GunType(bridge.gunIndex, id);
+    auto location = api::ResourceLocation::parse(id);
+    if (!location) return {};
+    auto getIndex = reinterpret_cast<decltype(&api::TimelessAPI::getCommonGunIndex)>(bridge.gunIndex);
+    auto index = getIndex(*location);
+    return index ? std::move(index->type) : std::string{};
+}
 
+__declspec(noinline) void readSdkState(Probe const& bridge, HandInput& input, std::string id,
+                                     Actor const& actor, float frameAlpha) {
+    auto type = readGunType(bridge, id);
     auto client = ll::service::getClientInstance();
     auto* localPlayer = client ? client->getLocalPlayer() : nullptr;
     auto synced = api::entity::IGunOperator::fromLivingEntity(const_cast<Actor&>(actor));
@@ -121,7 +143,7 @@ std::optional<std::string> gunId(ItemStack const& item) {
 
 Support support() {
     auto bridge = probe();
-    if (bridge.hasStateApi) return Support::StateV1;
+    if (bridge.gunIndex) return Support::StateV1;
     return bridge.module ? Support::NativePose : Support::Missing;
 }
 
@@ -130,7 +152,7 @@ bool shouldWatchFirstPersonGunArms(bool allowLegacyDrawFilter) {
     try {
         auto bridge = probe();
         if (bridge.hasKeeping) return isKeeping();
-        return allowLegacyDrawFilter && bridge.hasStateApi;
+        return allowLegacyDrawFilter && bridge.gunIndex;
     } catch (...) {
         return false;
     }
@@ -162,10 +184,10 @@ void readMainhand(HandInput& input, ItemStack const& stack, Actor const& actor, 
     item.taczGun = true;
     item.taczGunId = *id;
     item.identity += "$" + *id;
-    if (!clipsEnabled() || !bridge.hasStateApi) return;
+    if (!clipsEnabled() || !bridge.gunIndex) return;
 
     try {
-        readSdkState(input, std::move(*id), actor,
+        readSdkState(bridge, input, std::move(*id), actor,
             std::isfinite(frameAlpha) ? std::clamp(frameAlpha, 0.f, 1.f) : 1.f);
     } catch (...) {
         // Preserve gun identity so native arm rendering can take over.

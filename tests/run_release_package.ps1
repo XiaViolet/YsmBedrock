@@ -120,9 +120,7 @@ try {
     [IO.File]::WriteAllBytes("$instance/Minecraft.Windows.exe",[byte[]]@())
     [IO.File]::WriteAllText("$instance/.levilauncher/instance.json",'{"gameVersion":"1.26.60.05"}')
     $loaderManifest = "$instance/mods/LeviLamina/manifest.json"
-    $nextPatch = [version]$loaderVersion
-    $unverifiedVersion = '{0}.{1}.{2}' -f $nextPatch.Major,$nextPatch.Minor,($nextPatch.Build + 1)
-    [IO.File]::WriteAllText($loaderManifest,(@{version=$unverifiedVersion} | ConvertTo-Json -Compress))
+    [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.15"}')
     $rejected = $false
     try { & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip" }
     catch { $rejected = $_.Exception.Message -like 'Requires Minecraft*' }
@@ -130,13 +128,16 @@ try {
     $nativeEquipment = $info.extraInfo.equipmentBackend -in @('native','compare')
     if ($nativeEquipment) {
         Check ($loaderVersion -ceq '26.60.13') 'Update the native backend compatibility check for the new loader'
-        [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.12"}')
-        $rejected = $false
-        try { & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip" }
-        catch { $rejected = $_.Exception.Message -like '*native equipment build requires*' }
-        Check ($rejected -and !(Test-Path -LiteralPath $modDir)) 'Native equipment was installed on an older ABI'
+        foreach ($otherVersion in @('26.60.12', '26.60.14')) {
+            [IO.File]::WriteAllText($loaderManifest,(@{version=$otherVersion} | ConvertTo-Json -Compress))
+            $rejected = $false
+            try { & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip" }
+            catch { $rejected = $_.Exception.Message -like '*native equipment build requires*' }
+            Check ($rejected -and !(Test-Path -LiteralPath $modDir)) "Native equipment was installed on $otherVersion"
+        }
     }
-    [IO.File]::WriteAllText($loaderManifest,(@{version=$loaderVersion} | ConvertTo-Json -Compress))
+    $installVersion = if ($nativeEquipment) { $loaderVersion } else { '26.60.14' }
+    [IO.File]::WriteAllText($loaderManifest,(@{version=$installVersion} | ConvertTo-Json -Compress))
     & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip"
     foreach ($image in $uiImages) {
         Check ((Get-FileHash -LiteralPath "$modDir/$image").Hash -ceq (Get-FileHash -LiteralPath "$repo/$image").Hash) "Fresh install lost UI image $image"
@@ -187,7 +188,7 @@ try {
     }
     Check ($directManifest.extraInfo.equipmentBackend -eq 'compare') 'Source install lost its backend identity'
     [IO.File]::WriteAllText("$bin/ysm-equipment-backend.txt",'legacy')
-    [IO.File]::WriteAllText("$directMod/mods/LeviLamina/manifest.json",'{"version":"26.60.12"}')
+    [IO.File]::WriteAllText("$directMod/mods/LeviLamina/manifest.json",'{"version":"26.60.14"}')
     & "$direct/tools/install.ps1" -Instance $directMod
     Write-Output 'PASS source installer checks native, compare and legacy build markers.'
     if (!$nativeEquipment) { [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.11"}') }

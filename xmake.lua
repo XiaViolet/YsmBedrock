@@ -19,6 +19,7 @@ else
 end
 add_requires("levibuildscript 0.6.1")
 add_requires("tacz-sdk 1.2.0-beta.2")
+add_requires("tacz-sdk-beta3 1.2.0-beta.3")
 add_requires("miniz 3.1.0")
 add_requires("libjpeg-turbo 3.1.2", {configs = {shared = false}})
 add_requires("libwebp 1.6.0", {configs = {shared = false}})
@@ -50,8 +51,17 @@ local function configure_shared_sources()
     add_files(table.unpack(layered_sources))
 end
 
+target("ysm-tacz-beta3")
+    set_default(false)
+    set_kind("object")
+    add_packages("tacz-sdk-beta3")
+    add_defines("NOMINMAX")
+    add_cxflags("/utf-8", "/EHsc")
+    add_files("src/TaczBeta3.cpp")
+
 target("YsmBedrock")
     set_kind("shared")
+    add_deps("ysm-tacz-beta3", {inherit = false})
     if equipment_backend ~= "legacy" then add_defines("YSM_LL13_EQUIPMENT") end
     if equipment_backend == "compare" then add_defines("YSM_COMPARE_EQUIPMENT") end
     after_build(function (target)

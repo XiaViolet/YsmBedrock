@@ -16,6 +16,12 @@ inline std::atomic<bool> gClips{true};
 inline std::atomic<bool> gArms{true};
 
 enum class Support { Missing, NativePose, StateV1 };
+enum class GunIndexAbi { Unsupported, Beta2, Beta3 };
+inline constexpr GunIndexAbi gunIndexAbi(std::string_view version) {
+    if (version == "1.2.0-beta.2") return GunIndexAbi::Beta2;
+    if (version == "1.2.0-beta.3") return GunIndexAbi::Beta3;
+    return GunIndexAbi::Unsupported;
+}
 
 inline constexpr bool usesNativeGunSocket(std::string_view item) {
     return item == "tacz:modern_kinetic_gun";
