@@ -1,9 +1,10 @@
 format = 4
 id = "github.com/XiaViolet/YsmBedrock"
-version = "0.29.52"
+version = "0.29.53"
 
 [info]
 name = "YsmBedrock"
+logo = "https://cdn.modrinth.com/data/86xjpqqS/9f58c3977a8949f75300f065c9a63f34022c415a.jpeg"
 description = "Unofficial Windows Bedrock port of Yes Steve Model, with custom models, emotes and room model synchronization."
 tags = ["utility"]
 

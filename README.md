@@ -15,7 +15,7 @@ YsmBedrock is an unofficial Windows client port of [Yes Steve Model](https://git
 ### Requirements
 
 - Windows x64 and Minecraft Bedrock Edition **1.26.60.05**.
-- LeviLauncher installs **0.29.52** with LeviLamina Client **26.60.10 or newer**. In-game testing used **26.60.13**. [Get LeviLamina Client](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
+- LeviLauncher installs **0.29.53** with LeviLamina Client **26.60.10 or newer**. In-game testing used **26.60.13**. [Get LeviLamina Client](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
 
 ### Features
 
@@ -34,8 +34,8 @@ Version **0.29.47** improves performance with complex models and maps YSM arms t
 
    | Launcher | Package |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.52.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.52-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.53.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.53-BedrockBoot.zip` |
 
 3. Enter a world, press `Alt+Y` to open the model library, and select **Equip Model** after choosing a model.
 4. Press `Z` to open the emote wheel.
@@ -62,6 +62,8 @@ Development packages use the build date in the filename and launcher description
 
 ### Credits and documentation
 
+Launcher icon from the original [Yes Steve Model project on Modrinth](https://modrinth.com/mod/yes-steve-model).
+
 XiaViolet maintains the Bedrock port. OpenAI Codex wrote most of the original port code. [RadiantByte](https://github.com/RadiantByte) contributed the new localization and UI work in [PR #1](https://github.com/XiaViolet/YsmBedrock/pull/1).
 
 - [Feature guide](docs/项目功能手册.md) · [Friend-room synchronization](docs/0.29.19-房间模型同步.md) · [Server relay setup](docs/联机使用.md)
@@ -80,7 +82,7 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 ### 环境要求
 
 - Windows x64 和 Minecraft 基岩版 **1.26.60.05**。
-- LeviLauncher 安装 **0.29.52** 要求 LeviLamina 客户端 **26.60.10 或更高版本**。实机复验使用 **26.60.13**。[获取 LeviLamina 客户端](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
+- LeviLauncher 安装 **0.29.53** 要求 LeviLamina 客户端 **26.60.10 或更高版本**。实机复验使用 **26.60.13**。[获取 LeviLamina 客户端](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)
 
 ### 主要功能
 
@@ -99,8 +101,8 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 
    | 启动器 | 安装包 |
    | --- | --- |
-   | LeviLauncher | `YsmBedrock-0.29.52.mcmod` |
-   | BedrockBoot | `YsmBedrock-0.29.52-BedrockBoot.zip` |
+   | LeviLauncher | `YsmBedrock-0.29.53.mcmod` |
+   | BedrockBoot | `YsmBedrock-0.29.53-BedrockBoot.zip` |
 
 3. 进入世界后按 `Alt+Y` 打开模型库，选中模型后点「穿戴此模型」。
 4. 按 `Z` 打开动作转盘。
@@ -126,6 +128,8 @@ TaCZ 的枪械改装默认也用 `Z`。如果两个菜单一起打开，可以�
 开发包的文件名和启动器描述使用构建日期，清单沿用最近一次确定的正式版本号。维护者决定发布版本号后，再用 `-Release` 生成按版本号命名的发布包。
 
 ### 署名与文档
+
+启动器图标来自 [Modrinth 上的 Yes Steve Model 原项目](https://modrinth.com/mod/yes-steve-model)。
 
 基岩版移植由 XiaViolet 维护，原始移植代码主要由 OpenAI Codex 编写。[RadiantByte](https://github.com/RadiantByte) 在 [PR #1](https://github.com/XiaViolet/YsmBedrock/pull/1) 中贡献了本地化和界面改进。
 
